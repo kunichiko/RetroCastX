@@ -1,0 +1,4 @@
+﻿Designator,Footprint,Quantity,Value,LCSC Part #
+"J1_4, J1_3, J1_2, J1",RGB21_CardEdge,4,RGB21_Female,
+"J2_4, J2_3, J2_2, J2",MiniDin8_WirePads,4,MiniDin8_Cable,
+"J3_4, J3_3, J3_2, J3",FG_WirePad,4,ShieldWirePad,

@@ -117,6 +117,42 @@ R と G を入れ替えた PCB で `net-partition-mismatch` が出ることを�
 - タイラップのスロット(H1)は回路に無い部品なので、フットプリントに
   `(attr board_only)` を付けて照合から外している。
 
+## 面付け
+
+`tools/make_panel.py` が [KiKit](https://github.com/yaqwsx/KiKit) で面付けした PCB を
+`layouts/panel/rgb21_breakout_panel.kicad_pcb` に作る。発注データはこのパネルから
+PCB エディタの Fabrication Toolkit で `layouts/panel/production/` に書き出し、
+発注に使ったものとしてパネルと一緒にコミットしてある(ほかの基板の `layouts/*/production/` と同じ)。
+スクリプトを再実行するとパネルが上書きされるので、そのときは発注データも書き出し直す。
+
+- 三角形なので、180° 回した2枚を J1 の差し込む辺どうしで向かい合わせて1組にし、
+  この組を並べる。KiKit 標準のグリッドは外接矩形で並べるので噛み合わせられず、
+  配置・タブ・捨て板はスクリプトで決めている。
+- 基板の周りはすべて 2mm の溝。残りは捨て板で埋め、細いかけらは捨てる。
+- タブ(5mm、ミシン目 φ0.5mm・0.8mm 間隔)は1枚に4つ: 底辺に2つ、右の縦辺(J3 の脇)に1つ、
+  左下の短い辺に1つ。段の間は上下の基板の底辺どうしを同じタブでつなぐ。
+- **タブを付けない辺**: J1 の端子が挟む斜めの長辺(割った跡が残ると端子が奥まで
+  入らない)と、ケーブルの溝の両脇の細い脚(割るときに折れる)。
+- 既定は 1 列 × 2 組 = 4 枚で 78.8 × 97.5mm(100 × 100mm 以内)。30 枚以上なら 10 パネル
+  で 40 枚。`make_panel.py 2 2` のように組の列数・行数を変えられる。
+- 外形を変えたら `make_panel.py` 冒頭の座標(差し込む辺の両端、タブの位置)を直す。
+  タブの先が何にも届かない、捨て板が浮いたかけらになる、といった形の破綻は
+  `NG:` と表示する。
+
+KiKit は KiCad 同梱の Python に入れる。システムを汚さないよう venv に入れた:
+
+```sh
+/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/Current/bin/python3 \
+    -m venv --system-site-packages ~/kikit-venv     # 置き場所は任意
+~/kikit-venv/bin/pip install kikit                   # 2026-11-24 時点で 1.8.1
+~/kikit-venv/bin/python3 tools/make_panel.py
+kicad-cli pcb drc layouts/panel/rgb21_breakout_panel.kicad_pcb
+```
+
+DRC はミシン目の穴と銅の間隔も見る(スクリプトはゾーンを塗り直して穴から銅を引かせる)。
+「フットプリント ライブラリ 'rgb21_breakout' が含まれていません」の警告は、
+`layouts/panel/` に fp-lib-table が無いだけなので無視してよい。
+
 ## 残りの作業
 
 1. **寸法を実測して `tools/gen_footprints.py` の ★ の値を直す**:
