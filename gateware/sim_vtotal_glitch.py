@@ -158,7 +158,9 @@ def main_alternating():
     def tb():
         for _ in range(5):
             yield
-        for _ in range(8):
+        # ★長めに流す。「大きい方が来なければ下げる」規則(VT_DOWN=16)を足したので、
+        #   交互の信号で誤って下がらないことも一緒に見る
+        for _ in range(24):
             yield from frame(A)
             yield from frame(B)
         got["stable"] = (yield cap.meas_vtotal_stable)
@@ -172,6 +174,60 @@ def main_alternating():
     print("[OK] 1行違いが交互に来る信号でも大きい方に決まる")
 
 
+def main_stuck_high():
+    """一度 +1 に上がった vtotal が、1短いフレームが続けば戻ること。
+
+    実機(Mac の USB-C ハブの VGA 出力、1024x768@60 = 806 ライン)で、EDID を
+    切り替えた過渡に 807 が安定判定を通り、その後ずっと 806 が来ても 807 の
+    ままだった。大きい方へは1でも追従し、小さい方へは2以上違わないと動かない
+    規則のため。取り込み窓が1行高くなり、パネルに「2048x807」と出た。
+    """
+    dut = Wrap()
+    p = dut.pads
+    cap = dut.cap
+    HI, LO = VTOTAL + 1, VTOTAL
+
+    def line():
+        yield p.hs.eq(0); yield
+        yield p.hs.eq(1)
+        for _ in range(LINE_CYCLES - 1):
+            yield
+
+    def frame(nlines):
+        for _ in range(nlines):
+            yield from line()
+        yield p.vs.eq(0); yield
+        yield p.vs.eq(1); yield
+
+    got = {}
+
+    def tb():
+        for _ in range(5):
+            yield
+        # 過渡で +1 の値が安定判定を通った状態を作る
+        for _ in range(8):
+            yield from frame(HI)
+        got["hi"] = ((yield cap.cfg_vtotal), (yield cap.meas_vtotal_stable))
+        # その後は1短いフレームがずっと続く
+        for _ in range(8):
+            yield from frame(LO)
+        got["early"] = ((yield cap.cfg_vtotal), (yield cap.meas_vtotal_stable))
+        for _ in range(20):
+            yield from frame(LO)
+        got["later"] = ((yield cap.cfg_vtotal), (yield cap.meas_vtotal_stable))
+
+    run_simulation(dut, tb(), clocks={"sys": 10, "pix": 10}, vcd_name=None)
+    for k in ("hi", "early", "later"):
+        print(f"  {k:<6} cfg_vtotal {got[k][0]}   meas_vtotal_stable {got[k][1]}")
+    assert got["hi"] == (HI, HI), f"前提が作れていない: {got['hi']}"
+    # 8フィールドでは下げない(1回や数回の短いフィールドで動かないこと)
+    assert got["early"] == (HI, HI), f"短いフィールド数回で下がった: {got['early']}"
+    assert got["later"] == (LO, LO), \
+        f"1短いフレームが続いても戻らない: {got['later']} 期待 ({LO}, {LO})"
+    print("[OK] +1 に張り付いた vtotal が、1短いフレームが続くと戻る")
+
+
 if __name__ == "__main__":
     main()
     main_alternating()
+    main_stuck_high()
