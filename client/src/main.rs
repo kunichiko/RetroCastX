@@ -2678,13 +2678,13 @@ impl Session {
                 fh / 1000.0, self.profile_label(&self.source_profile), guess.label),
             _ => return,
         };
-        ui.horizontal_wrapped(|ui| {
-            theme::label_col(ui, "");
-            ui.colored_label(theme::OK, msg);
-            if ui.small_button(format!("{} にする", guess.label)).clicked() {
-                send.extend(self.select_input(port, guess.key.to_string()));
-            }
-        });
+        // ★**左の見出しの欄(label_col)を置かない。** 空の見出しの幅だけ1行目が
+        //   右へずれ、折り返した2行目以降は左端から始まるので、文章がガタガタに
+        //   見えた。文は左端から折り返し、ボタンはその下に置く
+        ui.add(egui::Label::new(egui::RichText::new(msg).color(theme::OK)).wrap());
+        if ui.small_button(format!("{} にする", guess.label)).clicked() {
+            send.extend(self.select_input(port, guess.key.to_string()));
+        }
     }
 
     /// 端子 `port` に信号が来ているか(`watch_signal` の結果)
