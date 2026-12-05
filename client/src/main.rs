@@ -5788,14 +5788,17 @@ impl Session {
                     let bit = |b: u32| if il & (1 << b) != 0 { "1" } else { "0" };
                     ui.horizontal(|ui| {
                         ui.monospace(format!(
-                            "  il: raw{} rawok{} P/I{} frame{}",
-                            bit(0), bit(1), bit(2), bit(3)))
+                            "  il: raw{} rawok{} P/I{} frame{} D{}",
+                            bit(0), bit(1), bit(2), bit(3), bit(4)))
                             .on_hover_text(
                                 "捕捉側がフィールド極性を決める材料(key 0x2D)。\n\
                                  raw   = 生VSYNCの半ライン位相が交互か\n\
                                  rawok = 生TTL同期が使えるか(コンポジット/S端子では0)\n\
                                  P/I   = TVPのP/I検出(1=インターレース)\n\
-                                 frame = TVPのvtotalが2フィールドを覆っているか");
+                                 frame = TVPのvtotalが2フィールドを覆っているか\n\
+                                 D     = 上下を「生VSYNC → 行の数え直し」の時間で決めているか\n\
+                                 (VSOUT がフィールドごとに来るインターレースで 1。\n\
+                                  古いゲートウェアでは常に0)");
                     });
                 }
                 // sog_ok の材料。**飽和(65535)しているとSOG経路の極性判定が丸ごと落ちる。**
