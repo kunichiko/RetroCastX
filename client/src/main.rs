@@ -1735,6 +1735,9 @@ struct Session {
     /// 自動で管面を合わせる予定(この時刻以降、絵が測れたら一度だけ)。
     /// 合わせた値も初期値も無いモードに入ったときに立つ(`autofit_tick`)
     mon_autofit: Option<std::time::Instant>,
+    /// パネルに出す有効画素の、いまのモードでの最大(モードのキー, 幅, 高さ)。
+    /// `shown_size` が描画のたびに更新する
+    shown_max: std::cell::Cell<(u64, u32, u32)>,
     auto: Option<AutoTune>,
     /// 自動調整の結果表示(完了後に残す)
     auto_done: Option<String>,
@@ -1947,6 +1950,7 @@ impl Session {
             pll_key: 0,
             mon_loaded: [1.0, 0.0, 1.0, 0.0],
             mon_autofit: None,
+            shown_max: std::cell::Cell::new((0, 0, 0)),
             pll_loaded: [0, 0],
             mon_key: 0,
             geo_prof: String::new(),
@@ -4365,15 +4369,32 @@ impl Session {
     ///
     /// 高さはスロット(半ライン)単位で届くので、プログレッシブでは半分にする
     /// (診断の active 表示と同じ扱い)。測れていなければ None
+    ///
+    /// ★**同じモードの間に測れた最大を出す。** 内容から測るので、左右が黒い画面
+    ///   (macOS のアップデート画面で 1024x768 が 790x768)では小さく出る。一度でも
+    ///   画面いっぱいの絵が映れば、その後に黒い縁の画面になっても小さくしない。
+    ///   モード(MODE の id・htotal・vtotal・インターレース)が変わったら忘れる。
+    ///   htotal を含めるのは、幅がサンプル数なので pll_divide を変えると(簡易
+    ///   スキャンの途中など)同じ絵でも値が変わるから
     fn shown_size(&self) -> Option<(u32, u32, bool)> {
-        let il = {
+        let (il, key) = {
             let m = self.shared.mode.lock().unwrap();
-            m.as_ref().map_or(false, |m| m.mflags & 0x0001 != 0)
+            match m.as_ref() {
+                Some(m) => (m.mflags & 0x0001 != 0,
+                            (m.mode_id as u64) << 48 | (m.htotal as u64) << 24
+                                | m.vtotal as u64),
+                None => (false, 0),
+            }
         };
-        let st = self.shared.stats.lock().unwrap();
-        let il = il || st.interlace_measured;
-        let w = st.span_w.max(st.active_w) as u32;
-        let h = st.span_h.max(st.active_h) as u32;
+        let (il, w, h) = {
+            let st = self.shared.stats.lock().unwrap();
+            let il = il || st.interlace_measured;
+            (il, st.span_w.max(st.active_w) as u32, st.span_h.max(st.active_h) as u32)
+        };
+        let key = key | (il as u64) << 63;
+        let (k0, w0, h0) = self.shown_max.get();
+        let (w, h) = if k0 == key { (w.max(w0), h.max(h0)) } else { (w, h) };
+        self.shown_max.set((key, w, h));
         if w == 0 || h == 0 {
             return None;
         }
