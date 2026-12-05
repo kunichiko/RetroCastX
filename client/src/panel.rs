@@ -1600,14 +1600,29 @@ impl Session {
         // ★**ウィンドウの大きさは変えない。** 以前はウィンドウを画の等倍に
         //   合わせるボタンだったが、窓は利用者が決めるもの(#45)。いまは
         //   実CRTの技術者が一度だけつまみを回すのと同じく、管面の幾何を合わせる
-        if ui.button("画に合わせる")
-            .on_hover_text("H幅/H位置/V幅/V位置を一度だけ合わせます。\n\
-                            コンポジット/S端子: ビデオデッキと同じ既定の窓に戻す\n\
-                            RGB: いま映っている絵が管面の 90% で中央に来るようにする\n\
-                            (ウィンドウの大きさは変えません)")
-            .clicked()
-        {
-            self.fit_geometry();
-        }
+        ui.horizontal(|ui| {
+            if ui.button("画に合わせる")
+                .on_hover_text("H幅/H位置/V幅/V位置を一度だけ合わせます。\n\
+                                コンポジット/S端子: ビデオデッキと同じ既定の窓に戻す\n\
+                                RGB: いま映っている絵が管面の 90% で中央に来るようにする\n\
+                                (ウィンドウの大きさは変えません)")
+                .clicked()
+            {
+                self.fit_geometry();
+            }
+            // ★**既定があるモードでは、その場で戻せるようにする。** 実機の MSX で
+            //   周辺色まで含めて合わせてある既定は、黒い画面で「画に合わせる」を押すと
+            //   小さくなる。戻すのに「機種」ページまで行くのは不便だった(2026-12-05)
+            if let Some(def) = self.mon_default() {
+                let differs = self.mon.iter().zip(def.iter()).any(|(a, b)| (a - b).abs() > 1e-4);
+                if ui.add_enabled(differs, egui::Button::new("既定に戻す"))
+                    .on_hover_text("管面(H幅/H位置/V幅/V位置)を、この機種のこのモードの\n\
+                                    既定に戻します。PLL と位相はそのままです")
+                    .clicked()
+                {
+                    self.reset_mon_to_default();
+                }
+            }
+        });
     }
 }

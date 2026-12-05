@@ -4048,6 +4048,31 @@ impl Session {
         }
     }
 
+    /// いまのモードの管面の既定(機種の初期値・自分用の機種の値・NTSC の窓)。無ければ None
+    fn mon_default(&self) -> Option<[f32; 4]> {
+        if self.mon_key == 0 {
+            return None;
+        }
+        if self.mon_key == MON_KEY_NTSC {
+            return Some(MON_NTSC);
+        }
+        self.preset_for(&self.geo(), self.mon_key).0
+    }
+
+    /// 管面だけをいまのモードの既定に戻す(合わせた値を消す)。PLL と位相は触らない
+    fn reset_mon_to_default(&mut self) {
+        let Some(def) = self.mon_default() else { return };
+        let geo = self.geo();
+        self.mon_bands.remove(&(geo.clone(), self.mon_key));
+        // 帯域ごとの以前の値も消す(残すと次に読み直したときに下から出てくる)
+        self.mon_bands.remove(&(geo, geometry::key_band(self.mon_key)));
+        self.mon = def;
+        self.mon_loaded = def;
+        self.mon_autofit = None;
+        self.mark_settings_dirty();
+        self.toasts.info("管面を既定に戻しました");
+    }
+
     fn pll_locked_by_format(&self) -> bool {
         // ★**ボードが返す pixfmt だけで判定してはいけない。** 見た瞬間のボードは、
         //   こちらが書いたばかりの形式をまだ反映していないことがある。
