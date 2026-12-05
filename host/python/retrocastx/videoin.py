@@ -93,6 +93,7 @@ MUX_ALL1 = 0x00         # SOG/R/G/B すべて _1 … S端子/コンポジット(
 # --- 同期制御(reg 0Eh)の値 ---
 SYNC_5WIRE = 0x52       # HSYNC/VSYNC を別線で受ける(X68000)
 SYNC_SOG   = 0x5B       # H も V も SOG から取る(MSXのCSYNC / コンポジット)
+SYNC_4WIRE = 0x53       # HSYNC ピンの TTL 複合同期から V を分離する(アーケード基板)
 
 # --- 方式ごとのレジスタ設定 ---
 #
@@ -172,6 +173,28 @@ MODES = {
             (proto.CFG_KEY_PLL_DIVIDE, 1104, "起点=31kHzのhtotal(Viewerが上書きする)"),
             (proto.CFG_KEY_PLL_CTL, 0x18, "ICP = 40×75/1104 = 2.7 → 3"),
             (proto.CFG_KEY_NO_RAW_PHASE, 0, "生同期が実際に来るので極性判定に使う"),
+            (proto.CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定)"),
+            (proto.CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側)"),
+        ] + _RGB_ANALOG,
+    },
+    # ★client/src/profiles.rs の REGS_ARCADE_CSYNC と同じ値。変えるときは両方そろえること
+    "arcade_csync": {
+        "label": "アーケード RGB (Rin3/Gin3/Bin3 + HSYNC_A に複合同期、VSYNCは無し)",
+        "roles": ("rgb", None),
+        "regs": [
+            (proto.CFG_KEY_IN_MUX1, MUX_ALL3, "SOG/R/G/B すべて _3(D-SUB。SOGは使わない)"),
+            # ★5線(0x52)のままだと TVP は V を何も来ていない VSYNC_A から取ろうとして、
+            #   VSOUT が出ない(垂直 0Hz)。2026-12-05 に Mappy 基板相当
+            #   (HSYNC XOR VSYNC、16.000kHz / 60.60Hz)で 0x53 にして V が取れた
+            (proto.CFG_KEY_SYNC_CTL, SYNC_4WIRE, "★HSYNCピンの複合同期からVを分離する"),
+            (proto.CFG_KEY_IN_MUX2, 0x12, "HSYNC_A を選択(bit0=0)"),
+            (proto.CFG_KEY_SOG_THRESH, 0x0B, "SOGは使わないので既定"),
+            # Mappy 系 htotal 384(18.432MHz/3 = 6.144MHz)は TVP の下限 12MHz 未満なので2倍
+            (proto.CFG_KEY_PLL_DIVIDE, 768, "起点=htotal 384 の2倍(Viewerが上書きする)"),
+            (proto.CFG_KEY_PLL_CTL, 0x20, "ICP = 40×75/768 = 3.9 → 4"),
+            # 生同期の位相はフィールド極性にしか使わない。HSYNC_A は複合同期で、
+            # VSYNC_A には何も来ないので使わない
+            (proto.CFG_KEY_NO_RAW_PHASE, 1, "★生のVSYNCは来ない(HSYNCに複合同期)"),
             (proto.CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定)"),
             (proto.CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側)"),
         ] + _RGB_ANALOG,
@@ -651,7 +674,8 @@ def cmd_status(c: Cfg, args) -> int:
               % (mux1, ((mux1 >> 6) & 3) + 1, ((mux1 >> 4) & 3) + 1,
                  ((mux1 >> 2) & 3) + 1, (mux1 & 3) + 1))
     if sctl is not None:
-        print("sync_ctl (reg 0Eh) = 0x%02X  (0x52=5線 / 0x5B=SOG)" % sctl)
+        print("sync_ctl (reg 0Eh) = 0x%02X  (0x52=5線 / 0x53=4線(HSYNCに複合同期)"
+              " / 0x5B=SOG)" % sctl)
     print("生HSYNC(TTL)       = %s Hz  (0ならTTL同期は来ていない)" % fh_raw)
 
     # ★「信号が来ているか」を**派生値より先に**言う。
@@ -695,8 +719,7 @@ def cmd_status(c: Cfg, args) -> int:
     #   「水平がロックしていない」と誤警告する(実際にしていた)。
     print("syncdet (reg 14h) = 0x%02X   SOGD=%d AVS=%d AHS=%d%s"
           % (det, (det >> 6) & 1, (det >> 3) & 1, (det >> 2) & 1,
-             "" if sctl is None or (sctl & 0x08)
-             else "  (5線同期なので AVS/AHS は0で正常)"))
+             "  (5線同期なので AVS/AHS は0で正常)" if sctl == SYNC_5WIRE else ""))
     print("lines/frame        = %s   (期待: 15.7kHz系なら262〜263、480iなら525前後)"
           % lpf)
     # ★clocks/line(reg 39h:3Ah)は **DATACLK ではなく内部基準クロック(約6.5MHz)**で
@@ -725,6 +748,20 @@ def cmd_status(c: Cfg, args) -> int:
         if not (det >> 2) & 1:
             bad.append("水平がロックしていない → "
                        "0x19(チャージポンプ)を 0x08/0x10/0x18 で振る")
+    elif sctl == SYNC_4WIRE:
+        # ★**4線(HSYNC に複合同期)では生HSYNCとの比較をしない。** 生HSYNCの
+        #   カウンタは複合同期のエッジを数えていて、垂直同期の区間でエッジの並びが
+        #   変わるぶん、1フレームに1本ほど少なく出る(実測 2026-12-05、Mappy 基板
+        #   相当: HSOUT 16000Hz に対し生HSYNC 15939Hz、差 61Hz ≒ fV 60.6Hz)。
+        #   絵は正常に出ていたので、ここで比べるとロック外れと誤警告する。
+        #   代わりに 14h を見る。4線は同期セパレータを通るので AHS/AVS が立つ
+        #   (同じ実測で syncdet=0x8F、AHS=AVS=1)
+        if not (det >> 2) & 1:
+            bad.append("水平がロックしていない → "
+                       "0x19(チャージポンプ)を 0x08/0x10/0x18 で振る")
+        if not (det >> 3) & 1:
+            bad.append("垂直が取れていない → HSYNCピンに来ているのが複合同期か、"
+                       "0x51(同期セパレータ閾値)が合っているかを確認する")
     elif fh_raw and fh:
         # 5線同期では 14h が使えないので、**TVPのHSOUTが生HSYNCと一致するか**で
         # 見る。ロックが外れると別の周期を数えるので、まず周波数が食い違う
