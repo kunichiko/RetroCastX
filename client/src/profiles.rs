@@ -339,6 +339,9 @@ const MUX_ALL1: u32 = 0x00; // SOG/R/G/B すべて _1 … S端子/コンポジ�
 /// 同期制御(0Eh)
 const SYNC_5WIRE: u32 = 0x52; // HSYNC/VSYNC を別線で受ける(X68000)
 const SYNC_SOG: u32 = 0x5B; // H も V も SOG から取る(MSXのCSYNC / コンポジット)
+/// HSYNC ピンに来た TTL の複合同期から、V を TVP の同期セパレータで分離する
+/// (アーケード基板の HSYNC XOR VSYNC など)
+const SYNC_4WIRE: u32 = 0x53;
 
 /// X68000 RGB: Rin3/Gin3/Bin3 + HSYNC_A/VSYNC_A
 const REGS_X68000: InputRegs = &[
@@ -408,6 +411,50 @@ const REGS_X68000: InputRegs = &[
     (proto::CFG_KEY_SYNC_CTL2, 0x09, "★VSOUTを同期セパレータ直結(フィールドごと)"),
     (proto::CFG_KEY_NO_RAW_PHASE, 0, "生同期(HSYNC_A/VSYNC_A)が実際に来るので使う"),
     (proto::CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定。8fscで776、MSXで579)"),
+    (proto::CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側に戻す)"),
+];
+
+/// アーケード基板: Rin3/Gin3/Bin3 + HSYNC_A に TTL の複合同期(VSYNC は繋がない)
+///
+/// X68000 と同じ D-SUB15 の系統で、違うのは同期の取り方だけ。
+/// 基板は「HS/VS を別線」と「HSYNC に複合同期」の両方を受けられる配線になっている
+/// (`hardware/adc-frontend/main.ato` の TTL同期入力。VSYNC 側はプルアップで、
+/// 繋がなくても浮かない)。
+///
+/// ★**5線(0x52)のままだと V が取れない。** TVP は V を VSYNC_A ピンから取ろうと
+///   するが、そこには何も来ていないので、VSOUT が出ず垂直周波数が 0Hz になる。
+///   絵は横方向だけ同期して流れる。2026-12-05 に Mappy 基板相当の信号
+///   (HSYNC XOR VSYNC、16.000kHz / 60.60Hz)で確認し、0x53 で V が 60.604Hz・
+///   264 ラインで取れて絵も正しく出た。
+///
+///   XOR の複合同期は垂直同期の区間で H のエッジ位置が裏返るが、そこはコースト
+///   (12h/13h = 3/3、ゲートウェアの既定)で H-PLL を止めてやり過ごす。
+const REGS_ARCADE_CSYNC: InputRegs = &[
+    (proto::CFG_KEY_IN_MUX1, MUX_ALL3, "SOG/R/G/B すべて _3(SOGは使わない)"),
+    (proto::CFG_KEY_SYNC_CTL, SYNC_4WIRE, "★HSYNCピンの複合同期からVを分離する"),
+    (proto::CFG_KEY_IN_MUX2, 0x12, "HSYNC_A を選択"),
+    (proto::CFG_KEY_SOG_THRESH, 0x0B, "SOGは使わないので既定"),
+    // Mappy 系の htotal 384(6.144MHz)は TVP の下限 12MHz を割るので2倍の 768
+    (proto::CFG_KEY_PLL_DIVIDE, 768, "起点=htotal 384 の2倍(この後で詰める)"),
+    (proto::CFG_KEY_PLL_CTL, 0x20, "ICP = 40×75/768 = 3.9 → 4"),
+    (proto::CFG_KEY_CLAMP_SEL, 0b000, "R/G/B全てボトムレベルクランプ"),
+    (proto::CFG_KEY_COARSE_GAIN_GB, 0x77, "G/B粗ゲイン1.2倍(TVP既定)"),
+    (proto::CFG_KEY_COARSE_GAIN_R, 0x07, "R粗ゲイン1.2倍(1Bhとビット割りが違う)"),
+    (proto::CFG_KEY_COARSE_OFF_G, 0x10, "G粗オフセット既定(+64コード)"),
+    (proto::CFG_KEY_COARSE_OFF_R, 0x10, "R粗オフセット既定(+64コード)"),
+    (proto::CFG_KEY_CLAMP_START, 0x32, "クランプ開始(既定)"),
+    (proto::CFG_KEY_CLAMP_WIDTH, 0x20, "クランプ幅(既定)"),
+    // 細ゲインは基板のアナログ経路のばらつきを埋める値なので、同じ系統の X68000 と揃える
+    (proto::CFG_KEY_GAIN_B, 57, "青ファインゲイン(X68000と同じ系統の値)"),
+    (proto::CFG_KEY_GAIN_G, 61, "緑ファインゲイン(同)"),
+    (proto::CFG_KEY_GAIN_R, 64, "赤ファインゲイン(同)"),
+    (proto::CFG_KEY_PIXFMT, proto::PIXFMT_RGB555 as u32, "伝送はRGB555"),
+    (proto::CFG_KEY_FIELD_INVERT, 0, "フィールド極性は既定(ノンインターレース)"),
+    (proto::CFG_KEY_SYNC_CTL2, 0x09, "VSOUTを同期セパレータ直結(実機で確認した値)"),
+    // ★生同期の位相はフィールド極性にしか使わない。HSYNC_A に来ているのは複合同期で、
+    //   VSYNC_A には何も来ないので、生同期の測定は意味を持たない
+    (proto::CFG_KEY_NO_RAW_PHASE, 1, "★生のVSYNCは来ない(HSYNCに複合同期)ので使わない"),
+    (proto::CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定)"),
     (proto::CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側に戻す)"),
 ];
 
@@ -864,6 +911,27 @@ pub const PROFILES: &[Profile] = &[
             // 15kHz: 1820 中 297〜1737、1フィールド 262.5 ライン中 18〜258
             Preset { band: 15, fv: Some(60), mon: Some([0.8791, -0.0588, 1.0159, -0.0257]), pll: None },
         ],
+    },
+    // アーケード基板(HSYNC に TTL の複合同期)。入力設定は REGS_ARCADE_CSYNC の説明。
+    //
+    // 水晶は実機で確かめたものだけを書く。アーケード基板は機種ごとに水晶がばらばらで、
+    // 推測の水晶を足すと他機種の fH に誤マッチする(`Clock` の説明)。
+    //   Mappy 系: 18.432MHz / 3 = 6.144MHz、htotal 384(288 + 24 + 32 + 40)。
+    //   2026-12-05 実測 fH 16.000kHz / fV 60.604Hz / 264 ライン
+    Profile {
+        key: "arcade_csync",
+        label: "アーケード (HSYNCに複合同期)",
+        input_regs: REGS_ARCADE_CSYNC,
+        auto_pick: true,
+        oscillators: &[Clock { name: "18.432MHz", hz: 18.432e6, dividers: &[3] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: true,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[km("288x224 (Mappy 系)", 16.00, 60.60, true)],
+        presets: &[],
     },
     // --- ここから下は「配線の方式」で決まる映像ソース。選ぶと入力設定を書く ---
     //
@@ -1754,6 +1822,26 @@ mod tests {
         assert!(estimate(Port::Rgb21, 31499.0).is_none(), "MSX が 31kHz を説明した");
         // ビデオ端子は方式を選ぶもので、fH からは決まらない(auto_pick が無い)
         assert!(estimate(Port::Video, 15734.0).is_none());
+    }
+
+    /// Mappy 系(18.432MHz/3、htotal 384)の実測 fH 16.000kHz は、15ピンで
+    /// アーケードと推定され、TVP の下限 12MHz を満たす 2倍の 768 に落ちる。
+    /// 入力設定は HSYNC の複合同期から V を分離する 4線(0x53)で、生同期は使わない。
+    ///
+    /// 逆に、ほかの機種の実測 fH をアーケードが横取りしないこと。
+    #[test]
+    fn arcade_mappy_is_estimated_on_rgb15() {
+        let (p, c) = estimate(Port::Rgb15, 16000.0).expect("Mappy の fH で候補なし");
+        assert_eq!(p.key, "arcade_csync");
+        assert_eq!((c.htotal, c.pll_divide, c.oversample), (384, 768, 2));
+        let reg = |k| p.input_regs.iter().find(|(kk, _, _)| *kk == k).map(|(_, v, _)| *v);
+        assert_eq!(reg(proto::CFG_KEY_SYNC_CTL), Some(SYNC_4WIRE));
+        assert_eq!(reg(proto::CFG_KEY_NO_RAW_PHASE), Some(1));
+        for fh in [31499.0, 24699.0, 15980.0, 15699.0, 15734.0, 31469.0] {
+            if let Some((p, _)) = best_over_all(fh) {
+                assert_ne!(p.key, "arcade_csync", "fH={fh} をアーケードが横取りした");
+            }
+        }
     }
 
     /// PC-6001mkIISR(予想)の候補が、予想した htotal 910 / 455 になること。
