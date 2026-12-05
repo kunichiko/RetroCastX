@@ -185,7 +185,8 @@ def main():
     #   「SOGだけ別ピン」ではなく、方式ごとに 19h が丸ごと1つの系統を指す。
     #   ここを取り違えると**絵が一切出ない**(別系統の未接続ピンを見にいく)ので、
     #   実機を触る前に表で止める。
-    want_mux = {"x68k": comp.MUX_ALL3, "msx": comp.MUX_ALL2,
+    want_mux = {"x68k": comp.MUX_ALL3, "arcade_csync": comp.MUX_ALL3,
+                "msx": comp.MUX_ALL2,
                 "composite": comp.MUX_ALL1, "svideo": comp.MUX_ALL1}
     ok.append(check("19hが v0.9.0 の系統割り当てと一致する",
                     all(_reg(comp.MODES[m], comp.proto.CFG_KEY_IN_MUX1) == v
@@ -197,11 +198,13 @@ def main():
                     all(v >> 6 == ((v >> 4) & 3) == ((v >> 2) & 3) == (v & 3)
                         for v in want_mux.values()),
                     "系統がビットごとにばらけている"))
-    ok.append(check("x68k だけ5線同期、他はSOG",
+    ok.append(check("x68k だけ5線、アーケードは4線、他はSOG",
                     _reg(comp.MODES["x68k"], comp.proto.CFG_KEY_SYNC_CTL)
                     == comp.SYNC_5WIRE
                     and all(_reg(comp.MODES[m], comp.proto.CFG_KEY_SYNC_CTL)
-                            == comp.SYNC_SOG for m in ("msx", "composite", "svideo")),
+                            == comp.SYNC_SOG for m in ("msx", "composite", "svideo"))
+                    and _reg(comp.MODES["arcade_csync"], comp.proto.CFG_KEY_SYNC_CTL)
+                    == comp.SYNC_4WIRE,
                     "0Ehの割り当てが想定と違う"))
     ok.append(check("コンポジットだけ緑をミッドレベル + 粗ゲイン0.5倍",
                     _reg(comp.MODES["composite"], comp.proto.CFG_KEY_CLAMP_SEL) == 0b010
