@@ -4404,7 +4404,35 @@ impl Session {
         if w == 0 || h == 0 {
             return None;
         }
-        Some((w, if il { h } else { h / 2 }, il))
+        // ★**幅はサンプル数なので、過剰サンプルの倍率で割ってドット数にする。**
+        //   TVP の下限 12MHz を割るドットクロックの機種は整数倍で取っていて、MSX1
+        //   (5.37MHz、htotal 342 を 1368 = ×4)の 256 ドットが 1025 と出ていた
+        let over = self.oversample_now().max(1);
+        Some(((w + over / 2) / over, if il { h } else { h / 2 }, il))
+    }
+
+    /// いまの pll_divide が、選んでいる機種の答え(htotal の何倍か)と一致していれば
+    /// その倍率。一致しない・機種が無いときは 1(サンプル数をそのまま出す)。
+    ///
+    /// ★**どのモードか信号から決まらないときも 1。** MSX1(342×4)と MSX2(684×2)、
+    ///   X1 や FP-1100 の 40桁と 80桁は fH もライン数も pll も同じで、どちらの倍率で
+    ///   割っても片方は間違う(MSX2 の 512 ドットが 256 と出る)。間違った解像度を
+    ///   出すより、実際に送っているサンプル数をそのまま出す
+    fn oversample_now(&self) -> u32 {
+        let (fh, vt) = {
+            let m = self.shared.mode.lock().unwrap();
+            match m.as_ref() {
+                Some(m) => (m.hfreq_mhz_x1000 as f64 / 1000.0, m.vtotal as u32),
+                None => return 1,
+            }
+        };
+        let Some(p) = self.base_profile() else { return 1 };
+        if profiles::table_twins(p, fh, vt) {
+            return 1;
+        }
+        profiles::best_vt(p, fh, vt)
+            .filter(|c| c.pll_divide == self.tune_pll_divide)
+            .map_or(1, |c| c.oversample.max(1) as u32)
     }
 
     /// いまの有効映像が何µsか。管面の掃引時間を決める基準になる

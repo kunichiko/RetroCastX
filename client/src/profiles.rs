@@ -1773,6 +1773,21 @@ pub fn table_match(p: &Profile, fh_hz: f64, vtotal: u32) -> Option<Candidate> {
         })
 }
 
+/// タイミング表で、fH とライン数が同じで htotal が違うモードが2つ以上当たるか。
+/// 当たるなら、信号からはどのモードか決められない(MSX1 と MSX2、40桁と 80桁)
+pub fn table_twins(p: &Profile, fh_hz: f64, vtotal: u32) -> bool {
+    let mut hts: Vec<u32> = p.modes.iter()
+        .filter_map(|m| m.timing.map(|t| (m, t)))
+        .filter(|(m, (_, vt))| {
+            *vt == vtotal && (fh_hz / (m.fh_khz * 1e3) - 1.0).abs() <= TABLE_FH_TOL
+        })
+        .map(|(_, (ht, _))| ht)
+        .collect();
+    hts.sort_unstable();
+    hts.dedup();
+    hts.len() > 1
+}
+
 /// `best` の、ライン数も使う版。タイミング表に当たればそれを、無ければ水晶表から
 pub fn best_vt(p: &Profile, fh_hz: f64, vtotal: u32) -> Option<Candidate> {
     table_match(p, fh_hz, vtotal).or_else(|| best(p, fh_hz))
@@ -2386,17 +2401,25 @@ mod tests {
             // 同じ機種の中に fH もライン数も同じ別のモードがあると(MSX1 と MSX2、X1 や
             // FP-1100 の 40桁と 80桁)信号からは区別できない。どちらの解釈でも pll は
             // 同じ(TVP の下限を満たす整数倍)なので、取り込みは同じ。htotal は問わない
-            let twins = p.modes.iter().filter(|m| {
-                m.timing.is_some_and(|t| t.1 == vt)
-                    && (fh / (m.fh_khz * 1e3) - 1.0).abs() <= TABLE_FH_TOL
-            }).count() > 1;
-            if twins {
+            if table_twins(p, fh, vt) {
                 assert_eq!(c.pll_divide, pll, "{key} {ht}x{vt}");
             } else {
                 assert_eq!((c.htotal, c.pll_divide), (ht as i32, pll), "{key} {ht}x{vt}");
             }
             assert!(table_match(p, fh, vt).is_some(), "{key} {ht}x{vt}: 表で引けない");
         }
+    }
+
+    /// どのモードか信号から決まらない組(パネルは実際のサンプル数のまま出す)
+    #[test]
+    fn table_twins_are_the_ambiguous_ones() {
+        let p = |k| by_key(k).unwrap();
+        assert!(table_twins(p("msx15"), 15700.0, 262), "MSX1 と MSX2");
+        assert!(table_twins(p("pc88_x1"), 15980.0, 258), "X1 の 40桁と 80桁");
+        assert!(table_twins(p("fp1100"), 15600.0, 261));
+        assert!(!table_twins(p("pc88_x1"), 15980.0, 256), "PC-8801 の 640x200 は1つ");
+        assert!(!table_twins(p("msx15"), 15700.0, 313), "MSX2 の 50Hz は1つ");
+        assert!(!table_twins(p("megadrive"), 15718.0, 262));
     }
 
     /// 新しい機種を足しても、確認済みの機種の自動推定は変わらない(ライン数込み)
