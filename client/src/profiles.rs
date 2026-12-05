@@ -1062,11 +1062,13 @@ pub const PROFILES: &[Profile] = &[
         presets: &[],
     },
     Profile {
+        // 入力2(ミニDIN8、SOG で CSYNC を受ける)の「MSX」とは別の機種。機種の一覧は
+        // 端子ごとに出るので、同じ名前でも紛れない(設定ファイルではキーで分かれる)
         key: "msx15",
-        label: "MSX・ファミコン (15ピン)",
+        label: "MSX",
         input_regs: REGS_ARCADE_CSYNC,
         auto_pick: true,
-        // TMS9918(MSX1・ファミコン)は 21.47727/4、V9938(MSX2)は /2
+        // TMS9918(MSX1)は 21.47727/4、V9938(MSX2)は /2
         oscillators: &[Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[2, 4] }],
         htotal_multiple: 1,
         audio_src: Some(0),
@@ -1075,12 +1077,27 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[
-            kmtu("256x192 (MSX)", 15.700, 59.92, 342, 262),
-            kmtu("256x240 (ファミコン)", 15.746, 60.10, 341, 262),
+            kmtu("256x192 (MSX1)", 15.700, 59.92, 342, 262),
             kmtu("512x192 / 512x212 (MSX2)", 15.700, 59.92, 684, 262),
             kmtu("512x424 インターレース (MSX2)", 15.700, 59.81, 684, 263),
             kmtu("512x192 / 512x212 50Hz (MSX2)", 15.700, 50.16, 684, 313),
         ],
+        presets: &[],
+    },
+    Profile {
+        key: "famicom",
+        label: "ファミコン",
+        input_regs: REGS_ARCADE_CSYNC,
+        auto_pick: true,
+        // PPU のドットクロックは MSX1 と同じ 21.47727/4 = 5.369MHz(OUTLAW の FAMICOM)
+        oscillators: &[Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[4] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[kmtu("256x240", 15.746, 60.10, 341, 262)],
         presets: &[],
     },
     Profile {
@@ -2347,7 +2364,7 @@ mod tests {
         let cases = [
             ("tv_rgb", 13.5, 858, 262, 858), ("tv_rgb", 13.5, 864, 312, 864),
             ("tv_rgb", 13.5, 858, 263, 858), ("tv_rgb", 13.5, 864, 313, 864),
-            ("msx15", 5.36932, 342, 262, 1368), ("msx15", 5.36932, 341, 262, 1364),
+            ("msx15", 5.36932, 342, 262, 1368), ("famicom", 5.36932, 341, 262, 1364),
             ("msx15", 10.7386, 684, 262, 1368), ("msx15", 10.7386, 684, 263, 1368),
             ("msx15", 10.7386, 684, 313, 1368),
             ("megadrive", 6.71165, 427, 262, 854),
