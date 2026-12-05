@@ -1121,16 +1121,18 @@ pub const PROFILES: &[Profile] = &[
         modes: &[kmtu("320x224 (H40)", 15.718, 59.99, 427, 262)],
         presets: &[],
     },
+    // ★メーカーの違う機種は、水晶や入力設定が同じでも別の機種にする(PC-8801 と X1、
+    //   FM16β と MB-S1)。一緒にしていたときは、X1turbo の 21.47727MHz が PC-8801 の
+    //   15.98kHz を htotal 1344 と説明してしまい、1:1 の 896 にならなかった
     Profile {
-        key: "pc88_x1",
-        label: "PC-8801・X1",
+        key: "pc8801",
+        label: "PC-8801",
         input_regs: &[],
         auto_pick: true,
-        // VSYNC がラインの途中で切り替わる(OUTLAW の VS OFS)。5線で受ければ問題ない
+        // VSYNC がラインの途中で切り替わる(OUTLAW の VS OFS 168 / 120)。5線で受ければ問題ない
         oscillators: &[
-            Clock { name: "14.31818MHz", hz: 14.318_18e6, dividers: &[1, 2] },
+            Clock { name: "14.31818MHz", hz: 14.318_18e6, dividers: &[1] },
             Clock { name: "21.0526MHz", hz: 21.052_6e6, dividers: &[1] },
-            Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[1] },
         ],
         htotal_multiple: 1,
         audio_src: Some(0),
@@ -1140,9 +1142,29 @@ pub const PROFILES: &[Profile] = &[
         port: Port::Rgb15,
         modes: &[
             kmtu("640x200 (PC-8801 / PC-8001)", 15.980, 62.42, 896, 256),
-            kmtu("640x400 (PC-8801 ハイレゾ)", 24.826, 55.42, 848, 448),
-            kmtu("640x200 (X1)", 15.980, 61.94, 896, 258),
-            kmtu("320x200 (X1 40桁)", 15.980, 61.94, 448, 258),
+            kmtu("640x400 (ハイレゾ)", 24.826, 55.42, 848, 448),
+        ],
+        presets: &[],
+    },
+    Profile {
+        key: "x1",
+        label: "X1",
+        input_regs: &[],
+        auto_pick: true,
+        // VSYNC がラインの途中で切り替わる(OUTLAW の VS OFS 184 / 88 / 152)
+        oscillators: &[
+            Clock { name: "14.31818MHz", hz: 14.318_18e6, dividers: &[1, 2] },
+            Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[1] },
+        ],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[
+            kmtu("640x200 (80桁)", 15.980, 61.94, 896, 258),
+            kmtu("320x200 (40桁)", 15.980, 61.94, 448, 258),
             kmtu("640x400 (X1turbo)", 24.858, 55.49, 864, 448),
         ],
         presets: &[],
@@ -1163,8 +1185,8 @@ pub const PROFILES: &[Profile] = &[
         presets: &[],
     },
     Profile {
-        key: "fm16b_mbs1",
-        label: "FM16β・MB-S1",
+        key: "fm16b",
+        label: "FM16β",
         input_regs: &[],
         auto_pick: true,
         oscillators: &[
@@ -1178,9 +1200,24 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[
-            kmtu("640x200 (FM16β / MB-S1)", 15.750, 60.11, 1024, 262),
-            kmtu("640x400 (FM16β)", 24.366, 55.38, 864, 440),
+            kmtu("640x200", 15.750, 60.11, 1024, 262),
+            kmtu("640x400", 24.366, 55.38, 864, 440),
         ],
+        presets: &[],
+    },
+    Profile {
+        key: "mbs1",
+        label: "MB-S1",
+        input_regs: &[],
+        auto_pick: true,
+        oscillators: &[Clock { name: "16.128MHz", hz: 16.128e6, dividers: &[1] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[kmtu("640x200 (80桁)", 15.750, 60.11, 1024, 262)],
         presets: &[],
     },
     Profile {
@@ -1794,9 +1831,32 @@ pub fn table_twins(p: &Profile, fh_hz: f64, vtotal: u32) -> bool {
     hts.len() > 1
 }
 
-/// `best` の、ライン数も使う版。タイミング表に当たればそれを、無ければ水晶表から
+/// `best` の、ライン数も使う版。タイミング表に当たればそれを、無ければ水晶表から。
+///
+/// ★**ライン数で引けなくても、fH だけで表の答えが1つに決まるならそれを使う。**
+///   機種を切り替えた直後は、ボードの MODE のライン数がまだ前のモードの値のまま
+///   (何フレームか続いてから更新する)ことがある。PC-8801(15.98kHz・256 ライン)に
+///   切り替えた直後にメガドライブの 262 が残っていて表を引けず、水晶表に落ちて
+///   X1turbo の 21.47727MHz による htotal 1344 を採った(1:1 は 896、2026-12-05)。
+///   fH が表の公称の ±0.5% に入るモードが全部同じ pll になるなら(X1 の 80桁 896 と
+///   40桁 448×2)、ライン数を待たずに決まる。pll が割れるとき(VGA の 640x480 の 800
+///   と 720x400 の 900)は水晶表に落とす
 pub fn best_vt(p: &Profile, fh_hz: f64, vtotal: u32) -> Option<Candidate> {
-    table_match(p, fh_hz, vtotal).or_else(|| best(p, fh_hz))
+    table_match(p, fh_hz, vtotal)
+        .or_else(|| table_match_fh_only(p, fh_hz))
+        .or_else(|| best(p, fh_hz))
+}
+
+/// ライン数を見ずに fH だけでタイミング表を引く。当たったモードの pll が全部同じとき
+/// だけ、そのうち fH がいちばん近いものを返す
+fn table_match_fh_only(p: &Profile, fh_hz: f64) -> Option<Candidate> {
+    let hits: Vec<Candidate> = p.modes.iter()
+        .filter_map(|m| m.timing.map(|(_, vt)| (m, vt)))
+        .filter(|(m, _)| (fh_hz / (m.fh_khz * 1e3) - 1.0).abs() <= TABLE_FH_TOL)
+        .filter_map(|(_, vt)| table_match(p, fh_hz, vt))
+        .collect();
+    let first = hits.first()?;
+    hits.iter().all(|c| c.pll_divide == first.pll_divide).then(|| first.clone())
 }
 
 /// `scan_candidates` の、ライン数も使う版。タイミング表に当たれば、その1点だけ
@@ -2389,11 +2449,12 @@ mod tests {
             ("msx15", 10.7386, 684, 262, 1368), ("msx15", 10.7386, 684, 263, 1368),
             ("msx15", 10.7386, 684, 313, 1368),
             ("megadrive", 6.71165, 427, 262, 854),
-            ("pc88_x1", 14.3182, 896, 256, 896), ("pc88_x1", 21.0526, 848, 448, 848),
-            ("pc88_x1", 14.3182, 896, 258, 896), ("pc88_x1", 7.15909, 448, 258, 896),
-            ("pc88_x1", 21.4773, 864, 448, 864),
+            ("pc8801", 14.3182, 896, 256, 896), ("pc8801", 21.0526, 848, 448, 848),
+            ("x1", 14.3182, 896, 258, 896), ("x1", 7.15909, 448, 258, 896),
+            ("x1", 21.4773, 864, 448, 864),
             ("fm7", 16.128, 1024, 262, 1024),
-            ("fm16b_mbs1", 16.128, 1024, 262, 1024), ("fm16b_mbs1", 21.0526, 864, 440, 864),
+            ("fm16b", 16.128, 1024, 262, 1024), ("fm16b", 21.0526, 864, 440, 864),
+            ("mbs1", 16.128, 1024, 262, 1024),
             ("fp1100", 15.9744, 1024, 261, 1024), ("fp1100", 7.9872, 512, 261, 1024),
             ("mac128k", 15.6672, 704, 370, 704),
             ("amiga", 7.15909, 455, 262, 910),
@@ -2416,14 +2477,36 @@ mod tests {
         }
     }
 
+    /// 実機(OUTLAW の PC80/88L)の測定値で、PC-8801 が 1:1 の 896 になる。
+    /// 表でも水晶表でも(X1turbo の 21.47727MHz を持たないので 1344 は出ない)
+    #[test]
+    fn pc8801_measured_is_896() {
+        let p = by_key("pc8801").unwrap();
+        assert_eq!(best_vt(p, 15979.0, 256).unwrap().pll_divide, 896);
+        assert_eq!(best(p, 15979.0).unwrap().pll_divide, 896);
+        assert_eq!(scan_candidates_vt(p, 15979.0, 256).len(), 1);
+    }
+
+    /// MODE のライン数がまだ前のモードの値(切り替え直後)でも、fH だけで表の答えが
+    /// 1つに決まる機種はその答えにする。X1 は水晶表だけだと 21.47727MHz の 1344 に
+    /// なる。pll が割れる fH(VGA の 31.47kHz)では水晶表に落ちる
+    #[test]
+    fn table_by_fh_when_vtotal_is_stale() {
+        let x1 = by_key("x1").unwrap();
+        assert_eq!(best(x1, 15979.0).unwrap().pll_divide, 1344, "前提: 水晶表だけだと 1344");
+        assert_eq!(best_vt(x1, 15979.0, 262).unwrap().pll_divide, 896);
+        let vga = by_key("vga").unwrap();
+        assert!(table_match_fh_only(vga, 31469.0).is_none(), "800 と 900 に割れる");
+    }
+
     /// どのモードか信号から決まらない組(パネルは実際のサンプル数のまま出す)
     #[test]
     fn table_twins_are_the_ambiguous_ones() {
         let p = |k| by_key(k).unwrap();
         assert!(table_twins(p("msx15"), 15700.0, 262), "MSX1 と MSX2");
-        assert!(table_twins(p("pc88_x1"), 15980.0, 258), "X1 の 40桁と 80桁");
+        assert!(table_twins(p("x1"), 15980.0, 258), "X1 の 40桁と 80桁");
         assert!(table_twins(p("fp1100"), 15600.0, 261));
-        assert!(!table_twins(p("pc88_x1"), 15980.0, 256), "PC-8801 の 640x200 は1つ");
+        assert!(!table_twins(p("pc8801"), 15980.0, 256), "PC-8801 の 640x200 は1つ");
         assert!(!table_twins(p("msx15"), 15700.0, 313), "MSX2 の 50Hz は1つ");
         assert!(!table_twins(p("megadrive"), 15718.0, 262));
     }
