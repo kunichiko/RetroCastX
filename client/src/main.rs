@@ -2348,7 +2348,7 @@ impl Session {
             .filter(|p| p.port == port && !p.verified && port != profiles::Port::Video);
         if unverified_note.is_some() {
             ui.label(egui::RichText::new(
-                "この機種は実機では未確認です(水晶とタイミングは資料・信号発生器から)")
+                "実機では未確認の機種です")
                 .size(11.0).color(theme::AMBER))
                 .on_hover_text("ドットクロックや画面モードの値は、資料や OUTLAW などの信号\n\
                                 発生器で確かめたもので、元の機種の実機では確かめていません。\n\
