@@ -2648,11 +2648,12 @@ impl Session {
         }
         let Some(fh) = self.shared.mode.lock().unwrap().as_ref()
             .map(|m| m.hfreq_mhz_x1000 as f64 / 1000.0) else { return };
-        let Some((guess, _)) = profiles::estimate(port, fh) else { return };
+        let vt = self.mode_vtotal();
+        let Some((guess, _)) = profiles::estimate_vt(port, fh, vt) else { return };
         let base = self.base_profile();
         let msg = match base {
             None => format!("{} のようです", guess.label),
-            Some(p) if p.key != guess.key && profiles::best(p, fh).is_none() => format!(
+            Some(p) if p.key != guess.key && profiles::best_vt(p, fh, vt).is_none() => format!(
                 "この信号({:.2}kHz)は {} の水晶では説明できません。{} のようです",
                 fh / 1000.0, self.profile_label(&self.source_profile), guess.label),
             _ => return,
@@ -4590,8 +4591,9 @@ impl Session {
         let estimated = || {
             let fh = self.shared.mode.lock().unwrap().as_ref()
                 .map_or(0.0, |m| m.hfreq_mhz_x1000 as f64 / 1000.0);
+            let vt = self.mode_vtotal();
             self.base_profile()
-                .and_then(|p| profiles::best(p, fh))
+                .and_then(|p| profiles::best_vt(p, fh, vt))
                 .map(|c| [c.pll_divide as u32, 16])
         };
         let saved = lookup_with_band(&self.band_pll, &geo, key)
@@ -4743,10 +4745,18 @@ impl Session {
             return Vec::new();
         }
         // 汎用なら全機種から(広く探す)、機種を選んでいればその水晶だけ
+        // ライン数も渡す。VESA のようにタイミング表のあるモードは、ドットクロックが
+        // 公称からずれていても表で htotal が決まる(`profiles::table_match`)
+        let vt = self.mode_vtotal();
         let p = self.base_profile()
-            .or_else(|| profiles::best_over_all(fh_hz).map(|(p, _)| p));
-        p.map(|p| profiles::scan_candidates(p, fh_hz))
+            .or_else(|| profiles::best_over_all_vt(fh_hz, vt).map(|(p, _)| p));
+        p.map(|p| profiles::scan_candidates_vt(p, fh_hz, vt))
             .unwrap_or_default()
+    }
+
+    /// MODE のライン数(vtotal)。届いていなければ 0
+    fn mode_vtotal(&self) -> u32 {
+        self.shared.mode.lock().unwrap().as_ref().map_or(0, |m| m.vtotal as u32)
     }
 
     /// 簡易スキャンを開始する。
@@ -5427,9 +5437,10 @@ impl Session {
                 }
             });
             // 選んだプロファイル(空なら全部試す)での答え
+            let vt = self.mode_vtotal();
             let pick = match self.base_profile() {
-                Some(p) => profiles::best(p, fh_hz).map(|c| (p.label, c)),
-                None => profiles::best_over_all(fh_hz).map(|(p, c)| (p.label, c)),
+                Some(p) => profiles::best_vt(p, fh_hz, vt).map(|c| (p.label, c)),
+                None => profiles::best_over_all_vt(fh_hz, vt).map(|(p, c)| (p.label, c)),
             };
             match pick {
                 Some((label, c)) => {

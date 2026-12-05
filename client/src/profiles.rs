@@ -139,6 +139,16 @@ pub struct KnownMode {
     pub fv_hz: f64,
     /// 実機または一次資料で確かめてあるか
     pub verified: bool,
+    /// 規格で決まっている (htotal, vtotal)。VESA など、タイミング表のあるモードだけ。
+    ///
+    /// ★**ドットクロックがずれた機器でも htotal を当てるため。** 水晶表からの推定は
+    ///   fH が整数の htotal に ±0.15 カウントで乗ることを前提にしているが、Mac の
+    ///   USB-C ハブの VGA 出力は 1024x768@60 を 64.8MHz(公称 65MHz の -0.3%)で
+    ///   出していて、推定が外れて 50MHz の 1037 を採っていた(2026-12-05)。
+    ///   ライン数はクロックがずれても変わらない整数なので、vtotal が一致して fH が
+    ///   公称の ±0.5%(VESA のドットクロック許容)以内なら、表の htotal を使う
+    ///   (`table_match`)
+    pub timing: Option<(u32, u32)>,
 }
 
 impl KnownMode {
@@ -159,7 +169,13 @@ impl KnownMode {
 }
 
 const fn km(name: &'static str, fh_khz: f64, fv_hz: f64, verified: bool) -> KnownMode {
-    KnownMode { name, fh_khz, fv_hz, verified }
+    KnownMode { name, fh_khz, fv_hz, verified, timing: None }
+}
+
+/// タイミング表のあるモード(`KnownMode::timing`)
+const fn kmt(name: &'static str, fh_khz: f64, fv_hz: f64, htotal: u32, vtotal: u32)
+             -> KnownMode {
+    KnownMode { name, fh_khz, fv_hz, verified: true, timing: Some((htotal, vtotal)) }
 }
 
 /// 機種ごとの初期値の1帯域分。値の意味は設定ファイルの `mon` / `bandpll` と同じ。
@@ -807,15 +823,16 @@ pub const PROFILES: &[Profile] = &[
         // ★管面の行は「帯域 × 垂直周波数(整数Hz)」なので、800x600@75 は 1024x768@75 と
         //   同じ行になる(同じ管面を使う)。800x600@56/60 は SVGA の帯域(35)で分かれる
         modes: &[
-            km("640x480 60Hz", 31.47, 59.94, true),
-            km("720x400 / 640x400 70Hz", 31.47, 70.09, true),
-            km("800x600 56Hz", 35.16, 56.25, true),
-            km("800x600 60Hz", 37.879, 60.317, true),
-            km("800x600 72Hz", 48.077, 72.188, true),
-            km("800x600 75Hz", 46.875, 75.0, true),
-            km("1024x768 60Hz", 48.363, 60.004, true),
-            km("1024x768 70Hz", 56.476, 70.069, true),
-            km("1024x768 75Hz", 60.023, 75.029, true),
+            // (htotal, vtotal) は VESA DMT
+            kmt("640x480 60Hz", 31.469, 59.94, 800, 525),
+            kmt("720x400 / 640x400 70Hz", 31.469, 70.09, 900, 449),
+            kmt("800x600 56Hz", 35.156, 56.25, 1024, 625),
+            kmt("800x600 60Hz", 37.879, 60.317, 1056, 628),
+            kmt("800x600 72Hz", 48.077, 72.188, 1040, 666),
+            kmt("800x600 75Hz", 46.875, 75.0, 1056, 625),
+            kmt("1024x768 60Hz", 48.363, 60.004, 1344, 806),
+            kmt("1024x768 70Hz", 56.476, 70.069, 1328, 806),
+            kmt("1024x768 75Hz", 60.023, 75.029, 1312, 800),
         ],
         // ★**管面の既定は、有効映像が管面の 90% に収まる値を計算で出したもの。**
         //   有効映像の位置(HSYNC / VSYNC から何ドット・何ライン後から何ドット・何ライン)
@@ -1459,6 +1476,77 @@ pub fn scan_candidates(p: &Profile, fh_hz: f64) -> Vec<ScanPoint> {
     v
 }
 
+/// タイミング表の fH 許容(相対)。VESA のドットクロック許容 ±0.5% と同じ
+pub const TABLE_FH_TOL: f64 = 0.005;
+
+/// タイミング表のあるモード(`KnownMode::timing`)を、ライン数と fH で引く。
+///
+/// vtotal(MODE の値)が表と一致し、fH が公称の ±0.5% 以内なら、表の htotal を
+/// 候補にする。ドットクロックが公称からずれた機器でも当たる(`timing` の説明)。
+/// 複数当たれば fH がいちばん近いもの。vtotal が 0(不明)なら引かない
+pub fn table_match(p: &Profile, fh_hz: f64, vtotal: u32) -> Option<Candidate> {
+    if vtotal == 0 || !(fh_hz > 0.0) {
+        return None;
+    }
+    let off = |m: &KnownMode| (fh_hz / (m.fh_khz * 1e3) - 1.0).abs();
+    p.modes.iter()
+        .filter_map(|m| m.timing.map(|t| (m, t)))
+        .filter(|(m, (_, vt))| *vt == vtotal && off(m) <= TABLE_FH_TOL)
+        .min_by(|(a, _), (b, _)| off(a).partial_cmp(&off(b)).unwrap())
+        .map(|(m, (ht, _))| {
+            let f_dot = fh_hz * ht as f64;
+            let (mut pll, mut over) = (ht as i32, 1);
+            while f_dot * (over as f64) < TVP_DOTCLK_MIN && pll * 2 <= LINE_BUFFER_W {
+                pll *= 2;
+                over *= 2;
+            }
+            Candidate {
+                htotal: ht as i32,
+                f_dot,
+                label: format!("{}(表)", m.name),
+                residual: 0.0,
+                multiple_ok: true,
+                pll_divide: pll,
+                oversample: over,
+            }
+        })
+}
+
+/// `best` の、ライン数も使う版。タイミング表に当たればそれを、無ければ水晶表から
+pub fn best_vt(p: &Profile, fh_hz: f64, vtotal: u32) -> Option<Candidate> {
+    table_match(p, fh_hz, vtotal).or_else(|| best(p, fh_hz))
+}
+
+/// `scan_candidates` の、ライン数も使う版。タイミング表に当たれば、その1点だけ
+/// (位相だけ詰めればよい)
+pub fn scan_candidates_vt(p: &Profile, fh_hz: f64, vtotal: u32) -> Vec<ScanPoint> {
+    match table_match(p, fh_hz, vtotal) {
+        Some(c) => vec![ScanPoint {
+            htotal: c.htotal as u32,
+            pll_divide: c.pll_divide as u32,
+            oversample: c.oversample as u32,
+        }],
+        None => scan_candidates(p, fh_hz),
+    }
+}
+
+/// `estimate` の、ライン数も使う版。その端子の機種のタイミング表に当たれば優先する
+pub fn estimate_vt(port: Port, fh_hz: f64, vtotal: u32)
+                   -> Option<(&'static Profile, Candidate)> {
+    port.profiles()
+        .filter(|p| p.auto_pick)
+        .find_map(|p| table_match(p, fh_hz, vtotal).map(|c| (p, c)))
+        .or_else(|| estimate(port, fh_hz))
+}
+
+/// `best_over_all` の、ライン数も使う版
+pub fn best_over_all_vt(fh_hz: f64, vtotal: u32) -> Option<(&'static Profile, Candidate)> {
+    PROFILES.iter()
+        .filter(|p| p.auto_pick)
+        .find_map(|p| table_match(p, fh_hz, vtotal).map(|c| (p, c)))
+        .or_else(|| best_over_all(fh_hz))
+}
+
 /// プロファイルを人が選ばない場合。全部試していちばん確からしいものを返す。
 pub fn best_over_all(fh_hz: f64) -> Option<(&'static Profile, Candidate)> {
     let mut ranked: Vec<(&'static Profile, Candidate)> = PROFILES
@@ -1935,6 +2023,42 @@ mod tests {
         }
         // 実機で誤って当たっていた値には戻らない(28.322MHz/2 の 374)
         assert_ne!(best(p, 37878.0).unwrap().pll_divide, 374);
+    }
+
+    /// ドットクロックが公称からずれた機器でも、ライン数で VESA のモードを当てる。
+    ///
+    /// 実機(Mac の USB-C ハブ、macOS のインストール画面): 48.212kHz・806 ライン。
+    /// 公称 1024x768@60(48.363kHz)の -0.3% で、水晶表からは 50MHz の 1037 に
+    /// 誤って当たっていた。表で引けば 1344
+    #[test]
+    fn vesa_table_matches_detuned_clock() {
+        let p = by_key("vga").unwrap();
+        assert_eq!(best(p, 48212.0).map(|c| c.pll_divide), Some(1037), "前提: 水晶表では外れる");
+        let c = best_vt(p, 48212.0, 806).expect("表で引けない");
+        assert_eq!((c.htotal, c.pll_divide), (1344, 1344));
+        assert_eq!(scan_candidates_vt(p, 48212.0, 806).len(), 1);
+        // 同じ 806 ラインでも 70Hz(56.476kHz)とは fH で分かれる
+        assert_eq!(best_vt(p, 56300.0, 806).unwrap().htotal, 1328);
+        // ±0.5% を超えたら表では引かない(水晶表に落ちる)
+        assert!(table_match(p, 48363.0 * 1.006, 806).is_none());
+        // ライン数が違えば引かない
+        assert!(table_match(p, 48212.0, 807).is_none());
+        assert!(table_match(p, 48212.0, 0).is_none());
+        // 800x600 の 56Hz と 75Hz は同じ 625 ラインで、fH で分かれる
+        assert_eq!(best_vt(p, 35156.0, 625).unwrap().htotal, 1024);
+        assert_eq!(best_vt(p, 46875.0, 625).unwrap().htotal, 1056);
+        // 640x480 は 25MHz で TVP の下限を割らない(1:1 のまま)
+        assert_eq!(best_vt(p, 31469.0, 525).unwrap().pll_divide, 800);
+    }
+
+    /// 表が当たるのは VGA互換 だけ。X68000 の実測(31.5kHz・568 ライン)などは
+    /// 表に無いので、これまでどおり水晶表で決まる
+    #[test]
+    fn table_does_not_disturb_crystal_profiles() {
+        for (fh, vt, want) in [(31499.0, 568, 1104), (24699.0, 931, 1408), (15980.0, 260, 1216)] {
+            let (p, c) = best_over_all_vt(fh, vt).expect("候補なし");
+            assert_eq!((p.key, c.pll_divide), ("x68000", want), "fH={fh}");
+        }
     }
 
     /// PC-6001mkIISR(予想)の候補が、予想した htotal 910 / 455 になること。
