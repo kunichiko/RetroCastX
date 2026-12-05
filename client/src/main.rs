@@ -4430,7 +4430,10 @@ impl Session {
         // 取っているので、機種のドット数は倍率で割った推定として添える
         // (`shown_size_label`)
         let over = self.oversample_now().max(1);
-        let est = (over > 1).then(|| (w + over / 2) / over);
+        // 切り捨てる。絵の端はアナログの立ち上がりでなまって、外接矩形は本来より
+        // 1〜3 サンプル広く測れる(1:1 の XGA でも 1025)。四捨五入だとファミコンの
+        // 256 ドット(×4)が 1027 → 257 と出た。広がりは倍率未満なので切り捨てで消える
+        let est = (over > 1).then(|| w / over);
         Some((w, if il { h } else { h / 2 }, il, est))
     }
 
