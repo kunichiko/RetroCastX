@@ -2315,10 +2315,10 @@ impl Session {
                             一覧に無い機種を繋いだときに。スキャンは遅くなる".into()));
             }
             for p in port.profiles() {
-                // 「未検証」は水晶(ドットクロック)を実機で裏取りしていない機種の印。
-                // ビデオ端子はクロックが規格で決まる(8fsc / BT.601)ので付けない
-                let mark = if p.verified || port == profiles::Port::Video { "" } else { "\u{1}未検証" };
-                opts.push((p.key.into(), format!("{}{mark}", p.label),
+                // ★ボタンに「未検証」の印は付けない。機種が増えて多くのボタンに付き、
+                //   見栄えが悪く場所も食った。選んだ機種が実機で未確認なら、一覧の下に
+                //   一行で出す(下の unverified_note)
+                opts.push((p.key.into(), p.label.to_string(),
                            p.oscillators.iter().map(|c| c.name).collect::<Vec<_>>().join(" / ")));
             }
             for u in self.user_profiles.iter().filter(|u| u.port == port) {
@@ -2342,6 +2342,18 @@ impl Session {
                 self.prof_ui.add_open = !self.prof_ui.add_open;
             }
         });
+        // 選んでいる機種が実機で確かめていないものなら、一覧の下に一行で出す。
+        // ビデオ端子はクロックが規格で決まる(8fsc / BT.601)ので出さない
+        let unverified_note = profiles::by_key(&self.source_profile)
+            .filter(|p| p.port == port && !p.verified && port != profiles::Port::Video);
+        if unverified_note.is_some() {
+            ui.label(egui::RichText::new(
+                "この機種は実機では未確認です(水晶とタイミングは資料・信号発生器から)")
+                .size(11.0).color(theme::AMBER))
+                .on_hover_text("ドットクロックや画面モードの値は、資料や OUTLAW などの信号\n\
+                                発生器で確かめたもので、元の機種の実機では確かめていません。\n\
+                                合わない場合は簡易スキャンで合わせてください");
+        }
         // デジタルRGB は4本目の線の意味が機種で違うので、色の方式を選べるようにする。
         // 選んだものは機種ごとに覚え、プロファイルの既定より優先する
         if port == profiles::Port::Digital {
