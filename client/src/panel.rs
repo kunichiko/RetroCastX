@@ -287,10 +287,13 @@ impl Session {
         //   パネル幅(360pt)に収まらず、末尾の fV が切れた(「60.0…」)
         let (line2, line3) = match &mode {
             Some(m) => {
-                let il = m.mflags & 0x0001 != 0
-                    || self.shared.stats.lock().unwrap().interlace_measured;
-                let v = if il { m.vactive } else { m.vactive / 2 };
-                (format!("{}×{}{}", m.hactive, v, if il { "i" } else { "" }),
+                // 絵の有効画素。MODE の hactive×vactive は枠の大きさ(2048×…)なので
+                // 出さない(`shown_size`)。まだ測れていなければ「測定中」
+                let size = match self.shown_size() {
+                    Some((w, h, il)) => format!("{w}×{h}{}", if il { "i" } else { "" }),
+                    None => "測定中".to_string(),
+                };
+                (size,
                  Some(format!("{:.2}kHz / {:.2}Hz",
                               m.hfreq_mhz_x1000 as f64 / 1e6, m.vfreq_mhz_x1000 as f64 / 1e3)))
             }
@@ -1018,9 +1021,14 @@ impl Session {
             let il = m.mflags & 0x0001 != 0
                 || self.shared.stats.lock().unwrap().interlace_measured;
             let vsrc = if il { m.vactive } else { m.vactive / 2 };
-            ui.monospace(format!("{}x{} (id {})", m.hactive, vsrc, m.mode_id));
-            if vsrc != m.vactive && self.show_advanced {
-                ui.weak(format!("スロット {}", m.vactive));
+            // 1行目は絵の有効画素(`shown_size`)。枠の大きさは調査用に残す
+            match self.shown_size() {
+                Some((w, h, il)) => ui.monospace(format!(
+                    "{w}x{h}{} (id {})", if il { "i" } else { "" }, m.mode_id)),
+                None => ui.monospace(format!("測定中 (id {})", m.mode_id)),
+            };
+            if self.show_advanced {
+                ui.weak(format!("枠 {}x{}  スロット {}", m.hactive, vsrc, m.vactive));
             }
             // 実際に届いている LINE の形式。UIの設定値ではなく**電線上の値**
             ui.monospace(pixfmt_name(m.pixfmt));
