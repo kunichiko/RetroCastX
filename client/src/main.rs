@@ -1732,6 +1732,9 @@ struct Session {
     /// `mon_bands` を引くキー。普段は `band_khz` と同じで、コンポジット/S端子
     /// (YC8)のときだけ `MON_KEY_NTSC` になる。0 は未確定
     mon_key: u32,
+    /// 自動で管面を合わせる予定(この時刻以降、絵が測れたら一度だけ)。
+    /// 合わせた値も初期値も無いモードに入ったときに立つ(`autofit_tick`)
+    mon_autofit: Option<std::time::Instant>,
     auto: Option<AutoTune>,
     /// 自動調整の結果表示(完了後に残す)
     auto_done: Option<String>,
@@ -1943,6 +1946,7 @@ impl Session {
             band_khz: 0,
             pll_key: 0,
             mon_loaded: [1.0, 0.0, 1.0, 0.0],
+            mon_autofit: None,
             pll_loaded: [0, 0],
             mon_key: 0,
             geo_prof: String::new(),
@@ -3832,14 +3836,17 @@ impl Session {
             let st = self.shared.stats.lock().unwrap();
             // span_* は「明るい画素が1つでもある行/列」の外接矩形。active_* は
             // 「20%以上の行が明るい列」なので、細い線ばかりの画面ではベタ塗りの
-            // ブロックだけに縮む(実機で幅125になった)。管面の幾何は絵の広がりを
-            // 知りたいので span_* を使い、無ければ active_* に落とす
-            if st.span_w > 64 {
-                (st.span_x as u32, st.span_y as u32, st.span_w as u32, st.span_h as u32)
-            } else {
-                (st.active_x as u32, st.active_y as u32,
-                 st.active_w as u32, st.active_h as u32)
-            }
+            // ブロックだけに縮む(実機で幅125になった)。
+            //
+            // ★**2つの矩形を合わせた範囲(和集合)を使う。** span_* は明るさの
+            //   しきい値が高く、暗い部分を落とす。Mac の壁紙(下ほど暗い青の
+            //   グラデーション)の XGA で span_* の高さが 768 ではなく 634 になり、
+            //   「画に合わせる」が縦を小さく取って下が切れた(2026-12-05)。
+            //   どちらも内容から測る下限で外れ方が違うので、広い方を採る
+            let span = (st.span_x as u32, st.span_y as u32, st.span_w as u32, st.span_h as u32);
+            let act = (st.active_x as u32, st.active_y as u32,
+                       st.active_w as u32, st.active_h as u32);
+            geometry::union_rect(span, act)
         };
         geometry::params(m.as_ref(), self.vtotal_smooth.get(), act, &geometry::Inputs {
             rotate: self.rotate,
@@ -3979,10 +3986,11 @@ impl Session {
             self.toasts.notice("管面が時間基準でないので合わせられません");
             return;
         } else {
-            match geometry::fit_mon(&self.render_params()) {
+            // 実CRTと同じく四辺に余白を残して中央へ(機種の初期値と同じ 90%)
+            match geometry::fit_mon_fill(&self.render_params(), geometry::FIT_FILL) {
                 Some(m) => {
                     self.mon = m;
-                    self.toasts.info("いま映っている絵の範囲に管面を合わせました");
+                    self.toasts.info("いま映っている絵が管面の 90% で中央に来るように合わせました");
                 }
                 None => {
                     self.toasts.notice(
@@ -3992,6 +4000,37 @@ impl Session {
             }
         }
         self.mark_settings_dirty();
+    }
+
+    /// 合わせた値も初期値も無いモードで、絵が測れたら一度だけ管面を合わせる。
+    ///
+    /// 「画に合わせる」と同じ計算(90%・中央)。取りやめるのは、利用者がつまみを
+    /// 動かしたとき(その値を尊重する)と、管面が時間基準でないとき。
+    /// ★**絵の一部だけに合わせない。** 暗い場面の明るい塊に合わせると管面が
+    ///   縮むので、絵の範囲がライン・フレームの半分以上を占めるまで待つ
+    ///   (実際の有効期間はどの機種も 7〜9 割ある)。簡易スキャン中も待つ
+    fn autofit_tick(&mut self) {
+        let Some(at) = self.mon_autofit else { return };
+        if self.mon != self.mon_loaded || !self.tube_time_based {
+            self.mon_autofit = None;
+            return;
+        }
+        if std::time::Instant::now() < at || self.auto.is_some() {
+            return;
+        }
+        let p = self.render_params();
+        if p.htotal == 0 || p.vtotal <= 0.0
+            || (p.act_w as f32) < p.htotal as f32 * 0.5
+            || (p.act_h as f32) < p.vtotal * 0.5
+        {
+            return;
+        }
+        if let Some(m) = geometry::fit_mon_fill(&p, geometry::FIT_FILL) {
+            self.mon = m;
+            self.mon_autofit = None;
+            self.mark_settings_dirty();
+            self.toasts.info("このモードは初めてなので、映っている絵に管面を合わせました");
+        }
     }
 
     fn pll_locked_by_format(&self) -> bool {
@@ -4495,9 +4534,15 @@ impl Session {
             self.stash_mon(&geo);
             let default = if mk == MON_KEY_NTSC { MON_NTSC } else { [1.0, 0.0, 1.0, 0.0] };
             // 合わせた値(帯域 × fV → 帯域)、無ければ初期値(同じ順)
-            self.mon = lookup_with_band(&self.mon_bands, &geo, mk)
-                .or(self.preset_for(&geo, mk).0)
-                .unwrap_or(default);
+            let known = lookup_with_band(&self.mon_bands, &geo, mk)
+                .or(self.preset_for(&geo, mk).0);
+            self.mon = known.unwrap_or(default);
+            // ★**合わせた値も初期値も無いモードは、絵が測れたら一度だけ自動で合わせる。**
+            //   既定の [1,0,1,0] は帰線期間まで全部映すので、同期+バックポーチの長い
+            //   左上の分だけ絵が右下に寄る(未調整の機種・汎用で毎回そうなっていた)。
+            //   切り替え直後は PLL や絵が落ち着いていないので少し待つ(`autofit_tick`)
+            self.mon_autofit = (known.is_none() && mk != MON_KEY_NTSC)
+                .then(|| std::time::Instant::now() + std::time::Duration::from_millis(1500));
             self.mon_key = mk;
             self.mon_loaded = self.mon;
             self.mark_settings_dirty();
@@ -7340,6 +7385,7 @@ impl Session {
         //   PLL/位相の復元も、S キーで始めた簡易スキャンの進行も止まっていた
         self.auto_step();
         self.follow_band();
+        self.autofit_tick();
         self.follow_mode();
         self.sync_tune_from_board();
 

@@ -145,8 +145,13 @@ pub(crate) fn seg_button(ui: &mut egui::Ui, text: &str, note: &str, on: bool) ->
 /// ★**幅は周波数の行(`31.47kHz / 59.94Hz`)が切れない所まで詰めてある。** 札4枚と
 ///   並べると、40pt では「Hz」が切れた
 const BAND_LED: egui::Vec2 = egui::vec2(36.0, 20.0);
-/// 帯域の札の枚数(15/24/31/50kHz)
-const BAND_LEDS: [u32; 4] = [50, 31, 24, 15];
+/// 帯域の札の並び。上段 15/24/31kHz、下段 35/50kHz(右寄せ)。
+///
+/// ★**2段にしてある。** SVGA の 35kHz を足したら1段5枚ではパネル幅(360pt)に
+///   収まらず、左の解像度・周波数の行が切れる。2段なら3枚分の幅で済む
+const BAND_ROWS: [&[u32]; 2] = [&[15, 24, 31], &[35, 50]];
+/// 1段に並ぶ札の最大枚数(幅の計算用)
+const BAND_COLS: usize = 3;
 
 /// マルチスキャンモニタの周波数インジケータの札1枚。いま同期している帯域が点灯する。
 ///
@@ -320,7 +325,7 @@ impl Session {
                     // ★**札の枚数から幅を出す。** 札を4枚にしたとき3枚分のままにしていたので、
                     //   1枚分(約40pt)がはみ出してパネルが左へ広がり、パネルを避けて寄せた
                     //   映像に重なった(寄せる量は 360pt の幅で計算している)
-                    let n = BAND_LEDS.len() as f32;
+                    let n = BAND_COLS as f32;
                     let leds_w = n * BAND_LED.x + (n - 1.0) * 4.0;
                     let left_w = (ui.available_width() - leds_w - 8.0).max(60.0);
                     ui.allocate_ui_with_layout(egui::vec2(left_w, 0.0),
@@ -334,12 +339,26 @@ impl Session {
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
                         // 切り替わりの最中はどれも点けない(途中の帯域を見せない)
                         let lit = (!self.mode_switch.blanking()).then_some(self.band_khz);
-                        for b in BAND_LEDS {
-                            band_led(ui, b, lit == Some(b));
-                        }
+                        // ★**幅を札の分に固定した箱に入れる。** ui.vertical だと残りの幅
+                        //   いっぱいに広がり、札がその左端に寄って右に隙間が空いた
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(leds_w, BAND_LED.y * 2.0 + 4.0),
+                            egui::Layout::top_down(egui::Align::Max), |ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            for row in BAND_ROWS {
+                                // 段ごとに右寄せ(下段の 50kHz が上段の 31kHz の下に来る)
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(leds_w, BAND_LED.y),
+                                    egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        for &b in row.iter().rev() {
+                                            band_led(ui, b, lit == Some(b));
+                                        }
+                                    });
+                            }
+                        });
                     });
                 });
             })
@@ -1258,9 +1277,15 @@ impl Session {
             }
             // 有効映像が管面のどれだけを占めるか。モードごとに違って当然で、
             // 15kHzはラインの0.842を占めるので大きく、31kHzは0.696なので小さい
+            // 絵の範囲は管面の幾何と同じ「span_* と active_* を合わせた範囲」。
+            // span_* だけだと暗い部分を落とし、XGA が 90% x 75% と出ていた
             let (aw, ah) = {
                 let st = self.shared.stats.lock().unwrap();
-                (st.span_w as f32, st.span_h as f32)
+                let r = geometry::union_rect(
+                    (st.span_x as u32, st.span_y as u32, st.span_w as u32, st.span_h as u32),
+                    (st.active_x as u32, st.active_y as u32,
+                     st.active_w as u32, st.active_h as u32));
+                (r.2 as f32, r.3 as f32)
             };
             if let Some(m) = self.shared.mode.lock().unwrap().as_ref() {
                 if m.htotal > 0 && m.vtotal > 0 && aw > 0.0 {
@@ -1568,7 +1593,7 @@ impl Session {
         if ui.button("画に合わせる")
             .on_hover_text("H幅/H位置/V幅/V位置を一度だけ合わせます。\n\
                             コンポジット/S端子: ビデオデッキと同じ既定の窓に戻す\n\
-                            RGB: いま映っている絵の範囲が管面にちょうど収まるようにする\n\
+                            RGB: いま映っている絵が管面の 90% で中央に来るようにする\n\
                             (ウィンドウの大きさは変えません)")
             .clicked()
         {

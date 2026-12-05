@@ -796,8 +796,8 @@ pub const PROFILES: &[Profile] = &[
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
-        // ★管面の行は「帯域 × 垂直周波数(整数Hz)」なので、800x600@60 は 640x480 と、
-        //   800x600@75 は 1024x768@75 と同じ行になる(どちらも同じ管面を使う)
+        // ★管面の行は「帯域 × 垂直周波数(整数Hz)」なので、800x600@75 は 1024x768@75 と
+        //   同じ行になる(同じ管面を使う)。800x600@56/60 は SVGA の帯域(35)で分かれる
         modes: &[
             km("640x480 60Hz", 31.47, 59.94, true),
             km("720x400 / 640x400 70Hz", 31.47, 70.09, true),
@@ -820,8 +820,10 @@ pub const PROFILES: &[Profile] = &[
             Preset { band: 31, fv: Some(60), mon: Some([0.8889, -0.0800, 1.0159, -0.0238]), pll: None },
             // 720x400 / 640x400
             Preset { band: 31, fv: Some(70), mon: Some([0.8889, -0.0700, 0.9899, -0.0278]), pll: None },
-            // 800x600
-            Preset { band: 31, fv: Some(56), mon: Some([0.8681, -0.0859, 1.0667, -0.0184]), pll: None },
+            // 800x600@56(36MHz: H 1024 中 200〜1000、V 625 中 24〜624)
+            Preset { band: 35, fv: Some(56), mon: Some([0.8681, -0.0859, 1.0667, -0.0184]), pll: None },
+            // 800x600@60(40MHz: H 1056 中 216〜1016、V 628 中 27〜627)
+            Preset { band: 35, fv: Some(60), mon: Some([0.8418, -0.0833, 1.0616, -0.0207]), pll: None },
             // 800x600@72(50MHz: H 1040 中 184〜984、V 666 中 29〜629)
             Preset { band: 50, fv: Some(72), mon: Some([0.8547, -0.0615, 1.0010, 0.0060]), pll: None },
             // 1024x768@60(65MHz: H 1344 中 296〜1320、V 806 中 35〜803)
