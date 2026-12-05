@@ -157,6 +157,7 @@ CFG_KEY_IDENT_EE = 0x004D         # bit0=妥当な設定ページがあった bi
                                   #   1=未設定 2=壊れている 3=EEPROMが応答しない
 # 生同期(TVPを通らない経路)の実測値。pll_divide に依存しない絶対値
 CFG_KEY_FH_RAW = 0x002A         # 生HSYNC周波数 [Hz]
+CFG_KEY_LINE_ALT = 0x006B       # 1行おきに送る(擬似インターレース)0/1
 CFG_KEY_FV_RAW = 0x002B         # 生VSYNC周波数 [mHz]
 CFG_KEY_LINES_RAW = 0x002C      # 生VSYNC間の生HSYNC数(=vtotal)
 

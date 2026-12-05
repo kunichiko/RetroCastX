@@ -885,6 +885,12 @@ class RetroCastXStreamer(LiteXModule):
                        If((cfg_target == 0) & (cfg_key == 0x35),
                           capture.cfg_frame_skip.eq(rx.data[:5]),
                       ),
+                       # 1行おきに送る(擬似インターレース)。key 0x6B。
+                       # フレームを間引いても瞬間の帯域は減らないので、SXGA の
+                       # ように1ラインが速い信号はこちらで半分にする
+                       If((cfg_target == 0) & (cfg_key == 0x6B),
+                          capture.cfg_line_alt.eq(rx.data[0]),
+                      ),
                        # 非黒判定の閾値(5bit = 8bitコードの上位5bit)。key 0x37。
                        # ★**暗い「絵の中身」まで黒と見なすと、その画素は範囲から
                        #   外れて送られず、受信側では 0 のままになる。**
@@ -1087,6 +1093,7 @@ class RetroCastXStreamer(LiteXModule):
                 # 生VSYNC → TVPのVSOUT の時間 D[pixクロック]。インターレースでは
                 # 2つの値を交互に取り、D が大きいフィールドが下(bit5 of 0x2D)
                 0x2E: reply_mux.eq(capture.stat_vs_d),
+                0x6B: reply_mux.eq(capture.cfg_line_alt),
                 # TVPのHSOUT/VSOUTをsysクロック基準で測った絶対値。SOG運用では
                 # 0x2A〜0x2C が無信号で0になるので、ロック判定はこちらを見る
                 0x58: reply_mux.eq(capture.meas_fh_tvp),
