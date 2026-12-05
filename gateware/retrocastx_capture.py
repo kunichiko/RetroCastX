@@ -126,6 +126,9 @@ class TvpCapture(Module):
         #   増やしたら、配置が変わって sys と eth_rx のタイミングが全シードで
         #   閉じなくなった(足した論理はわずか)。
         self.cfg_frame_skip     = Signal(5)          # key 0x35
+        # 1行おきに送る(擬似インターレース)。key 0x6B。プログレッシブの信号で、
+        # フレームごとに偶数ラインと奇数ラインを交互に送る(`line_alt` の説明)
+        self.cfg_line_alt       = Signal()
         self.cfg_span_probe_row = Signal(row_bits)   # key 0x31
         self.stat_span_probe    = Signal(32)         # key 0x32: {any, hi, lo}
         # FIFO出口で pop した瞬間の {row, x_hi, x_lo}。同じエントリの値が揃って
@@ -863,6 +866,29 @@ class TvpCapture(Module):
         # (il_frame も d_ok もフィールドに1回しか変わらない)
         d_use = Signal()
         self.sync.pix += d_use.eq(~il_frame & d_ok)
+
+        # --- 擬似インターレース(1行おきに送る) ---
+        #
+        # ★**フレームを間引いても、送るフレームの中の瞬間の帯域は減らない。**
+        #   SXGA(1280x1024@60、fH 64kHz)は1ラインあたり約 1Gbps で来るので、
+        #   フレームを 1/2 に間引いても、送るフレームの中で送出待ちが溢れて
+        #   一定間隔でラインが抜け、横縞になった(2026-12-05)。
+        #   フレームごとに偶数ライン・奇数ラインを交互に送れば瞬間の帯域が半分になり、
+        #   2フレームで全ラインが揃う。
+        #
+        # 受信側から見ると「フレーム単位の織り込み」と同じ形にする: スロット番号 =
+        # ライン番号(半ライン単位ではなく)、mflags bit0 = 1(スロットが vtotal 個)。
+        # 1フレームに片方の偶奇しか届かないので、Viewer はインターレースと測って
+        # 前のフレームの行と織り込む(assembler の update_interlace_measure)。
+        #
+        # 本物のインターレース(il_det)では使わない(そちらは元から半分しか来ない)。
+        # 判定はフレームに1回しか変わらないのでレジスタに落とす
+        line_alt = Signal()
+        self.sync.pix += line_alt.eq(self.cfg_line_alt & ~il_det)
+        la_ph = Signal()            # このフレームで送るラインの偶奇
+        # sys 側(取り込み窓の行数と、報告する行数)で使う写し
+        line_alt_sys = Signal()
+        self.specials += MultiReg(line_alt, line_alt_sys, "sys")
         self.comb += [
             il_det.eq(il_det_r),
             f2_row.eq(self.cfg_vtotal[1:]),             # 折り返し点 = vtotal/2
@@ -951,12 +977,15 @@ class TvpCapture(Module):
             # 帰線期間の行が折り返しで「第2フィールド」と誤判定されて画面下部に出る。
             row_ok.eq((frow >= self.cfg_vs_offset)
                       & (fe < self.cfg_vactive)
-                      & (row < self.cfg_win_rows)),
+                      & (row < self.cfg_win_rows)
+                      # 擬似インターレースでは、このフレームの偶奇のラインだけ
+                      & (~line_alt | (fe[0] == la_ph))),
             ph_r.eq(fld_pos),
             field_r.eq(fld_pos),
             # = fe*2 + 位相。cfg_half_line は位相の「取得元」を選ぶ信号なので、
-            # ここで偶奇の適用をゲートしてはいけない
-            row_eff.eq(Cat(fld_pos, fe)),
+            # ここで偶奇の適用をゲートしてはいけない。
+            # 擬似インターレースではスロット = ライン番号(fld_pos は 0)
+            row_eff.eq(Mux(line_alt, fe, Cat(fld_pos, fe))),
         ]
 
         xpix   = Signal(16)                       # 有効ピクセルx(= x - hs_offset)
@@ -1149,6 +1178,9 @@ class TvpCapture(Module):
                     pair_2nd.eq(pair_on),
                     If(skip_cnt >= self.cfg_frame_skip[:4],
                         skip_cnt.eq(0), send_frame.eq(1),
+                        # 送るフレームごとに偶奇を入れ替える(間引いたフレームでは
+                        # 進めない。進めると間引き 1/2 と組んだとき同じ偶奇ばかり送る)
+                        la_ph.eq(~la_ph),
                     ).Else(
                         skip_cnt.eq(skip_cnt + 1), send_frame.eq(0),
                     ),
@@ -1443,8 +1475,12 @@ class TvpCapture(Module):
                 # vactive*2 になる。バッファの行数を超えないよう上限は height/2。
                 # 位置決めが位相ベースになったので、インターレースかどうかで
                 # 分岐する必要は無い。
-                If(vstart < (height >> 1),
+                # 擬似インターレースはスロット = ライン番号なので、バッファの
+                # 行数いっぱい(height)まで使える(SXGA の 1066 ラインが入る)
+                If(vstart < Mux(line_alt_sys, height, height >> 1),
                     self.cfg_vactive.eq(vstart),
+                ).Elif(line_alt_sys,
+                    self.cfg_vactive.eq(height),
                 ).Else(
                     self.cfg_vactive.eq(height >> 1),
                 ),
@@ -1453,7 +1489,8 @@ class TvpCapture(Module):
         # 受信側へ「1VSYNC周期あたりのスロット数が vtotal 個か 2×vtotal 個か」を伝える。
         # フレーム単位のインターレース(折り返しあり)のときだけ vtotal 個になる。
         self.il_slot1 = Signal()
-        self.comb += self.il_slot1.eq(il_det & il_frame)
+        # 擬似インターレースも「スロットが vtotal 個」の形で送る(line_alt の説明)
+        self.comb += self.il_slot1.eq((il_det & il_frame) | line_alt)
         # インターレース判定の内訳(読み出し用)。「織り込まれない」を追うとき、
         # どの材料が0なのかが分からないと切り分けられない。
         #   bit0 il_raw   生VSYNCの半ライン位相が交互か
@@ -1472,7 +1509,8 @@ class TvpCapture(Module):
 
         # 報告用の行数。行位置は常に半ライン単位のスロットなので、フィールド内
         # 行数の2倍になる(プログレッシブでも1つ飛びに並ぶだけで範囲は2倍)。
-        self.comb += self.out_vactive.eq(Cat(0, self.cfg_vactive))   # = vactive*2
+        self.comb += self.out_vactive.eq(Mux(line_alt_sys, self.cfg_vactive,
+                                             Cat(0, self.cfg_vactive)))   # = vactive*2
 
         # ================= sys ドメイン =================
         self.comb += [

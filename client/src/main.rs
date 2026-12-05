@@ -1471,6 +1471,9 @@ struct Session {
     /// フレーム間引き。0=毎フレーム / 1=2フレームに1回 …
     /// 受信が追いつかない機械での保険。音声は間引かない
     tune_frame_skip: u8,
+    /// 1行おきに送る(擬似インターレース、CONFIG 0x6B)。間引きと同じく、この
+    /// Viewer の都合で決める値なので、ボードを掴むたびに書く。設定には保存しない
+    tune_line_alt: bool,
     /// 間引きをフィールド単位にする(settings::Settings::frame_skip_fields)
     frame_skip_fields: bool,
     /// 取りこぼしが続いたので間引きを自動で 1/2 にしている(auto_skip.rs)。
@@ -1838,6 +1841,7 @@ impl Session {
             tune_video_bw: cfg.tune_video_bw,
             tune_full_line: cfg.tune_full_line,
             tune_frame_skip: cfg.tune_frame_skip,
+            tune_line_alt: false,
             frame_skip_fields: cfg.frame_skip_fields,
             auto_skipped: false,
             auto_skip: auto_skip::Detector::default(),
@@ -4167,6 +4171,7 @@ impl Session {
         if self.skip_applied_to != own {
             self.skip_applied_to = own;
             self.send_cfg(protocol::CFG_KEY_FRAME_SKIP, self.frame_skip_cfg());
+            self.send_cfg(protocol::CFG_KEY_LINE_ALT, self.tune_line_alt as u32);
         }
     }
 
@@ -5600,6 +5605,22 @@ impl Session {
                 ui.monospace(self.frame_skip_label());
                 if self.auto_skipped {
                     ui.label(egui::RichText::new("自動").color(theme::AMBER));
+                }
+            });
+            // 1行おきに送る(擬似インターレース)。間引きでは瞬間の帯域が減らない
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut self.tune_line_alt, "1行おきに送る(擬似インターレース)")
+                    .on_hover_text("フレームごとに偶数ライン・奇数ラインを交互に送り、\n\
+                                    前のフレームの行と織り込んで表示します。\n\
+                                    間引きはフレームの数を減らすだけで、送るフレームの\n\
+                                    中では1ラインが同じ速さで来るため、1280x1024 の\n\
+                                    ように1ラインが速い信号では横縞が残ります。\n\
+                                    こちらは瞬間の帯域を半分にします。\n\
+                                    動きの速い所は1行おきに食い違って見えます。\n\
+                                    本物のインターレースの信号では効きません")
+                    .changed()
+                {
+                    send.push((protocol::CFG_KEY_LINE_ALT, self.tune_line_alt as u32));
                 }
             });
             // インターレースのときだけ、対(2フィールドずつ)かフィールド単位かを選ぶ
