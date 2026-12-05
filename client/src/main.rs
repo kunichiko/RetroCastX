@@ -4382,7 +4382,23 @@ impl Session {
     ///   モード(MODE の id・htotal・vtotal・インターレース)が変わったら忘れる。
     ///   htotal を含めるのは、幅がサンプル数なので pll_divide を変えると(簡易
     ///   スキャンの途中など)同じ絵でも値が変わるから
-    fn shown_size(&self) -> Option<(u32, u32, bool)> {
+    /// パネルに出す解像度の文字列。「1024×240 (推定512)」の形。
+    ///
+    /// ★**主は実際に送っているサンプル数。** 機種のドット数で出すと、過剰サンプルの
+    ///   機種(X68000 の 15kHz は 608×2)と 1:1 の機種とで数字の意味が変わり、
+    ///   転送サイズとずれる。機種のドット数は推定として括弧で添える(倍率が 1 か、
+    ///   どのモードか信号から決まらないときは添えない)。`il` はインターレースの印
+    fn shown_size_label(&self) -> Option<String> {
+        let (w, h, il, est) = self.shown_size_est()?;
+        let i = if il { "i" } else { "" };
+        Some(match est {
+            Some(e) if e != w => format!("{w}×{h}{i} (推定{e})"),
+            _ => format!("{w}×{h}{i}"),
+        })
+    }
+
+    /// (送っている幅[サンプル], 高さ[ライン], インターレースか, 機種のドット数の推定)
+    fn shown_size_est(&self) -> Option<(u32, u32, bool, Option<u32>)> {
         let (il, key) = {
             let m = self.shared.mode.lock().unwrap();
             match m.as_ref() {
@@ -4404,11 +4420,12 @@ impl Session {
         if w == 0 || h == 0 {
             return None;
         }
-        // ★**幅はサンプル数なので、過剰サンプルの倍率で割ってドット数にする。**
-        //   TVP の下限 12MHz を割るドットクロックの機種は整数倍で取っていて、MSX1
-        //   (5.37MHz、htotal 342 を 1368 = ×4)の 256 ドットが 1025 と出ていた
+        // 幅はサンプル数。TVP の下限 12MHz を割るドットクロックの機種は整数倍で
+        // 取っているので、機種のドット数は倍率で割った推定として添える
+        // (`shown_size_label`)
         let over = self.oversample_now().max(1);
-        Some(((w + over / 2) / over, if il { h } else { h / 2 }, il))
+        let est = (over > 1).then(|| (w + over / 2) / over);
+        Some((w, if il { h } else { h / 2 }, il, est))
     }
 
     /// いまの pll_divide が、選んでいる機種の答え(htotal の何倍か)と一致していれば

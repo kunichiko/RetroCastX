@@ -294,10 +294,7 @@ impl Session {
             Some(m) => {
                 // 絵の有効画素。MODE の hactive×vactive は枠の大きさ(2048×…)なので
                 // 出さない(`shown_size`)。まだ測れていなければ「測定中」
-                let size = match self.shown_size() {
-                    Some((w, h, il)) => format!("{w}×{h}{}", if il { "i" } else { "" }),
-                    None => "測定中".to_string(),
-                };
+                let size = self.shown_size_label().unwrap_or_else(|| "測定中".to_string());
                 (size,
                  Some(format!("{:.2}kHz / {:.2}Hz",
                               m.hfreq_mhz_x1000 as f64 / 1e6, m.vfreq_mhz_x1000 as f64 / 1e3)))
@@ -1026,7 +1023,7 @@ impl Session {
         //
         // ★**MODE のロックは先に手放す。** `if let Some(m) = …lock().unwrap().clone()` と
         //   書くと、ロックの一時値が if let の本体の終わりまで生きる(edition 2024 でも
-        //   本体の中では解放されない)。本体で `shown_size()` が同じロックを取りに行き、
+        //   本体の中では解放されない)。本体で有効画素(`shown_size_label`)が同じロックを取りに行き、
         //   自分を待って Viewer が固まった(診断を開いた瞬間、2026-12-05)
         let mode = self.shared.mode.lock().unwrap().clone();
         if let Some(m) = mode {
@@ -1047,9 +1044,8 @@ impl Session {
                 || self.shared.stats.lock().unwrap().interlace_measured;
             let vsrc = if il { m.vactive } else { m.vactive / 2 };
             // 1行目は絵の有効画素(`shown_size`)。枠の大きさは調査用に残す
-            match self.shown_size() {
-                Some((w, h, il)) => ui.monospace(format!(
-                    "{w}x{h}{} (id {})", if il { "i" } else { "" }, m.mode_id)),
+            match self.shown_size_label() {
+                Some(s) => ui.monospace(format!("{s} (id {})", m.mode_id)),
                 None => ui.monospace(format!("測定中 (id {})", m.mode_id)),
             };
             if self.show_advanced {
