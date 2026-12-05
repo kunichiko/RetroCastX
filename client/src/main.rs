@@ -69,6 +69,7 @@ mod toast;
 mod userprof;
 mod panel;
 mod modeswitch;
+mod meter;
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 mod touch;
 
@@ -1725,6 +1726,8 @@ struct Session {
     mode_log_prev: (bool, Option<u32>),
     /// いまの周波数帯[kHz]。0 は未確定
     band_khz: u32,
+    /// パネルの見出しのレベルメーター(振れとピークホールド)
+    level_meter: meter::LevelMeter,
     /// `band_pll` を引くキー。帯域 × 垂直周波数(`geometry::band_fv_key`)、垂直周波数が
     /// 取れなければ帯域だけ。0 は未確定
     pll_key: u32,
@@ -1951,6 +1954,7 @@ impl Session {
             band_pll: cfg.band_pll.clone(),
             palettes: cfg.palettes.clone(),
             band_khz: 0,
+            level_meter: Default::default(),
             pll_key: 0,
             mon_loaded: [1.0, 0.0, 1.0, 0.0],
             mon_autofit: None,

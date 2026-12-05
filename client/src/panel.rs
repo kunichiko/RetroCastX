@@ -191,6 +191,7 @@ impl Session {
         }
         self.panel_head(ui);
         self.status_card(ui);
+        self.meter_row(ui);
         self.banners(ui);
         ui.add_space(6.0);
         let foot_h = if MOBILE { 0.0 } else { 22.0 };
@@ -276,6 +277,32 @@ impl Session {
         let boards = self.shared.boards.lock().unwrap();
         let b = boards.values().find(|b| b.mac == mac)?;
         Some((b.name.clone(), b.addr.to_string()))
+    }
+
+    /// 状態カードの下: ステレオのレベルメーター(meter.rs)とミュート。
+    /// どのページでも出す(音の様子と消音は、どの調整の最中でも見たい・触りたい)
+    fn meter_row(&mut self, ui: &mut egui::Ui) {
+        let astats = self.shared.audio.lock().unwrap().clone();
+        let mute0 = self.audio_muted;
+        ui.add_space(4.0);
+        let row = egui::vec2(ui.available_width(), 30.0);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if tile_button(ui, 64.0, "ミュート", self.audio_muted, true)
+                .on_hover_text("音量の値は保ったまま消音します")
+                .clicked()
+            {
+                self.audio_muted = !self.audio_muted;
+            }
+            ui.add_space(6.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 24.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| self.level_meter.show(ui, astats.as_deref()));
+        });
+        if self.audio_muted != mute0 {
+            self.mark_settings_dirty();
+            self.apply_gain();
+        }
     }
 
     /// 「どのボードの何が映っているか」。押すと診断へ
@@ -500,23 +527,21 @@ impl Session {
         r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
 
-    /// 音量を幅いっぱいに。ミュートは値を保ったままゲインだけ0にする
+    /// 音量を幅いっぱいに
+    ///
+    /// ミュートはここではなく状態カードの下(`meter_row`、レベルメーターの隣)にある
     fn volume_home(&mut self, ui: &mut egui::Ui) {
-        let (vol0, mute0) = (self.audio_volume, self.audio_muted);
+        let vol0 = self.audio_volume;
         let row = egui::vec2(ui.available_width(), 30.0);
         ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let mute_w = 64.0;
             let num_w = 40.0;
             ui.spacing_mut().slider_width =
-                (ui.available_width() - mute_w - num_w - 2.0 * ui.spacing().item_spacing.x).max(60.0);
+                (ui.available_width() - num_w - ui.spacing().item_spacing.x).max(60.0);
             ui.add(egui::Slider::new(&mut self.audio_volume, 0.0..=1.5).show_value(false));
             ui.add_sized([num_w, 20.0], egui::Label::new(
                 egui::RichText::new(format!("{:.0}", self.audio_volume * 100.0)).monospace()));
-            if tile_button(ui, mute_w, "ミュート", self.audio_muted, true).clicked() {
-                self.audio_muted = !self.audio_muted;
-            }
         });
-        if self.audio_volume != vol0 || self.audio_muted != mute0 {
+        if self.audio_volume != vol0 {
             self.mark_settings_dirty();
         }
         self.apply_gain();
