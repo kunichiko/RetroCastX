@@ -362,12 +362,28 @@ class TvpCapture(Module):
         self.comb += vt_same.eq((vrow_m == vt_cand)
                                 | (vrow_m == vt_cand + 1)
                                 | (vrow_m + 1 == vt_cand))
+        # ★**大きい方の値がしばらく来なければ1下げる。** 大きい方へだけ追従する
+        #   規則のままだと、過渡で一度でも +1 の値(EDID を切り替えた瞬間など)が
+        #   入ると、その後ずっと1短いフレームが来ても戻らなかった(1024x768 の
+        #   806 ラインが 807 に張り付き、取り込み窓が1行高くなった。2026-12-05)。
+        #   1短いフィールドが VT_DOWN 回続いたら下げる。途中で候補の値が1回でも
+        #   来たら数え直すので、262/263 が交互に来る NTSC では 263 に留まる。
+        VT_DOWN = 16
+        vt_dn_n = Signal(max=VT_DOWN)
         self.sync.pix += If(vs_meas,
             If(vt_same,
-                If(vrow_m > vt_cand, vt_cand.eq(vrow_m)),
+                If(vrow_m > vt_cand,
+                    vt_cand.eq(vrow_m), vt_dn_n.eq(0),
+                ).Elif(vrow_m == vt_cand,
+                    vt_dn_n.eq(0),
+                ).Elif(vt_dn_n == VT_DOWN - 1,
+                    vt_cand.eq(vrow_m), vt_dn_n.eq(0),
+                ).Else(
+                    vt_dn_n.eq(vt_dn_n + 1),
+                ),
                 If(vt_n != VT_HOLD, vt_n.eq(vt_n + 1)).Else(vt_ok.eq(vt_cand)),
             ).Else(
-                vt_cand.eq(vrow_m), vt_n.eq(0),
+                vt_cand.eq(vrow_m), vt_n.eq(0), vt_dn_n.eq(0),
             ),
         )
         self.specials += MultiReg(vt_ok, self.meas_vtotal_stable, "sys")
@@ -1356,10 +1372,29 @@ class TvpCapture(Module):
             vt_far = Signal()
             self.comb += vt_far.eq((self.meas_vtotal_stable > self.cfg_vtotal)
                                    | (self.meas_vtotal_stable < (self.cfg_vtotal - 1)))
+            # ★**1下の安定値が約0.5秒続いたら下にも追従する。** 上の規則は ±1 を
+            #   信号の性質とみなして下へ動かないので、一度 +1 に上がると戻れなかった
+            #   (pix 側の vt_cand と同じ張り付き)。安定値は pix 側で「大きい方が
+            #   来なくなった」ときにだけ1下がるので、NTSC の 262/263 交互では
+            #   ここに 262 は来ず、早回り対策は崩れない
+            DN_WAIT = max(int(sys_clk_freq) // 2, 2)
+            vt_dn_wait = Signal(max=DN_WAIT + 1)
+            vt_one_below = Signal()
+            self.comb += vt_one_below.eq(self.meas_vtotal_stable + 1 == self.cfg_vtotal)
             self.sync += [
                 If((self.meas_vtotal_stable >= 100)
                    & (self.meas_vtotal_stable < 1500) & vt_far,
                     self.cfg_vtotal.eq(self.meas_vtotal_stable),
+                    vt_dn_wait.eq(0),
+                ).Elif(vt_one_below & (self.meas_vtotal_stable >= 100),
+                    If(vt_dn_wait == DN_WAIT,
+                        self.cfg_vtotal.eq(self.meas_vtotal_stable),
+                        vt_dn_wait.eq(0),
+                    ).Else(
+                        vt_dn_wait.eq(vt_dn_wait + 1),
+                    ),
+                ).Else(
+                    vt_dn_wait.eq(0),
                 ),
             ]
             # vbp から導く値は毎サイクル更新する。以前は上の「安定判定が成立した1回」
