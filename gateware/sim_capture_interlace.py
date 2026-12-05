@@ -377,6 +377,121 @@ def run_raw_il(nframes=10):
     return groups
 
 
+# --- フィールドの上下を「生VSYNC → 数え直し」の時間 D で決める(2026-12-05 追加) ---
+#
+# TVP は VSOUT を自分の HSOUT の格子に揃えて出し、HSOUT は生HSYNC より遅れる。
+# 行は VSOUT の次の HSOUT から数えるので、フィールドの物理的な縦位置は
+# 「生VSYNC から数え直しまで」の時間 D で決まる。生HSYNC 基準の位相(ph_raw)で
+# 決めると、この遅れが抜けて、生VSYNC が生HSYNC の直後に来る信号(X68000 の 24kHz)
+# で上下が逆になる。実機では X68000 は field_invert=1、PC-9801 ハイレゾ相当は 0 が
+# 正しく、機種ごとの反転で打ち消していた。
+#
+# ここではクロック単位のタイムラインを作り、TVP の遅れ(DLY)を入れた HSOUT と、
+# その格子に揃えた VSOUT を与える。期待値は Python 側で D を計算して出す
+# (D が大きいフィールドが下 = 奇数スロット)。
+TD_L = 96             # 1ライン[pixクロック]
+TD_VT = 8             # 1フィールドの行数(半端の半ラインを除く)
+TD_W = W
+TD_VACT = 4
+
+
+def run_tvp_delay(p_a, dly, nfields=12):
+    """p_a: 片方のフィールドの生VSYNCの位相(生HSYNC から何クロック後)。
+    もう片方は半ライン後。dly: 生HSYNC → TVP HSOUT の遅れ。
+
+    戻り値: (フィールドごとの (フィールド種別 0/1, [スロット]), 種別ごとの D)
+    """
+    dut = WrapRaw()
+    p = dut.pads
+    cap = dut.cap
+    field_len2 = (2 * TD_VT + 1) * TD_L          # 2フィールド = 2*VT+1 ライン
+    # 生VSYNC の時刻。種別0は位相 p_a、種別1は半ライン後
+    raw_vs = []
+    for f in range(nfields):
+        base = (f // 2) * field_len2 + (f % 2) * (field_len2 // 2)
+        raw_vs.append(4 * TD_L + base + p_a)
+    # VSOUT: 生VSYNC の後の最初の HSOUT(+1クロック)。数え直しはその次の HSOUT
+    def next_hsout(t):
+        k = -(-(t - dly) // TD_L)
+        return k * TD_L + dly
+    vsout = [next_hsout(t + 2) + 1 for t in raw_vs]
+    restart = [next_hsout(v + 1) for v in vsout]
+    D = {}
+    for f in range(nfields):
+        D[f % 2] = restart[f] - raw_vs[f]
+    t_end = raw_vs[-1] + (TD_VT + 2) * TD_L
+    rawvs_set = set(raw_vs)
+    vsout_set = set(vsout)
+    got = []
+
+    def stim():
+        yield cap.cfg_il_detect.eq(1)
+        # VSOUT はフィールドごと → cfg_vtotal(VSOUT 間、8〜9行)の1.5倍が
+        # フレーム当たりライン数(17)に届かない → il_frame=0
+        yield cap.cfg_lpf_tvp.eq(2 * TD_VT + 1)
+        yield cap.cfg_hs_total.eq(TD_L)
+        yield cap.cfg_vtotal.eq(TD_VT + 1)
+        yield cap.cfg_vs_min_rows.eq(TD_VT - 2)
+        yield cap.cfg_vs_row_at_sync.eq(0)
+        yield cap.cfg_vactive.eq(TD_VACT)
+        fi = -1
+        for t in range(t_end):
+            # このクロックが属する TVP のラインと、そのフィールド・行
+            k0 = (t - dly) // TD_L * TD_L + dly
+            while fi + 1 < nfields and restart[fi + 1] <= k0:
+                fi += 1
+            tag = None
+            if fi >= 0:
+                row = (k0 - restart[fi]) // TD_L
+                if row < TD_VACT:
+                    tag = ((fi % 2) << 3) | row
+            yield p.hs_raw.eq(0 if t % TD_L == 0 else 1)
+            yield p.hs.eq(0 if (t - dly) % TD_L == 0 else 1)
+            yield p.vs_raw.eq(0 if t in rawvs_set else 1)
+            yield p.vs.eq(0 if t in vsout_set else 1)
+            pos = (t - dly) % TD_L
+            if tag is not None and pos < 2 * TD_W:
+                yield p.r.eq((pos << 3) & 0xFF)
+                yield p.g.eq((tag << 3) & 0xFF)
+            else:
+                yield p.r.eq(0); yield p.g.eq(0)
+            yield
+
+    @passive
+    def reader():
+        while True:
+            if (yield cap.line_valid):
+                row = (yield cap.line_row)
+                frame = (yield cap.line_frame)
+                face = (yield cap.line_face)
+                px = []
+                for word in range(TD_W // 2):
+                    yield cap.rd_face.eq(face)
+                    yield cap.rd_word.eq(word)
+                    yield
+                    yield
+                    px.append((yield cap.rd_data))
+                got.append((row, frame, px))
+                yield cap.line_ack.eq(1); yield
+                yield cap.line_ack.eq(0)
+            yield
+
+    run_simulation(dut, [stim(), reader()], clocks={"sys": 10, "pix": 10},
+                   vcd_name=None)
+
+    fields = {}
+    for row, frame, px in got:
+        fields.setdefault(frame, []).append((row, tag_of(px)))
+    out = []
+    for frame in sorted(fields):
+        lines = fields[frame]
+        kinds = {tg >> 3 for _, tg in lines}
+        if len(kinds) != 1:
+            continue
+        out.append((kinds.pop(), [r for r, _ in lines]))
+    return out, D
+
+
 def main():
     print("=== インターレース検出 → フレームを折り返して偶奇へ振り分ける ===")
     # TVPはインターレース入力でも Lines per Frame をフレーム全体で報告し、VSOUTも
@@ -457,6 +572,31 @@ def main():
             f"第2フィールドの中身: {tags}"
         checked += 1
     print(f"  [OK] {checked}フレーム: TVPが誤答していても生同期だけで織り込めた")
+
+    print("\n=== VSOUT がフィールドごと: 上下は D(生VSYNC → 数え直し)で決まる ===")
+    # (名前, 種別0の生VSYNC位相, TVP の遅れ)
+    #   X68000 型: 生VSYNC が生HSYNC の直後(位相 2)、TVP の遅れ 10。位相 2 の
+    #              フィールドは HSOUT に間に合うので早く数え始め、**上**になる。
+    #              ph_raw の規則(ライン中央付近が上)とは逆
+    #   PC-98 型:  位相 18(遅れより後)。こちらは ph_raw の規則と同じ向き
+    for name, p_a, dly in [("X68000型", 2, 10), ("PC-9801型", 18, 10)]:
+        fields, D = run_tvp_delay(p_a, dly)
+        lower = 0 if D[0] > D[1] else 1
+        assert abs(D[0] - D[1]) == TD_L // 2, f"{name}: D の差が半ラインでない {D}"
+        # 判定が立つまでの過渡(先頭)と切れ端(末尾)を除く
+        steady = fields[3:-1]
+        assert len(steady) >= 4, f"{name}: 検証できるフィールドが足りない: {fields}"
+        for kind, rows in steady:
+            want = 1 if kind == lower else 0
+            print(f"  {name} 種別{kind}: slots {rows}")
+            assert len(rows) == TD_VACT, f"{name}: 行数が合わない {rows}"
+            assert all(r & 1 == want for r in rows), (
+                f"{name}: 種別{kind} は D={D[kind]} なので"
+                f"{'奇数' if want else '偶数'}スロットのはず: {rows}")
+        old_lower = 0 if not (TD_L // 4 < p_a < TD_L - TD_L // 4) else 1
+        print(f"  [OK] {name}: D={D} → 種別{lower}が下"
+              f"(旧規則 ph_raw なら種別{old_lower}が下"
+              f"{'。逆になる' if old_lower != lower else ''})")
 
     print("\nALL OK")
 

@@ -470,6 +470,14 @@ class TvpCapture(Module):
         #   il_det が 0 だと fld_pos も in_f2 も 0 に固定されるので、**織り込みが
         #   丸ごと止まり、2つのフィールドが上下に積まれた絵になる**(実機で発生)。
         il_raw = Signal()
+        # ★**フィールドの上下は「生VSYNC → TVPのVSOUT」の時間差 D で決める。**
+        #   (VSOUT がフィールドごとに来るときだけ。下の fld_pos の説明)
+        d_ph  = Signal()             # このフィールドの D が前のフィールドより大きい = 下
+        d_ok  = Signal()             # 前後のフィールドの D が約半ライン違う
+        d_last = Signal(20)          # 直近の D[pixクロック](読み出し用)
+        # row を数え直す瞬間(VSOUT の次の HSOUT。自走しない設定では VSOUT そのもの)。
+        # D はここで止める。下の row の更新と同じ条件で、定義の後ろで comb を張る
+        row_start = Signal()
         if hasattr(pads, "hs_raw") and hasattr(pads, "vs_raw"):
             hr0 = Signal(); hr = Signal(); hr_p = Signal()
             vr0 = Signal(); vr = Signal(); vr_p = Signal()
@@ -541,6 +549,73 @@ class TvpCapture(Module):
                 ),
                 If(il_cnt >= 12, il_raw.eq(1)).Elif(il_cnt <= 4, il_raw.eq(0)),
             )
+
+            # --- 生VSYNC から TVP の VSOUT までの時間 D ---
+            #
+            # 行は TVP の VSOUT から HSOUT を数えて決まる(row)。だからフィールドの
+            # 物理的な縦位置は「生VSYNC(= 本当の垂直同期)から、row を数え始める
+            # VSOUT まで」の時間 D で決まり、D が半ライン大きいフィールドが半ライン下。
+            #
+            # 正確には「row を数え直す瞬間」まで。自走時(cfg_vtotal != 0)は VSOUT を
+            # 保留して次の HSOUT で row を戻すので、そこで止める(row_start)。
+            #
+            # 生HSYNC 基準の位相(ph_raw)で決めると、TVP の中の遅れが抜け落ちる。
+            # TVP は VSOUT を自分の HSOUT の格子に揃えて出し、HSOUT は生HSYNC より
+            # 遅れる。生VSYNC が生HSYNC の直後に来る信号(X68000 の 24kHz: 位相 9 と
+            # 561、1ライン 1103)では、位相 9 のフィールドの VSOUT はその行の HSOUT に
+            # 間に合って**早く**数え始められ、上になる。ph_raw の規則(ライン中央付近が
+            # 上)と逆なので、X68000 のプロファイルは field_invert=1 で打ち消していた。
+            # PC-9801 ハイレゾ相当(位相 272 と 1000、1ライン 1456)は ph_raw の規則
+            # どおりで、field_invert=1 では逆になった(2026-12-05 実機)。
+            # 機種ごとの反転ではなく、遅れを含めて測れば設定は要らない。
+            #
+            # VSOUT は必ず生VSYNC より後に来る(TVP は同じバッファの出力を受けて
+            # から処理する)ので、生VSYNC で数え始め、次の数え直しで止める。
+            # 比較は3段に分けてレジスタに落とす(pix は VESA で 78.75MHz まで上がる)。
+            dcnt   = Signal(20)
+            d_run  = Signal()
+            d_new  = Signal(20)
+            d_prev = Signal(20)
+            d_up   = Signal(20)      # d_new - d_prev
+            d_dn   = Signal(20)      # d_prev - d_new
+            d_gt   = Signal()
+            d_diff = Signal(20)
+            d_s1 = Signal(); d_s2 = Signal(); d_s3 = Signal()
+            self.sync.pix += [
+                d_s1.eq(0),
+                # row を数え直す所で止める。生VSYNC を見ないまま来たら材料が無い
+                If(row_start,
+                    If(d_run,
+                        d_new.eq(dcnt), d_run.eq(0), d_s1.eq(1),
+                    ).Else(
+                        d_ok.eq(0),
+                    ),
+                ),
+                # 同じクロックに生VSYNC が来たら、そちらを優先して数え始める
+                # (その数え直しは前の生VSYNCのもの)
+                If(vr_edge,
+                    dcnt.eq(0), d_run.eq(1),
+                ).Elif(d_run & (dcnt != 0xFFFFF),
+                    dcnt.eq(dcnt + 1),
+                ),
+                # 1段目: 差を両向きに取る
+                d_s2.eq(d_s1),
+                If(d_s1,
+                    d_up.eq(d_new - d_prev),
+                    d_dn.eq(d_prev - d_new),
+                    d_gt.eq(d_new > d_prev),
+                    d_prev.eq(d_new),
+                    d_last.eq(d_new),
+                ),
+                # 2段目: 絶対値
+                d_s3.eq(d_s2),
+                If(d_s2, d_diff.eq(Mux(d_gt, d_up, d_dn))),
+                # 3段目: 約半ライン(1/4〜3/4ライン)違えばインターレースの2フィールド
+                If(d_s3,
+                    d_ph.eq(d_gt),
+                    d_ok.eq((d_diff > q_r) & (d_diff < (hs_len_r - q_r))),
+                ),
+            ]
 
         # --- SOGOUT(同期スライサ出力)からコンポジット同期を分離して半ライン位相を測る ---
         #
@@ -768,6 +843,10 @@ class TvpCapture(Module):
         #   1クロック遅れは無害。
         il_det_r = Signal()
         self.sync.pix += il_det_r.eq(self.cfg_il_detect | il_raw)
+        # D で上下を決めてよいか。fld_pos の選択に入るのでレジスタに落とす
+        # (il_frame も d_ok もフィールドに1回しか変わらない)
+        d_use = Signal()
+        self.sync.pix += d_use.eq(~il_frame & d_ok)
         self.comb += [
             il_det.eq(il_det_r),
             f2_row.eq(self.cfg_vtotal[1:]),             # 折り返し点 = vtotal/2
@@ -798,8 +877,19 @@ class TvpCapture(Module):
             # 位相による反転はインターレースの第2フィールドを見分けるためのもので、
             # 無条件に適用すると全ての行が奇数スロットへ入り、半ライン分ずれた位置に
             # 置かれる(実機で「全行が同じようにずれる」形で出た)。
+            #
+            # ★**VSOUT がフィールドごとに来るとき(il_frame=0)は D で決める。**
+            #   上の「次のHSYNCまで」の考え方は正しいが、行を数えているのは TVP の
+            #   HSOUT/VSOUT で、その遅れが ph_raw には入っていない。D(生VSYNC →
+            #   VSOUT)は遅れごと測った値なので、D が大きいフィールドが下、で物理と
+            #   一致する(d_ph の説明)。X68000 と PC-9801 ハイレゾ相当の両方が、
+            #   field_invert 無しで正しく織り込まれる。
+            #   VSOUT がフレームに1回(il_frame=1)のときは、第2フィールドの数え始めが
+            #   VSOUT ではなく折り返し点なので D が測れない。従来の ph_raw を使う。
             If(~il_det,
                 fld_pos.eq(0),
+            ).Elif(raw_ok & ~self.cfg_no_raw_phase & d_use,
+                fld_pos.eq(d_ph ^ self.cfg_field_invert),
             ).Elif(raw_ok & ~self.cfg_no_raw_phase,
                 fld_pos.eq(~ph_raw ^ self.cfg_field_invert),
             ).Elif(sog_ok,
@@ -1009,6 +1099,8 @@ class TvpCapture(Module):
             frame_start.eq(wrap_now |
                            (hs_edge & vs_pend & (self.cfg_vs_row_at_sync == 0)) |
                            (vs_edge & ~free_run)),
+            # D(生VSYNC → 数え直し)を止める瞬間。下の row の更新と同じ条件
+            row_start.eq((hs_edge & vs_pend) | (vs_edge & ~free_run)),
         ]
         self.sync.pix += [
             # vs_pend は自走時のみ使う(非自走ではVSYNCで即座にrow=0にするので、
@@ -1333,9 +1425,15 @@ class TvpCapture(Module):
         #   bit1 raw_ok   生同期が使える状態か
         #   bit2 TVPのP/I検出(38h bit5 の反転)
         #   bit3 il_frame TVPのvtotalが2フィールドを覆っているか
-        self.stat_il = Signal(4)
-        self.specials += MultiReg(Cat(il_raw, raw_ok, self.cfg_il_detect, il_frame),
+        #   bit4 d_use    上下を D(生VSYNC → VSOUT)で決めているか
+        #   bit5 d_ph     直近のフィールドが下か(フィールドごとに入れ替わる)
+        self.stat_il = Signal(6)
+        self.specials += MultiReg(Cat(il_raw, raw_ok, self.cfg_il_detect, il_frame,
+                                      d_use, d_ph),
                                   self.stat_il, "sys")
+        # 直近の D[pixクロック]。2つの値を交互に取り、差が約半ラインになるのが正常
+        self.stat_vs_d = Signal(20)
+        self.specials += MultiReg(d_last, self.stat_vs_d, "sys")
 
         # 報告用の行数。行位置は常に半ライン単位のスロットなので、フィールド内
         # 行数の2倍になる(プログレッシブでも1つ飛びに並ぶだけで範囲は2倍)。
