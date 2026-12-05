@@ -1023,7 +1023,13 @@ impl Session {
     /// 受けているモード(旧パネルの Mode 節)
     fn diag_mode_ui(&mut self, ui: &mut egui::Ui) {
         // 帯域(15/24/31kHz)は上の状態カードに出ている。ここに重ねて出さない
-        if let Some(m) = self.shared.mode.lock().unwrap().clone() {
+        //
+        // ★**MODE のロックは先に手放す。** `if let Some(m) = …lock().unwrap().clone()` と
+        //   書くと、ロックの一時値が if let の本体の終わりまで生きる(edition 2024 でも
+        //   本体の中では解放されない)。本体で `shown_size()` が同じロックを取りに行き、
+        //   自分を待って Viewer が固まった(診断を開いた瞬間、2026-12-05)
+        let mode = self.shared.mode.lock().unwrap().clone();
+        if let Some(m) = mode {
             // ★vactive は**スロット数**であって映像源の行数ではない。
             //
             //   行位置は常に半ライン単位のスロットに置かれる(捕捉側が
