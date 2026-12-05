@@ -764,9 +764,31 @@ pub const PROFILES: &[Profile] = &[
         label: "VGA互換",
         input_regs: &[],
         auto_pick: true,
+        // SVGA / XGA は VESA DMT のドットクロック。
+        //
+        // ★**fH だけでは VESA のモードを1つに決められない。** 40/50/65/75MHz は
+        //   どれも 5MHz の倍数なので、800x600@60(37.879kHz)は 40MHz で 1056、
+        //   50MHz で 1320、65MHz で 1716 と、どれでもぴったり整数になる。
+        //   best() は迷ったら大きい pll_divide を採る(過剰サンプルで情報は落ちない)
+        //   ので最初は 1716 になり、簡易スキャンが「位相を振っても鮮鋭度が変わらない」
+        //   を証拠に 1056 まで下りる。正解(1:1)は候補に必ず入っている
+        //   (`vesa_modes_are_in_the_scan`)。
+        //
+        //   以前は 40MHz が無く、800x600@60 が 28.322MHz/2 の htotal 374 に誤って
+        //   当たり、1ラインを約1/3の密度で取っていた(2026-12-05 実機)。
+        //
+        //   640x480@72/75 の 31.5MHz は入れない。640x480@60(31.469kHz)を
+        //   htotal 1001 として説明してしまい、800 より大きいので best() が採る。
         oscillators: &[
             Clock { name: "25.175MHz", hz: 25.175e6, dividers: &[1, 2] },
             Clock { name: "28.322MHz", hz: 28.322e6, dividers: &[1, 2] },
+            Clock { name: "36MHz", hz: 36.0e6, dividers: &[1] },
+            Clock { name: "40MHz", hz: 40.0e6, dividers: &[1] },
+            Clock { name: "49.5MHz", hz: 49.5e6, dividers: &[1] },
+            Clock { name: "50MHz", hz: 50.0e6, dividers: &[1] },
+            Clock { name: "65MHz", hz: 65.0e6, dividers: &[1] },
+            Clock { name: "75MHz", hz: 75.0e6, dividers: &[1] },
+            Clock { name: "78.75MHz", hz: 78.75e6, dividers: &[1] },
         ],
         htotal_multiple: 1,
         audio_src: Some(0),
@@ -774,10 +796,18 @@ pub const PROFILES: &[Profile] = &[
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
+        // ★管面の行は「帯域 × 垂直周波数(整数Hz)」なので、800x600@60 は 640x480 と、
+        //   800x600@75 は 1024x768@75 と同じ行になる(どちらも同じ管面を使う)
         modes: &[
             km("640x480 60Hz", 31.47, 59.94, true),
             km("720x400 / 640x400 70Hz", 31.47, 70.09, true),
             km("800x600 56Hz", 35.16, 56.25, true),
+            km("800x600 60Hz", 37.879, 60.317, true),
+            km("800x600 72Hz", 48.077, 72.188, true),
+            km("800x600 75Hz", 46.875, 75.0, true),
+            km("1024x768 60Hz", 48.363, 60.004, true),
+            km("1024x768 70Hz", 56.476, 70.069, true),
+            km("1024x768 75Hz", 60.023, 75.029, true),
         ],
         // ★**管面の既定は、有効映像が管面の 90% に収まる値を計算で出したもの。**
         //   有効映像の位置(HSYNC / VSYNC から何ドット・何ライン後から何ドット・何ライン)
@@ -792,6 +822,12 @@ pub const PROFILES: &[Profile] = &[
             Preset { band: 31, fv: Some(70), mon: Some([0.8889, -0.0700, 0.9899, -0.0278]), pll: None },
             // 800x600
             Preset { band: 31, fv: Some(56), mon: Some([0.8681, -0.0859, 1.0667, -0.0184]), pll: None },
+            // 800x600@72(50MHz: H 1040 中 184〜984、V 666 中 29〜629)
+            Preset { band: 50, fv: Some(72), mon: Some([0.8547, -0.0615, 1.0010, 0.0060]), pll: None },
+            // 1024x768@60(65MHz: H 1344 中 296〜1320、V 806 中 35〜803)
+            Preset { band: 50, fv: Some(60), mon: Some([0.8466, -0.1012, 1.0587, -0.0199]), pll: None },
+            // 1024x768@70(75MHz: H 1328 中 280〜1304、V 806 中 35〜803)
+            Preset { band: 50, fv: Some(70), mon: Some([0.8568, -0.0964, 1.0587, -0.0199]), pll: None },
         ],
     },
     Profile {
@@ -1287,6 +1323,18 @@ pub fn candidates(p: &Profile, fh_hz: f64, max_residual: f64, max_pll: i32) -> V
     out
 }
 
+/// 簡易スキャンの候補で「同じ水晶の一族」とみなす相対誤差の上限。いちばん良い候補 `lo` の3倍。
+///
+/// ★**ただし fH の測定誤差(±1Hz)より細かくは分けない。** 相対誤差がそれ以下の
+///   差は測定の揺れで入れ替わる。VESA の 1024x768@75(78.75MHz、htotal 1312)は
+///   fH が 1Hz ずれると相対誤差 1.7e-5 になり、たまたま整数に近い 50MHz の
+///   htotal 833(2.4e-6)に7倍負けて候補から消えていた。下限は 1.2/fH
+///   (±1Hz に2割の余裕)。X68000 の 15.98kHz で別の水晶(69.552/4、9.2e-5)を
+///   落とす判断は、下限 7.5e-5 より上なので変わらない。
+fn family_tol(lo: f64, fh_hz: f64) -> f64 {
+    (lo * 3.0).max(1.2 / fh_hz).max(1e-9)
+}
+
 /// いちばん確からしい候補を1つ返す。
 ///
 /// 選び方は2段構え:
@@ -1307,7 +1355,10 @@ pub fn best(p: &Profile, fh_hz: f64) -> Option<Candidate> {
     let any_mult = cs.iter().any(|c| c.multiple_ok);
     let pool: Vec<&Candidate> = cs.iter().filter(|c| !any_mult || c.multiple_ok).collect();
     let lo = pool.iter().map(|c| c.rel_err()).fold(f64::INFINITY, f64::min);
-    // 同じ水晶から来たものだけに絞る。相対誤差は桁で分かれるので3倍で十分切れる
+    // 同じ水晶から来たものだけに絞る。相対誤差は桁で分かれるので3倍で十分切れる。
+    // ★ここには測定誤差の下限(`family_tol`)を入れない。入れると FM TOWNS / PC-9801 の
+    //   ように水晶が多い機種で、測定誤差の範囲で並ぶ別の水晶の大きい値を採ってしまう。
+    //   取りこぼしの心配は簡易スキャンの候補(`scan_candidates`)の側で受ける
     pool.iter()
         .filter(|c| c.rel_err() <= (lo * 3.0).max(1e-9))
         .max_by_key(|c| c.pll_divide)
@@ -1386,7 +1437,7 @@ pub fn scan_candidates(p: &Profile, fh_hz: f64) -> Vec<ScanPoint> {
     let lo = pool.iter().map(|c| c.rel_err()).fold(f64::INFINITY, f64::min);
     let mut v: Vec<ScanPoint> = pool
         .iter()
-        .filter(|c| c.rel_err() <= (lo * 3.0).max(1e-9))
+        .filter(|c| c.rel_err() <= family_tol(lo, fh_hz))
         .map(|c| ScanPoint {
             htotal: c.htotal as u32,
             pll_divide: c.pll_divide as u32,
@@ -1842,6 +1893,38 @@ mod tests {
                 assert_ne!(p.key, "arcade_csync", "fH={fh} をアーケードが横取りした");
             }
         }
+    }
+
+    /// VESA の SVGA / XGA は、どのモードでも簡易スキャンの候補に正解(1:1)が入り、
+    /// 最初に測る候補(最大)は正解以上(過剰サンプル側)になる。fH の測定誤差 ±1Hz
+    /// でも崩れない。
+    ///
+    /// fH だけでは 40/50/65MHz の解釈を区別できない(`vga` の水晶の説明)ので、
+    /// best() に正解そのものは求めない。下りるのは簡易スキャンの仕事。
+    #[test]
+    fn vesa_modes_are_in_the_scan() {
+        let p = by_key("vga").unwrap();
+        for (name, f_dot, ht) in [
+            ("800x600@56", 36.0e6, 1024),
+            ("800x600@60", 40.0e6, 1056),
+            ("800x600@72", 50.0e6, 1040),
+            ("800x600@75", 49.5e6, 1056),
+            ("1024x768@60", 65.0e6, 1344),
+            ("1024x768@70", 75.0e6, 1328),
+            ("1024x768@75", 78.75e6, 1312),
+        ] {
+            for d in [-1.0, 0.0, 1.0] {
+                let fh = f_dot / ht as f64 + d;
+                let sc = scan_candidates(p, fh);
+                assert!(sc.iter().any(|s| s.htotal == ht && s.pll_divide == ht),
+                        "{name} fH={fh}: 1:1 の {ht} が候補に無い: {sc:?}");
+                // 簡易スキャンは候補の最大から始めるので、最大が正解以上なら下りて当たる
+                let top = sc.iter().map(|s| s.pll_divide).max().unwrap();
+                assert!(top >= ht, "{name} fH={fh}: 最大の候補 {top} が正解 {ht} より小さい");
+            }
+        }
+        // 実機で誤って当たっていた値には戻らない(28.322MHz/2 の 374)
+        assert_ne!(best(p, 37878.0).unwrap().pll_divide, 374);
     }
 
     /// PC-6001mkIISR(予想)の候補が、予想した htotal 910 / 455 になること。
