@@ -94,11 +94,25 @@ pub struct AudioStats {
     pub out_latency_us: AtomicU64,
     /// 実際に頼んだデバイスのバッファ[フレーム](0=デバイス任せ)
     pub dev_buffer_frames: AtomicU64,
+    /// レベルメーター用: 前回取り出してからの L/R のピーク(振幅)。主系統の音量と
+    /// ミュートを掛ける前、S/PDIF を混ぜた後。正の f32 のビット列は大小の順が数値と同じなので fetch_max で積める
+    pub peak_bits: [AtomicU32; 2],
 }
 
 impl AudioStats {
     pub fn now_us(&self) -> u64 {
         self.epoch.elapsed().as_micros() as u64
+    }
+
+    /// 出力コールバック1回分のピークを積む(meter.rs が取り出す)
+    pub fn note_peaks(&self, l: f32, r: f32) {
+        self.peak_bits[0].fetch_max(l.abs().to_bits(), Ordering::Relaxed);
+        self.peak_bits[1].fetch_max(r.abs().to_bits(), Ordering::Relaxed);
+    }
+
+    /// 前回からのピークを取り出して 0 に戻す
+    pub fn take_peaks(&self) -> [f32; 2] {
+        self.peak_bits.each_ref().map(|b| f32::from_bits(b.swap(0, Ordering::Relaxed)))
     }
 }
 
@@ -125,6 +139,7 @@ impl Default for AudioStats {
             cb_frames_max: AtomicU64::new(0),
             out_latency_us: AtomicU64::new(0),
             dev_buffer_frames: AtomicU64::new(0),
+            peak_bits: [AtomicU32::new(0), AtomicU32::new(0)],
         }
     }
 }
@@ -420,28 +435,38 @@ impl AudioPlayer {
                     //   (512フレームなら最大512)が加算され、数として読めなかった。
                     m.dry = false;
                     x.dry = false;
+                    let (mut pk_l, mut pk_r) = (0.0f32, 0.0f32);
                     for f in out.chunks_mut(channels) {
                         let (mut lf, mut rf) = (0.0f32, 0.0f32);
+                        // メーター用: 主系統の音量(とミュート)を掛ける前の値
+                        let (mut ml, mut mr) = (0.0f32, 0.0f32);
                         if m.started {
                             if let Some((a, b)) = m.next_frame() {
                                 lf += a * gain;
                                 rf += b * gain;
+                                ml += a;
+                                mr += b;
                             }
                         }
                         if aux_on && x.started {
                             if let Some((a, b)) = x.next_frame() {
                                 lf += a * aux_gain;
                                 rf += b * aux_gain;
+                                ml += a * aux_gain;
+                                mr += b * aux_gain;
                             }
                         }
                         // ★**混ぜてから飽和させる。** 系統ごとにクリップすると、
                         //   片方が歪んでいるのか合計で溢れたのかが分からなくなる。
+                        pk_l = pk_l.max(ml.abs());
+                        pk_r = pk_r.max(mr.abs());
                         let (lf, rf) = (lf.clamp(-1.0, 1.0), rf.clamp(-1.0, 1.0));
                         for (i, sm) in f.iter_mut().enumerate() {
                             // ステレオ以上は L,R を先頭2chへ、残りは0
                             *sm = match i { 0 => lf, 1 => rf, _ => 0.0 };
                         }
                     }
+                    stats_cb.note_peaks(pk_l, pk_r);
                     if m.dry {
                         stats_cb.playing.store(false, Ordering::Relaxed);
                         stats_cb.underruns.fetch_add(1, Ordering::Relaxed);
