@@ -4312,6 +4312,35 @@ impl Session {
         }
     }
 
+    /// 表示に出す有効画素数(幅, 高さ)と、インターレースか。
+    ///
+    /// ★**MODE の hactive × vactive はボードの枠の大きさで、絵の解像度ではない。**
+    ///   幅はラインバッファの幅(2048)、高さは取り込み窓の行数(vtotal - vbp)なので、
+    ///   1024x768 の信号が「2048×807」と出ていた(2026-12-05)。ここは絵の外接矩形
+    ///   から出す。内容から測るので、黒い縁のある絵では縁のぶん小さく出る。
+    ///
+    /// ★**span_* と active_* の縦横それぞれ大きい方を採る。** どちらも内容から測る
+    ///   下限で、外れ方が違う。span_* は明るさのしきい値が高く、Mac の壁紙の下の
+    ///   暗い青を数えずに 1024x768 の高さが 634 になった。active_* は「20%以上の行が
+    ///   明るい列」なので、細い線ばかりの画面では幅が縮む(実機で 125)。
+    ///
+    /// 高さはスロット(半ライン)単位で届くので、プログレッシブでは半分にする
+    /// (診断の active 表示と同じ扱い)。測れていなければ None
+    fn shown_size(&self) -> Option<(u32, u32, bool)> {
+        let il = {
+            let m = self.shared.mode.lock().unwrap();
+            m.as_ref().map_or(false, |m| m.mflags & 0x0001 != 0)
+        };
+        let st = self.shared.stats.lock().unwrap();
+        let il = il || st.interlace_measured;
+        let w = st.span_w.max(st.active_w) as u32;
+        let h = st.span_h.max(st.active_h) as u32;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some((w, if il { h } else { h / 2 }, il))
+    }
+
     /// いまの有効映像が何µsか。管面の掃引時間を決める基準になる
     fn active_us(&self) -> Option<f32> {
         let aw = {
