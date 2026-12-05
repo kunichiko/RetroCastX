@@ -13,7 +13,13 @@ use crate::render;
 /// 帯域と別に持つ(NTSC の窓は規格で決まるため)
 pub const MON_KEY_NTSC: u32 = 1000;
 
-/// 15/24/31/50kHz の帯域番号(マルチスキャンモニタのインジケータと同じ呼び方)
+/// 15/24/31/35/50kHz の帯域番号(マルチスキャンモニタのインジケータと同じ呼び方)
+///
+/// ★**35 は SVGA(34〜40kHz)。** 以前は 28〜40kHz を 31 にまとめていたので、
+///   800x600@60(37.88kHz)が 640x480@60(31.47kHz)と同じ「31kHz・60Hz」の枠に入り、
+///   管面と PLL を取り合っていた(SVGA に 640x480 の初期値が当たって右下に寄った、
+///   2026-12-05)。PC-9801 ハイレゾ(32.84kHz)は 31 のまま。
+///   インジケータの札は下段に 35kHz を置いてある(`panel.rs` の BAND_ROWS)
 ///
 /// 40kHz 以上はまとめて 50(PC-H98 のハイレゾ 50kHz など)。同じ帯域の中の別の
 /// モード(31kHz の 55Hz と 60Hz、PC-98 ハイレゾのインターレース 32.84kHz・80Hz)は
@@ -24,8 +30,10 @@ pub fn band_of(fh_khz: f32) -> u32 {
         15
     } else if fh_khz < 28.0 {
         24
-    } else if fh_khz < 40.0 {
+    } else if fh_khz < 34.0 {
         31
+    } else if fh_khz < 40.0 {
+        35
     } else {
         50
     }
@@ -219,8 +227,23 @@ pub fn params(m: Option<&Mode>, vtotal_smooth: f32, act: (u32, u32, u32, u32), i
 /// ★**押したときに一度だけ。** 絵に追従させると幾何が内容に依存し、暗い場面で
 ///   管面が縮む。実CRTのつまみと同じく、合わせた値は帯域ごとに残す。
 pub fn fit_mon(p: &render::Params) -> Option<[f32; 4]> {
+    fit_mon_fill(p, 1.0)
+}
+
+/// 「画に合わせる」で絵が管面に占める割合。実CRTの調整と同じく、四辺に少し
+/// 余白を残して中央に置く。
+///
+/// ★**機種の初期値(profiles.rs の presets)と同じ 90%。** X68000 は実機で
+///   「仮想CRTの 90% で中央」に合わせてあり、ほかの機種の初期値も同じ割合で
+///   計算している。ボタンで合わせた値がそのまま初期値の流儀と揃うので、
+///   合わせた値を初期値に写せる(SVGA / XGA はこれで決めた、2026-12-05)。
+pub const FIT_FILL: f32 = 0.9;
+
+/// `fit_mon` の、絵が管面の `fill`(0〜1)を占める版。中心は同じで、幅と高さを
+/// `fill` で割る(管面を絵より広く取る)。
+pub fn fit_mon_fill(p: &render::Params, fill: f32) -> Option<[f32; 4]> {
     // 小さすぎる矩形は絵の一部(暗い場面の明るい塊)なので信用しない
-    if p.htotal == 0 || p.vtotal <= 0.0 || p.act_w < 64 || p.act_h < 16 {
+    if p.htotal == 0 || p.vtotal <= 0.0 || p.act_w < 64 || p.act_h < 16 || !(fill > 0.0) {
         return None;
     }
     let (ht, vt) = (p.htotal as f32, p.vtotal);
@@ -228,7 +251,24 @@ pub fn fit_mon(p: &render::Params) -> Option<[f32; 4]> {
     let x1 = (p.hs_offset + p.act_x + p.act_w) as f32 / ht;
     let y0 = (p.vbp + p.act_y) as f32 / vt;
     let y1 = (p.vbp + p.act_y + p.act_h) as f32 / vt;
-    Some([x1 - x0, 0.5 - (x0 + x1) * 0.5, y1 - y0, 0.5 - (y0 + y1) * 0.5])
+    Some([(x1 - x0) / fill, 0.5 - (x0 + x1) * 0.5,
+          (y1 - y0) / fill, 0.5 - (y0 + y1) * 0.5])
+}
+
+/// 2つの矩形 (x, y, w, h) を合わせた範囲。幅か高さが 0 の方は無いものとする。
+pub fn union_rect(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let empty = |r: (u32, u32, u32, u32)| r.2 == 0 || r.3 == 0;
+    match (empty(a), empty(b)) {
+        (true, _) => b,
+        (_, true) => a,
+        _ => {
+            let x0 = a.0.min(b.0);
+            let y0 = a.1.min(b.1);
+            let x1 = (a.0 + a.2).max(b.0 + b.2);
+            let y1 = (a.1 + a.3).max(b.1 + b.3);
+            (x0, y0, x1 - x0, y1 - y0)
+        }
+    }
 }
 
 /// 管面の縦横比(幅/高さ。回転込み)。`frame` は切り出し後の画素数
@@ -291,6 +331,42 @@ mod tests {
                 "横 {left}..{right}");
         assert!((top - 12.0).abs() < 0.01 && (bottom - 1036.0).abs() < 0.01,
                 "縦 {top}..{bottom}");
+    }
+
+    /// 90% で合わせると、絵は管面の中央 90% に収まる(四辺に 5% ずつ余白)。
+    /// こちらも描画と同じ effective_window で答え合わせする。
+    #[test]
+    fn fit_mon_fill_centers_picture_in_90_percent() {
+        let mut p = render::Params {
+            htotal: 1344, vtotal: 1612.0, vbp: 0, time_based: true,
+            act_x: 294, act_y: 70, act_w: 1024, act_h: 1536,
+            h_size: 1.0, v_size: 1.0,
+            ..Default::default()
+        };
+        let m = fit_mon_fill(&p, FIT_FILL).expect("測れているのに合わせない");
+        (p.h_size, p.h_pos, p.v_size, p.v_pos) = (m[0], m[1], m[2], m[3]);
+        let w = p.effective_window();
+        // 管面の窓(w[0]..w[1], w[2]..w[3])の中で絵が占める位置を割合で出す
+        let (ht, vt) = (1344.0, 1612.0);
+        let fx = |x: f32| (x / ht - w[0]) / (w[1] - w[0]);
+        let fy = |y: f32| (y / vt - w[2]) / (w[3] - w[2]);
+        let (l, r) = (fx(294.0), fx(294.0 + 1024.0));
+        let (t, b) = (fy(70.0), fy(70.0 + 1536.0));
+        assert!((l - 0.05).abs() < 1e-4 && (r - 0.95).abs() < 1e-4, "横 {l}..{r}");
+        assert!((t - 0.05).abs() < 1e-4 && (b - 0.95).abs() < 1e-4, "縦 {t}..{b}");
+    }
+
+    /// 絵の範囲は span_* と active_* を合わせた範囲。片方が空ならもう片方。
+    /// 実機の XGA(Mac の壁紙)では span_* の高さが暗い部分を落として短かった
+    #[test]
+    fn union_rect_takes_the_wider_extent() {
+        let span = (296, 70, 1024, 1268);
+        let act = (295, 70, 1025, 1536);
+        assert_eq!(union_rect(span, act), (295, 70, 1025, 1536));
+        assert_eq!(union_rect((0, 0, 0, 0), act), act);
+        assert_eq!(union_rect(span, (0, 0, 0, 0)), span);
+        // ずれた2つは両端を取る
+        assert_eq!(union_rect((10, 10, 100, 50), (50, 0, 100, 40)), (10, 0, 140, 60));
     }
 
     /// 測れていない(モード未受信・暗い場面の小さな塊)なら動かさない。
@@ -406,6 +482,9 @@ mod band_tests {
         assert_eq!(band_of(31.47), 31);
         assert_eq!(band_of(31.50), 31);
         assert_eq!(band_of(32.84), 31);
+        assert_eq!(band_of(35.16), 35);     // 800x600@56
+        assert_eq!(band_of(37.88), 35);     // 800x600@60
+        assert_eq!(band_of(39.99), 35);
         assert_eq!(band_of(50.0), 50);
         assert_eq!(band_of(64.0), 50);
         assert_eq!(band_of(24.83), 24);
