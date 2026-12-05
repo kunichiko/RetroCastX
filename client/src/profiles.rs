@@ -837,7 +837,13 @@ pub const PROFILES: &[Profile] = &[
         modes: &[
             // (htotal, vtotal) は VESA DMT
             kmt("640x480 60Hz", 31.469, 59.94, 800, 525),
-            kmt("720x400 / 640x400 70Hz", 31.469, 70.09, 900, 449),
+            // ★70Hz は同じタイミング(31.469kHz・449 ライン)で、ドットクロックだけ違う
+            //   2つがある。テキスト画面の 720x400(28.322MHz)とグラフィック画面の
+            //   640x400(25.175MHz)。どちらかに決め打ちすると片方が 1:1 にならない
+            //   (OUTLAW の VGA70 = 640x400 が 900 で取られて滲んだ、2026-12-05)。
+            //   表は大きい方(900)を最初の答えにし、簡易スキャンが 800 へ下りる
+            kmt("720x400 70Hz", 31.469, 70.09, 900, 449),
+            kmt("640x400 70Hz", 31.469, 70.09, 800, 449),
             kmt("800x600 56Hz", 35.156, 56.25, 1024, 625),
             kmt("800x600 60Hz", 37.879, 60.317, 1056, 628),
             kmt("800x600 72Hz", 48.077, 72.188, 1040, 666),
@@ -1795,11 +1801,22 @@ pub fn table_match(p: &Profile, fh_hz: f64, vtotal: u32) -> Option<Candidate> {
     if vtotal == 0 || !(fh_hz > 0.0) {
         return None;
     }
+    table_matches(p, fh_hz, vtotal).into_iter().max_by_key(|c| c.pll_divide)
+}
+
+/// タイミング表で当たるモードを全部(fH が近い順)。同じ fH・ライン数でドットクロック
+/// だけ違うモード(VGA の 720x400 と 640x400、MSX1 と MSX2)は複数当たる
+fn table_matches(p: &Profile, fh_hz: f64, vtotal: u32) -> Vec<Candidate> {
+    if vtotal == 0 || !(fh_hz > 0.0) {
+        return Vec::new();
+    }
     let off = |m: &KnownMode| (fh_hz / (m.fh_khz * 1e3) - 1.0).abs();
-    p.modes.iter()
+    let mut hits: Vec<(&KnownMode, (u32, u32))> = p.modes.iter()
         .filter_map(|m| m.timing.map(|t| (m, t)))
         .filter(|(m, (_, vt))| *vt == vtotal && off(m) <= TABLE_FH_TOL)
-        .min_by(|(a, _), (b, _)| off(a).partial_cmp(&off(b)).unwrap())
+        .collect();
+    hits.sort_by(|(a, _), (b, _)| off(a).partial_cmp(&off(b)).unwrap());
+    hits.into_iter()
         .map(|(m, (ht, _))| {
             let f_dot = fh_hz * ht as f64;
             let (mut pll, mut over) = (ht as i32, 1);
@@ -1817,6 +1834,7 @@ pub fn table_match(p: &Profile, fh_hz: f64, vtotal: u32) -> Option<Candidate> {
                 oversample: over,
             }
         })
+        .collect()
 }
 
 /// タイミング表で、fH とライン数が同じで htotal が違うモードが2つ以上当たるか。
@@ -1865,14 +1883,20 @@ fn table_match_fh_only(p: &Profile, fh_hz: f64) -> Option<Candidate> {
 /// `scan_candidates` の、ライン数も使う版。タイミング表に当たれば、その1点だけ
 /// (位相だけ詰めればよい)
 pub fn scan_candidates_vt(p: &Profile, fh_hz: f64, vtotal: u32) -> Vec<ScanPoint> {
-    match table_match(p, fh_hz, vtotal) {
-        Some(c) => vec![ScanPoint {
-            htotal: c.htotal as u32,
-            pll_divide: c.pll_divide as u32,
-            oversample: c.oversample as u32,
-        }],
-        None => scan_candidates(p, fh_hz),
+    let hits = table_matches(p, fh_hz, vtotal);
+    if hits.is_empty() {
+        return scan_candidates(p, fh_hz);
     }
+    // pll が割れるとき(VGA 70Hz の 900 と 800)は両方を候補にして、簡易スキャンが
+    // 過剰サンプルの証拠を見て下りる。pll が同じなら1点(位相だけ詰める)
+    let mut v: Vec<ScanPoint> = hits.iter().map(|c| ScanPoint {
+        htotal: c.htotal as u32,
+        pll_divide: c.pll_divide as u32,
+        oversample: c.oversample as u32,
+    }).collect();
+    v.sort_by_key(|s| s.htotal);
+    v.dedup_by_key(|s| s.pll_divide);
+    v
 }
 
 /// 機種の並びの中から、タイミング表に当たるものを fH がいちばん近い順に1つ選ぶ。
@@ -2414,6 +2438,11 @@ mod tests {
         assert_eq!(best_vt(p, 46875.0, 625).unwrap().htotal, 1056);
         // 640x480 は 25MHz で TVP の下限を割らない(1:1 のまま)
         assert_eq!(best_vt(p, 31469.0, 525).unwrap().pll_divide, 800);
+        // 70Hz は 720x400(900)と 640x400(800)が同じタイミング。最初は大きい方で、
+        // 簡易スキャンの候補には両方が入る
+        assert_eq!(best_vt(p, 31469.0, 449).unwrap().pll_divide, 900);
+        let sc: Vec<u32> = scan_candidates_vt(p, 31469.0, 449).iter().map(|s| s.pll_divide).collect();
+        assert!(sc.contains(&800) && sc.contains(&900), "{sc:?}");
     }
 
     /// 表が当たるのは VGA互換 だけ。X68000 の実測(31.5kHz・568 ライン)などは
