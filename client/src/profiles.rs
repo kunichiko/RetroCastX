@@ -172,6 +172,12 @@ const fn km(name: &'static str, fh_khz: f64, fv_hz: f64, verified: bool) -> Know
     KnownMode { name, fh_khz, fv_hz, verified, timing: None }
 }
 
+/// タイミング表のあるモードで、実機で確かめていないもの
+const fn kmtu(name: &'static str, fh_khz: f64, fv_hz: f64, htotal: u32, vtotal: u32)
+              -> KnownMode {
+    KnownMode { name, fh_khz, fv_hz, verified: false, timing: Some((htotal, vtotal)) }
+}
+
 /// タイミング表のあるモード(`KnownMode::timing`)
 const fn kmt(name: &'static str, fh_khz: f64, fv_hz: f64, htotal: u32, vtotal: u32)
              -> KnownMode {
@@ -767,7 +773,8 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb21,
         modes: &[
-            km("256x192 / 256x212 / 512x212", 15.70, 59.92, true),
+            KnownMode { name: "256x192 / 256x212 / 512x212", fh_khz: 15.700, fv_hz: 59.92,
+                        verified: true, timing: Some((684, 262)) },
             km("512x424 インターレース", 15.70, 59.94, false),
         ],
         // ★**管面の既定は、有効映像が管面の 90% に収まる値を計算で出したもの。**
@@ -898,7 +905,10 @@ pub const PROFILES: &[Profile] = &[
         // テクニカルデータブック(1993)と H98 の資料
         // (https://cf953518.cloudfree.jp/kazzez/furoku/h98pin.htm)から
         modes: &[
-            km("640x400 ノーマル", 24.83, 56.42, true),
+            // (848, 440) はテクニカルデータブック(21.0526MHz)。OUTLAW の PC-98 /
+            // PC98 GDC も同じ。PC-8801 ハイレゾ(848×448)とはライン数で分かれる
+            KnownMode { name: "640x400 ノーマル", fh_khz: 24.826, fv_hz: 56.42,
+                        verified: true, timing: Some((848, 440)) },
             km("640x200 (標準ディスプレイ)", 15.98, 61.22, true),
             km("640x400 31kHz (H98)", 31.47, 70.09, true),
             km("640x480 (PC-9821)", 31.47, 59.94, false),
@@ -995,14 +1005,222 @@ pub const PROFILES: &[Profile] = &[
         label: "アーケード (HSYNCに複合同期)",
         input_regs: REGS_ARCADE_CSYNC,
         auto_pick: true,
-        oscillators: &[Clock { name: "18.432MHz", hz: 18.432e6, dividers: &[3] }],
+        oscillators: &[
+            Clock { name: "18.432MHz", hz: 18.432e6, dividers: &[3] },
+            // タイトー F3(26.686MHz / 4 = 6.6715MHz)。同期は EQ(等化パルス付き)で、
+            // F3 特有の形(毎フィールド半ラインずれ・等化パルス7個)。OUTLAW の
+            // プリセット TAITO F3 の値(FP / 同期 / BP の分け方は推定と書かれている)
+            Clock { name: "26.686MHz", hz: 26.686e6, dividers: &[4] },
+        ],
         htotal_multiple: 1,
         audio_src: Some(0),
         verified: true,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
-        modes: &[km("288x224 (Mappy 系)", 16.00, 60.60, true)],
+        modes: &[
+            KnownMode { name: "288x224 (Mappy 系)", fh_khz: 16.000, fv_hz: 60.61,
+                        verified: true, timing: Some((384, 264)) },
+            kmtu("320x232 (タイトー F3)", 15.443, 58.94, 432, 262),
+        ],
+        presets: &[],
+    },
+    // ===== OUTLAW ビデオ信号ジェネレータの内蔵プリセットに合わせた機種 =====
+    //
+    // まどさん作の OUTLAW(取扱説明書 2026-11-27 版の 6章「内蔵プリセット」42 個)を
+    // 入力3(D-SUB15、VGA から 3列→2列の変換ケーブル)で全部受けるために足した。
+    // ドットクロック・fH・fV はプリセットの一覧の値で、(htotal, vtotal) はそこから
+    // 逆算して整数に乗ったもの。どれも実機(元の機種)では確かめていない(OUTLAW の
+    // 説明書も「MAME の設定・CRTC の値・回路図・実測などから作った推定を含む」と書いている)。
+    //
+    // 同期の形で入力設定が分かれる:
+    //   複合同期(XOR / OR / EQ)… HSYNC に複合同期(4線、REGS_ARCADE_CSYNC と同じ)
+    //   別線(SEP)             … X68000 と同じ5線(入力設定を持たず端子の代表を借りる)
+    //
+    // ★NTSC240P(13.5MHz・858×262)と Amiga(7.15909MHz・455×262)は fH もライン数も
+    //   同じで、違いは同期の形だけ。信号からは区別できないので、自動推定はどちらかに
+    //   なる。機種を手で選べば正しく取れる
+    Profile {
+        key: "tv_rgb",
+        label: "TV (RGB 13.5MHz)",
+        input_regs: &[],
+        auto_pick: true,
+        oscillators: &[Clock { name: "BT.601 13.5MHz", hz: 13.5e6, dividers: &[1] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        // インターレースの vtotal は MODE が報告する1フィールドの大きい方(263 / 313)
+        modes: &[
+            kmtu("720x240 (NTSC 240p)", 15.734, 60.05, 858, 262),
+            kmtu("720x288 (PAL 288p)", 15.625, 50.08, 864, 312),
+            kmtu("720x480 (NTSC 480i)", 15.734, 59.94, 858, 263),
+            kmtu("720x576 (PAL 576i)", 15.625, 50.00, 864, 313),
+        ],
+        presets: &[],
+    },
+    Profile {
+        key: "msx15",
+        label: "MSX・ファミコン (15ピン)",
+        input_regs: REGS_ARCADE_CSYNC,
+        auto_pick: true,
+        // TMS9918(MSX1・ファミコン)は 21.47727/4、V9938(MSX2)は /2
+        oscillators: &[Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[2, 4] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[
+            kmtu("256x192 (MSX)", 15.700, 59.92, 342, 262),
+            kmtu("256x240 (ファミコン)", 15.746, 60.10, 341, 262),
+            kmtu("512x192 / 512x212 (MSX2)", 15.700, 59.92, 684, 262),
+            kmtu("512x424 インターレース (MSX2)", 15.700, 59.81, 684, 263),
+            kmtu("512x192 / 512x212 50Hz (MSX2)", 15.700, 50.16, 684, 313),
+        ],
+        presets: &[],
+    },
+    Profile {
+        key: "megadrive",
+        label: "メガドライブ",
+        input_regs: REGS_ARCADE_CSYNC,
+        auto_pick: true,
+        oscillators: &[Clock { name: "53.693175MHz", hz: 53.693_175e6, dividers: &[8] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[kmtu("320x224 (H40)", 15.718, 59.99, 427, 262)],
+        presets: &[],
+    },
+    Profile {
+        key: "pc88_x1",
+        label: "PC-8801・X1",
+        input_regs: &[],
+        auto_pick: true,
+        // VSYNC がラインの途中で切り替わる(OUTLAW の VS OFS)。5線で受ければ問題ない
+        oscillators: &[
+            Clock { name: "14.31818MHz", hz: 14.318_18e6, dividers: &[1, 2] },
+            Clock { name: "21.0526MHz", hz: 21.052_6e6, dividers: &[1] },
+            Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[1] },
+        ],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[
+            kmtu("640x200 (PC-8801 / PC-8001)", 15.980, 62.42, 896, 256),
+            kmtu("640x400 (PC-8801 ハイレゾ)", 24.826, 55.42, 848, 448),
+            kmtu("640x200 (X1)", 15.980, 61.94, 896, 258),
+            kmtu("320x200 (X1 40桁)", 15.980, 61.94, 448, 258),
+            kmtu("640x400 (X1turbo)", 24.858, 55.49, 864, 448),
+        ],
+        presets: &[],
+    },
+    Profile {
+        key: "fm7",
+        label: "FM-7",
+        input_regs: REGS_ARCADE_CSYNC,
+        auto_pick: true,
+        oscillators: &[Clock { name: "16.128MHz", hz: 16.128e6, dividers: &[1] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[kmtu("640x200", 15.750, 60.11, 1024, 262)],
+        presets: &[],
+    },
+    Profile {
+        key: "fm16b_mbs1",
+        label: "FM16β・MB-S1",
+        input_regs: &[],
+        auto_pick: true,
+        oscillators: &[
+            Clock { name: "16.128MHz", hz: 16.128e6, dividers: &[1] },
+            Clock { name: "21.0526MHz", hz: 21.052_6e6, dividers: &[1] },
+        ],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[
+            kmtu("640x200 (FM16β / MB-S1)", 15.750, 60.11, 1024, 262),
+            kmtu("640x400 (FM16β)", 24.366, 55.38, 864, 440),
+        ],
+        presets: &[],
+    },
+    Profile {
+        key: "fp1100",
+        label: "FP-1100",
+        input_regs: &[],
+        auto_pick: true,
+        oscillators: &[Clock { name: "15.9744MHz", hz: 15.974_4e6, dividers: &[1, 2] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[
+            kmtu("640x200 (80桁)", 15.600, 59.77, 1024, 261),
+            kmtu("320x200 (40桁)", 15.600, 59.77, 512, 261),
+        ],
+        presets: &[],
+    },
+    Profile {
+        key: "mac128k",
+        label: "Macintosh 128K",
+        input_regs: &[],
+        auto_pick: true,
+        oscillators: &[Clock { name: "15.6672MHz", hz: 15.667_2e6, dividers: &[1] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[kmtu("512x342", 22.255, 60.15, 704, 370)],
+        presets: &[],
+    },
+    Profile {
+        key: "amiga",
+        label: "Amiga",
+        input_regs: REGS_ARCADE_CSYNC,
+        auto_pick: true,
+        oscillators: &[Clock { name: "28.63636MHz", hz: 28.636_36e6, dividers: &[4] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[kmtu("320x200", 15.734, 60.05, 455, 262)],
+        presets: &[],
+    },
+    Profile {
+        key: "c64",
+        label: "Commodore 64",
+        input_regs: REGS_ARCADE_CSYNC,
+        auto_pick: true,
+        oscillators: &[Clock { name: "8.18182MHz", hz: 8.181_82e6, dividers: &[1] }],
+        htotal_multiple: 1,
+        audio_src: Some(0),
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        modes: &[kmtu("418x235", 15.734, 59.83, 520, 263)],
         presets: &[],
     },
     // --- ここから下は「配線の方式」で決まる映像ソース。選ぶと入力設定を書く ---
@@ -1556,20 +1774,40 @@ pub fn scan_candidates_vt(p: &Profile, fh_hz: f64, vtotal: u32) -> Vec<ScanPoint
     }
 }
 
+/// 機種の並びの中から、タイミング表に当たるものを fH がいちばん近い順に1つ選ぶ。
+///
+/// ★**最初に当たった機種を採ってはいけない。** 表の許容は ±0.5%(ずれたドットクロック
+///   のため)なので、MSX の 15.699kHz は NTSC 240p(15.734kHz、0.22% 違い)の表にも
+///   当たり、ライン数も同じ 262 で、並びの先にある TV を選んでいた。fH の測定は
+///   ±1Hz なので、近い方を採れば見分けられる
+fn closest_table_match(ps: impl Iterator<Item = &'static Profile>, fh_hz: f64, vtotal: u32)
+                       -> Option<(&'static Profile, Candidate)> {
+    let off = |c: &Candidate| ((c.f_dot / c.htotal.max(1) as f64) / fh_hz - 1.0).abs();
+    ps.filter(|p| p.auto_pick)
+        .filter_map(|p| table_match(p, fh_hz, vtotal).map(|c| (p, c)))
+        .min_by(|a, b| {
+            let mode_off = |(p, c): &(&Profile, Candidate)| {
+                // 表の公称 fH との差(Candidate の f_dot は実測の fH から作るので使えない)
+                p.modes.iter()
+                    .filter(|m| m.timing.map(|t| t.0 as i32) == Some(c.htotal))
+                    .map(|m| (fh_hz / (m.fh_khz * 1e3) - 1.0).abs())
+                    .fold(f64::INFINITY, f64::min)
+            };
+            mode_off(a).partial_cmp(&mode_off(b)).unwrap()
+                .then(off(&a.1).partial_cmp(&off(&b.1)).unwrap())
+        })
+}
+
 /// `estimate` の、ライン数も使う版。その端子の機種のタイミング表に当たれば優先する
 pub fn estimate_vt(port: Port, fh_hz: f64, vtotal: u32)
                    -> Option<(&'static Profile, Candidate)> {
-    port.profiles()
-        .filter(|p| p.auto_pick)
-        .find_map(|p| table_match(p, fh_hz, vtotal).map(|c| (p, c)))
+    closest_table_match(port.profiles(), fh_hz, vtotal)
         .or_else(|| estimate(port, fh_hz))
 }
 
 /// `best_over_all` の、ライン数も使う版
 pub fn best_over_all_vt(fh_hz: f64, vtotal: u32) -> Option<(&'static Profile, Candidate)> {
-    PROFILES.iter()
-        .filter(|p| p.auto_pick)
-        .find_map(|p| table_match(p, fh_hz, vtotal).map(|c| (p, c)))
+    closest_table_match(PROFILES.iter(), fh_hz, vtotal)
         .or_else(|| best_over_all(fh_hz))
 }
 
@@ -2098,6 +2336,67 @@ mod tests {
         assert_eq!(p.key, "msx");
         // 端子で絞る推定でも同じ(21ピンは MSX、15ピンは X68000)
         assert_eq!(estimate(Port::Rgb15, 15980.0).unwrap().0.key, "x68000");
+    }
+
+    /// OUTLAW の内蔵プリセット(入力3で受けるもの)が、機種を選べば表で正しい
+    /// htotal / pll に当たる。fH はドットクロック ÷ htotal、vtotal は MODE の値
+    /// (インターレースは1フィールドの大きい方)
+    #[test]
+    fn outlaw_presets_hit_the_table() {
+        // (機種, ドットクロック[MHz], htotal, vtotal, 期待する pll)
+        let cases = [
+            ("tv_rgb", 13.5, 858, 262, 858), ("tv_rgb", 13.5, 864, 312, 864),
+            ("tv_rgb", 13.5, 858, 263, 858), ("tv_rgb", 13.5, 864, 313, 864),
+            ("msx15", 5.36932, 342, 262, 1368), ("msx15", 5.36932, 341, 262, 1364),
+            ("msx15", 10.7386, 684, 262, 1368), ("msx15", 10.7386, 684, 263, 1368),
+            ("msx15", 10.7386, 684, 313, 1368),
+            ("megadrive", 6.71165, 427, 262, 854),
+            ("pc88_x1", 14.3182, 896, 256, 896), ("pc88_x1", 21.0526, 848, 448, 848),
+            ("pc88_x1", 14.3182, 896, 258, 896), ("pc88_x1", 7.15909, 448, 258, 896),
+            ("pc88_x1", 21.4773, 864, 448, 864),
+            ("fm7", 16.128, 1024, 262, 1024),
+            ("fm16b_mbs1", 16.128, 1024, 262, 1024), ("fm16b_mbs1", 21.0526, 864, 440, 864),
+            ("fp1100", 15.9744, 1024, 261, 1024), ("fp1100", 7.9872, 512, 261, 1024),
+            ("mac128k", 15.6672, 704, 370, 704),
+            ("amiga", 7.15909, 455, 262, 910),
+            ("c64", 8.18182, 520, 263, 1040),
+            ("arcade_csync", 6.6715, 432, 262, 864), ("arcade_csync", 6.144, 384, 264, 768),
+        ];
+        for (key, clk, ht, vt, pll) in cases {
+            let p = by_key(key).unwrap();
+            let fh = clk * 1e6 / ht as f64;
+            let c = best_vt(p, fh, vt).unwrap_or_else(|| panic!("{key} {ht}x{vt}: 候補なし"));
+            // 同じ機種の中に fH もライン数も同じ別のモードがあると(MSX1 と MSX2、X1 や
+            // FP-1100 の 40桁と 80桁)信号からは区別できない。どちらの解釈でも pll は
+            // 同じ(TVP の下限を満たす整数倍)なので、取り込みは同じ。htotal は問わない
+            let twins = p.modes.iter().filter(|m| {
+                m.timing.is_some_and(|t| t.1 == vt)
+                    && (fh / (m.fh_khz * 1e3) - 1.0).abs() <= TABLE_FH_TOL
+            }).count() > 1;
+            if twins {
+                assert_eq!(c.pll_divide, pll, "{key} {ht}x{vt}");
+            } else {
+                assert_eq!((c.htotal, c.pll_divide), (ht as i32, pll), "{key} {ht}x{vt}");
+            }
+            assert!(table_match(p, fh, vt).is_some(), "{key} {ht}x{vt}: 表で引けない");
+        }
+    }
+
+    /// 新しい機種を足しても、確認済みの機種の自動推定は変わらない(ライン数込み)
+    #[test]
+    fn outlaw_profiles_do_not_steal_verified_machines() {
+        for (fh, vt, want) in [
+            (31499.0, 568, "x68000"), (24699.0, 931, "x68000"), (15980.0, 260, "x68000"),
+            (15699.0, 262, "msx"), (31469.0, 525, "vga"), (24830.0, 440, "pc98"),
+        ] {
+            let (p, _) = best_over_all_vt(fh, vt).expect("候補なし");
+            // 15.7kHz・262 ラインは MSX(入力2)と MSX(15ピン)が同じ表を持つので、どちらでもよい
+            if want == "msx" {
+                assert!(p.key == "msx" || p.key == "msx15", "fH={fh}: {}", p.key);
+            } else {
+                assert_eq!(p.key, want, "fH={fh} vt={vt}");
+            }
+        }
     }
 
     /// PC-6001mkIISR(予想)の候補が、予想した htotal 910 / 455 になること。
