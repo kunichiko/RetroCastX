@@ -317,7 +317,7 @@ pub fn estimate(port: Port, fh_hz: f64) -> Option<(&'static Profile, Candidate)>
     const MAX_REL_ERR: f64 = 1e-4;
     let mut ranked: Vec<(&'static Profile, Candidate)> = port
         .profiles()
-        .filter(|p| p.auto_pick)
+        .filter(|p| p.auto_pick && p.has_mode_near(fh_hz))
         .filter_map(|p| best(p, fh_hz).map(|c| (p, c)))
         .filter(|(_, c)| c.rel_err() <= MAX_REL_ERR)
         .collect();
@@ -816,7 +816,12 @@ pub const PROFILES: &[Profile] = &[
         ],
         htotal_multiple: 1,
         audio_src: Some(0),
-        verified: false,
+        // ★2026-12-05 に実機で確認(Mac の USB-C ハブと別の Mac の VGA 出力):
+        //   800x600@60 は簡易スキャンで 1056 に着地し初期値どおり中央に映る、
+        //   1024x768@60 は「画に合わせる」の値が計算した初期値と 0.002 以内で一致、
+        //   ずれたドットクロック(48.212kHz)もライン数で 1344 に当たる。
+        //   640x480 / 720x400 は未確認だが同じ VESA の表から作っている
+        verified: true,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
@@ -1192,7 +1197,24 @@ pub fn audio_src_for_mux(mux: u32) -> Option<u8> {
     }
 }
 
+/// 自動推定で「その機種のモードの近く」とみなす fH の幅(相対)。ドットクロックの
+/// ずれ(VESA の許容 ±0.5%)や、モード表の丸めより十分広く、帯域(15/24/31kHz…)の
+/// 間隔より十分狭い
+pub const AUTO_MODE_NEAR: f64 = 0.02;
+
 impl Profile {
+    /// fH の近く(±2%)に、この機種のモード表のモードがあるか。
+    ///
+    /// ★**自動推定(機種の提案・全機種から選ぶとき)はこれで絞る。** 水晶表は fH が
+    ///   整数の htotal に乗るかしか見ないので、その機種が出さない帯域でもたまたま
+    ///   乗ることがある。VGA互換の 28.322MHz/2 は MSX の 15.699kHz を htotal 902 と
+    ///   説明してしまい、VGA互換を確認済み(verified)にしたら MSX より上に来た
+    ///   (それまでは未確認なので順位で負けていただけ)。VGA互換は 15kHz の画面を
+    ///   出さないので、そこで候補に入ること自体がおかしい
+    pub fn has_mode_near(&self, fh_hz: f64) -> bool {
+        self.modes.iter().any(|m| (fh_hz / (m.fh_khz * 1e3) - 1.0).abs() <= AUTO_MODE_NEAR)
+    }
+
     /// この映像ソースが要求する伝送形式。`input_regs` が持っていなければ None。
     ///
     /// ボードが返してくる pixfmt と突き合わせると「電源を入れ直して設定が消えた」
@@ -1555,7 +1577,7 @@ pub fn best_over_all_vt(fh_hz: f64, vtotal: u32) -> Option<(&'static Profile, Ca
 pub fn best_over_all(fh_hz: f64) -> Option<(&'static Profile, Candidate)> {
     let mut ranked: Vec<(&'static Profile, Candidate)> = PROFILES
         .iter()
-        .filter(|p| p.auto_pick)
+        .filter(|p| p.auto_pick && p.has_mode_near(fh_hz))
         .filter_map(|p| best(p, fh_hz).map(|c| (p, c)))
         .collect();
     ranked.sort_by(|a, b| {
@@ -2063,6 +2085,19 @@ mod tests {
             let (p, c) = best_over_all_vt(fh, vt).expect("候補なし");
             assert_eq!((p.key, c.pll_divide), ("x68000", want), "fH={fh}");
         }
+    }
+
+    /// 自動推定は、その機種のモード表の近くの fH だけで候補にする。
+    /// VGA互換(15kHz のモードを持たない)は MSX の 15.7kHz で候補に入らない
+    #[test]
+    fn auto_pick_needs_a_mode_nearby() {
+        let vga = by_key("vga").unwrap();
+        assert!(vga.verified, "前提: VGA互換は確認済み");
+        assert!(!vga.has_mode_near(15699.0) && vga.has_mode_near(31469.0));
+        let (p, _) = best_over_all(15699.0).expect("候補なし");
+        assert_eq!(p.key, "msx");
+        // 端子で絞る推定でも同じ(21ピンは MSX、15ピンは X68000)
+        assert_eq!(estimate(Port::Rgb15, 15980.0).unwrap().0.key, "x68000");
     }
 
     /// PC-6001mkIISR(予想)の候補が、予想した htotal 910 / 455 になること。
