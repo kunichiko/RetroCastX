@@ -856,6 +856,10 @@ pub fn spawn(
         eprintln!("待ち受け: {a}");
     }
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    // 送信で止まり続けない(SEND_TIMEOUT)。複製した送信用のソケットも同じ実体なので効く
+    sock.set_write_timeout(Some(SEND_TIMEOUT))?;
+    // 届いた NIC を取る(ボードがどの NIC の先に居るか。nic::Paths)
+    crate::nic::enable_recv_ifindex(&sock);
     if cfg.subscribe_to.is_some() {
         sock.set_broadcast(true)?;
     }
@@ -888,10 +892,13 @@ fn push_audio(shared: &Shared, pkt: &[u8]) {
 /// 受信側が何にも待たされなくなるので、コアが2つ以上あれば組立と並列に動く。
 /// キューが満杯なら捨てる。捨てた分は組立側のseq追跡で lost に出るので、
 /// 黙って消えることはない。
+/// 受信スレッド → 組立: (バッファ, 長さ, 送信元, 受けた時刻, 届いた NIC)
+type RxPacket = (Vec<u8>, usize, std::net::IpAddr, Instant, Option<u32>);
+
 fn rx_thread(
     sock: UdpSocket,
     stop: Arc<Shared>,
-    tx: std::sync::mpsc::SyncSender<(Vec<u8>, usize, std::net::IpAddr, Instant)>,
+    tx: std::sync::mpsc::SyncSender<RxPacket>,
     free_rx: std::sync::mpsc::Receiver<Vec<u8>>,
 ) {
     // バッファは使い回す。1パケットは MTU 以下なので 2048 で足りる
@@ -902,8 +909,8 @@ fn rx_thread(
             spare.push(b);
         }
         let mut buf = spare.pop().unwrap_or_else(|| vec![0u8; 2048]);
-        match sock.recv_from(&mut buf) {
-            Ok((n, addr)) => {
+        match crate::nic::recv(&sock, &mut buf) {
+            Ok((n, addr, ifindex)) => {
                 // 受け取った時刻。描画遅延の基準(latency.rs)。キューで待つ前に取る
                 let rx_t = Instant::now();
                 // ★**音声はここで積む。** 組立スレッドへのキューは約0.34秒分あり、
@@ -913,7 +920,7 @@ fn rx_thread(
                 if n >= 3 && buf[2] == proto::TYPE_AUDIO {
                     push_audio(&stop, &buf[..n]);
                 }
-                if let Err(e) = tx.try_send((buf, n, addr.ip(), rx_t)) {
+                if let Err(e) = tx.try_send((buf, n, addr.ip(), rx_t, ifindex)) {
                     // キューが満杯 = 組立側が遅れている。捨てて受信を続ける。
                     // ここで待つと受信が止まり、OSのバッファを溢れさせてしまう。
                     stop.queue_drops.fetch_add(1, Ordering::Relaxed);
@@ -950,47 +957,77 @@ fn rx_thread(
 ///
 /// `bind` に具体的なアドレスが指定されていれば、そのNICだけに絞る(明示指定を尊重)。
 /// 候補が1つも作れないときだけ、最後の手段として限定ブロードキャストを返す。
-pub(crate) fn broadcast_targets(bind: &str) -> Vec<String> {
+pub(crate) fn broadcast_targets(bind: &str) -> Vec<crate::nic::Target> {
     let pinned: Option<std::net::Ipv4Addr> = bind
         .parse::<std::net::Ipv4Addr>()
         .ok()
         .filter(|a| !a.is_unspecified());
     let ifs = if_addrs::get_if_addrs().unwrap_or_default();
+    let wifi = crate::nic::wifi_names();
     pick_targets(
         ifs.into_iter().filter_map(|i| match i.addr {
-            if_addrs::IfAddr::V4(v4) => Some((v4.ip, v4.broadcast)),
+            if_addrs::IfAddr::V4(v4) => Some(Nic {
+                wifi: wifi.contains(&i.name),
+                name: i.name,
+                index: i.index,
+                ip: v4.ip,
+                netmask: v4.netmask,
+                bcast: v4.broadcast,
+            }),
             _ => None,
         }),
         pinned,
     )
 }
 
+/// NIC の列挙結果1つ(IPv4 のアドレス1つぶん)
+#[derive(Clone)]
+struct Nic {
+    name: String,
+    index: Option<u32>,
+    ip: std::net::Ipv4Addr,
+    netmask: std::net::Ipv4Addr,
+    bcast: Option<std::net::Ipv4Addr>,
+    wifi: bool,
+}
+
 /// `broadcast_targets` の選び方だけを切り出したもの。NICの列挙結果を受ける。
 ///
 /// 実機のNIC構成に依存せずに規則を試験できるように分けてある。
+///
+/// ★**宛先が同じでも NIC が違えば別に数える。** Wi-Fi と Ethernet の両方が
+///   169.254/16 を持つと宛先はどちらも 169.254.255.255 になるが、まとめると
+///   OS の経路が選んだ片方(Wi-Fi)からしか出ない(nic.rs)。
 fn pick_targets(
-    ifs: impl Iterator<Item = (std::net::Ipv4Addr, Option<std::net::Ipv4Addr>)>,
+    ifs: impl Iterator<Item = Nic>,
     pinned: Option<std::net::Ipv4Addr>,
-) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for (ip, bcast) in ifs {
-        if ip.is_loopback() {
+) -> Vec<crate::nic::Target> {
+    let mut out: Vec<crate::nic::Target> = Vec::new();
+    for n in ifs {
+        if n.ip.is_loopback() {
             continue;
         }
         // point-to-point(VPNトンネル等)は broadcast を持たないので自然に落ちる
-        let Some(b) = bcast else { continue };
-        if pinned.is_some_and(|p| p != ip) {
+        let Some(b) = n.bcast else { continue };
+        if pinned.is_some_and(|p| p != n.ip) {
             continue;
         }
-        let b = b.to_string();
-        if !out.contains(&b) {
-            out.push(b);
+        let dest = b.to_string();
+        if out.iter().any(|t| t.dest == dest && t.ifindex == n.index) {
+            continue;
         }
+        out.push(crate::nic::Target {
+            dest,
+            ifindex: n.index,
+            local: Some((n.ip, n.netmask)),
+            name: n.name,
+            wifi: n.wifi,
+        });
     }
     if out.is_empty() {
         // NICを列挙できない環境向けの保険。VPN下では失敗するが、
         // 失敗したことは net_error で見えるようにしてある
-        out.push("255.255.255.255".to_string());
+        out.push(crate::nic::Target::plain("255.255.255.255"));
     }
     out
 }
@@ -1050,23 +1087,31 @@ pub(crate) const SEND_FAIL_HINT: &str = "「ボードのIP」にボードのア�
                               RetroCast X が許可されているかも確認してください";
 
 pub(crate) fn send_all(
-    sock: &UdpSocket, port: u16, targets: &[String], extra: Option<&str>, pkt: &[u8],
+    sock: &UdpSocket, port: u16, targets: &[crate::nic::Target], extra: Option<&str>, pkt: &[u8],
 ) -> usize {
     let mut ok = 0usize;
-    let extra = extra.filter(|e| !targets.iter().any(|t| t == e));
-    for t in targets.iter().map(String::as_str).chain(extra) {
-        // 「IP:ポート」ならそのポートへ(アプリ内デモのボードは 127.0.0.1 の空きポートに
-        // いる。launcher.rs)。ふつうは IP だけで、ボードの既定のポートへ送る
-        let sent = match t.parse::<std::net::SocketAddr>() {
-            Ok(a) => sock.send_to(pkt, a),
-            Err(_) => sock.send_to(pkt, (t, port)),
-        };
-        if sent.is_ok() {
+    for t in targets {
+        if crate::nic::send(sock, t, port, pkt).is_ok() {
+            ok += 1;
+        }
+    }
+    // 手入力のボードIP・デモのボード。宛先に既にあれば重ねない
+    if let Some(e) = extra.filter(|e| !targets.iter().any(|t| t.dest == *e)) {
+        if crate::nic::send(sock, &crate::nic::Target::plain(e), port, pkt).is_ok() {
             ok += 1;
         }
     }
     ok
 }
+
+/// 送信がこれ以上かかったら諦める。
+///
+/// ★**送信で止まり続けてはいけない。** macOS は混んだ NIC(溢れた Wi-Fi)の
+///   ソケットの送信を待たせ、ネットワークが空いた後も `sendto` が戻らないことが
+///   あった。受信スレッドがそこで止まり、同じロックを取りに来た UI ごと固まった
+///   (2026-12-06。sample で `__sendto` と `Mutex::lock` を確認)。
+///   送れなかった分は次の延長・問いかけで送り直すので、捨ててよい。
+pub(crate) const SEND_TIMEOUT: Duration = Duration::from_millis(50);
 
 fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     // 受信専用スレッドへ渡す。送信(SUBSCRIBE/CONFIG)はこちらのスレッドが
@@ -1083,7 +1128,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     //   吸収できない(「27000/秒に対し0.3秒」と書いてあった)。
     //   実機で、Macを操作している間だけ組立が横取りされてここが溢れた
     //   (queue drops 2007 / orphan lines 54049)。16384段 = 約0.34秒にする。
-    let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<u8>, usize, std::net::IpAddr, Instant)>(16384);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<RxPacket>(16384);
     let (free_tx, free_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     {
         let shared = shared.clone();
@@ -1152,8 +1197,15 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     let mut fell_back = false;
     // ブロードキャスト時の実際の宛先(NICごとのサブネット宛)。NICは後から増減する
     // (Wi-Fiに繋ぐ、ケーブルを差す、VPNを上げ下げする)ので定期的に作り直す。
-    let mut targets: Vec<String> = Vec::new();
+    let mut targets: Vec<crate::nic::Target> = Vec::new();
     let mut targets_at: Option<Instant> = None;
+    // ボードがどの NIC の先に居るかと、映像を受ける NIC(nic::Paths)
+    let mut paths = crate::nic::Paths::default();
+    let mut via: Option<u32> = None;
+    // NIC ごとの問いかけ(nic::Prober)。返事を受ける間隔は last_poll
+    let mut prober = crate::nic::Prober::default();
+    let mut last_poll = Instant::now();
+    let mut probe_buf = vec![0u8; 2048];
     if let Some(d) = dest.clone() {
         *shared.sub_dest.lock().unwrap() = d;
     }
@@ -1167,13 +1219,14 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 targets_at = Some(Instant::now());
                 let fresh = broadcast_targets(&cfg.bind);
                 if fresh != targets {
-                    *shared.sub_dest.lock().unwrap() = fresh.join(" ");
+                    *shared.sub_dest.lock().unwrap() = crate::nic::labels(&fresh);
+                    prober.sync(&fresh);
                     targets = fresh;
                 }
             }
         } else if let Some(d) = &dest {
-            if targets.len() != 1 || targets[0] != *d {
-                targets = vec![d.clone()];
+            if targets.len() != 1 || targets[0].dest != *d {
+                targets = vec![crate::nic::Target::plain(d)];
                 *shared.sub_dest.lock().unwrap() = d.clone();
             }
         } else {
@@ -1221,10 +1274,13 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 // ★**送信失敗を黙って捨てない。** 以前は `let _ =` で捨てていたので、
                 //   VPNで送れないときの症状が「何も映らない」だけになり、原因を
                 //   突き止めるのに何度も時間を使った。1つも出せていないなら言う。
-                let ok = send_all(&send_sock, cfg.port, &targets, extra.as_deref(), &pkt);
+                // ★**映像を受ける NIC だけへ出す**(nic::Paths)。全 NIC へ出すと、
+                //   どの NIC で映像を受けるかが届いた順で決まる
+                let ctl = crate::nic::only_via(&targets, via);
+                let ok = send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
                 *shared.net_error.lock().unwrap() = if ok == 0 {
                     Some(format!("SUBSCRIBE を送信できません(宛先 {})。\n{}",
-                                 targets.join(" "), SEND_FAIL_HINT))
+                                 crate::nic::labels(&ctl), SEND_FAIL_HINT))
                 } else {
                     None
                 };
@@ -1241,7 +1297,23 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 last_probe = Some(Instant::now());
                 let pkt = proto::pack_subscribe(sub_seq, true, &proto::WILDCARD_MAC);
                 send_all(&send_sock, cfg.port, &targets, extra.as_deref(), &pkt);
+                // NIC ごとにも問う。ボードがどの NIC の先に居るかを知るため(nic::Paths)
+                prober.send(cfg.port, &pkt);
                 sub_seq = sub_seq.wrapping_add(1);
+            }
+            // NIC ごとの問いかけへの返事。一覧にも載せる(映像を受けるソケットを
+            // NIC に縛った後は、他の NIC の先のボードはこちらでしか見えない)。
+            // ★**link には渡さない。** 宛先がこのソケットではないので「あなた宛でない」になる
+            if last_poll.elapsed() >= Duration::from_millis(100) {
+                last_poll = Instant::now();
+                let now = Instant::now();
+                prober.poll(&mut probe_buf, |pkt, src, ifindex| {
+                    if let Ok(Packet::Announce(a)) = proto::parse(pkt) {
+                        paths.on_announce(a.mac, ifindex, now);
+                        let mut boards = shared.boards.lock().unwrap();
+                        upsert_board(&mut boards, &src.ip().to_string(), &a, now);
+                    }
+                });
             }
 
             // ★**居なくなったボードは消す。** 抜いた基板が一覧に残ると、
@@ -1251,6 +1323,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 let mut boards = shared.boards.lock().unwrap();
                 boards.retain(|_, b| b.last_seen.elapsed() < Duration::from_secs(10));
             }
+            paths.expire(Instant::now());
 
             // --- どのボードを掴むか ---
             //
@@ -1291,6 +1364,10 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                     };
                     for m in candidates {
                         if !macs.contains(&m) {
+                            continue;
+                        }
+                        // 他の NIC からの返事を待つ(nic::Paths の SETTLE)
+                        if !paths.settled(m, &targets, Instant::now()) {
                             continue;
                         }
                         if let Some(c) = crate::claim::Claim::try_take(m) {
@@ -1335,6 +1412,29 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                     }
                 }
                 let own = claim.as_ref().map(|c| c.mac);
+                // 映像を受ける NIC。掴む前(下の on_claim の SUBSCRIBE より前)に決める
+                let board_ip = own.and_then(|m| {
+                    shared.boards.lock().unwrap().get(&m).and_then(|b| b.addr.parse().ok())
+                });
+                let pick = own.and_then(|m| paths.choose(m, board_ip, &targets, via));
+                if pick != via {
+                    let name = |i: Option<u32>| {
+                        targets.iter().find(|t| i.is_some() && t.ifindex == i)
+                            .map_or("(全 NIC)".to_string(), |t| t.name.clone())
+                    };
+                    eprintln!("映像を受ける NIC: {} → {}", name(via), name(pick));
+                    // 送信元のアドレスが変わるので、延長(RENEW)は受け付けられない。
+                    // 通常の SUBSCRIBE で送り先を移す
+                    if via.is_some() && pick.is_some() {
+                        link.retake();
+                    }
+                    // ★**映像を受けるソケットごと NIC に縛る。** macOS は NIC の指定が
+                    //   ブロードキャストに効かず、経路の控えが指す NIC から出る(nic.rs)
+                    if let Err(e) = crate::nic::bind_to_if(&send_sock, pick) {
+                        eprintln!("NIC に縛れません: {e}");
+                    }
+                    via = pick;
+                }
                 if own != linked_mac {
                     linked_mac = own;
                     match own {
@@ -1363,18 +1463,18 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         let quiet = link.state == crate::link::State::Taken;
 
         // UIからのCONFIG要求をボードへ送る(画枠パラメータの実行時調整)
+        //
+        // ★**キューのロックを握ったまま送らない。** 送信が詰まると、キューへ積もうと
+        //   した UI まで止まって窓ごと固まった(SEND_TIMEOUT)。取り出してから送る
         {
-            let mut q = shared.config_queue.lock().unwrap();
-            if !q.is_empty() {
-                if (targets.is_empty() && extra.is_none()) || quiet {
-                    q.clear();
-                } else {
-                    let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
-                    for (key, value) in q.drain(..) {
-                        let pkt = proto::pack_config(sub_seq, 0, 0, key, value, &mac);
-                        send_all(&send_sock, cfg.port, &targets, extra.as_deref(), &pkt);
-                        sub_seq = sub_seq.wrapping_add(1);
-                    }
+            let items: Vec<(u16, u32)> = std::mem::take(&mut *shared.config_queue.lock().unwrap());
+            if !items.is_empty() && !((targets.is_empty() && extra.is_none()) || quiet) {
+                let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
+                let ctl = crate::nic::only_via(&targets, via);
+                for (key, value) in items {
+                    let pkt = proto::pack_config(sub_seq, 0, 0, key, value, &mac);
+                    send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
+                    sub_seq = sub_seq.wrapping_add(1);
                 }
             }
         }
@@ -1398,31 +1498,37 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         }
 
         // UIからの現在値問い合わせ(GET)。起動直後にボードの実体へ表示を合わせる
+        // (ロックを握ったまま送らない。上の CONFIG と同じ)
         {
-            let mut q = shared.config_get_queue.lock().unwrap();
-            if !q.is_empty() {
-                if (targets.is_empty() && extra.is_none()) || quiet {
-                    q.clear();
-                } else {
-                    let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
-                    for key in q.drain(..) {
-                        let pkt = proto::pack_config(sub_seq, 0, 1, key, 0, &mac);
-                        send_all(&send_sock, cfg.port, &targets, extra.as_deref(), &pkt);
-                        sub_seq = sub_seq.wrapping_add(1);
-                    }
+            let keys: Vec<u16> = shared.config_get_queue.lock().unwrap().drain(..).collect();
+            if !keys.is_empty() && !((targets.is_empty() && extra.is_none()) || quiet) {
+                let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
+                let ctl = crate::nic::only_via(&targets, via);
+                for key in keys {
+                    let pkt = proto::pack_config(sub_seq, 0, 1, key, 0, &mac);
+                    send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
+                    sub_seq = sub_seq.wrapping_add(1);
                 }
             }
         }
 
         // 往復時間の問い合わせ(rtt.rs)。繋がっている相手にだけ、1つずつ送る
+        // (ロックを握ったまま送らない。上の CONFIG と同じ)
         {
-            let mut rtt = shared.rtt.lock().unwrap();
-            if (targets.is_empty() && extra.is_none()) || quiet {
-                rtt.reset();
-            } else if rtt.due(Instant::now()) {
+            let due = {
+                let mut rtt = shared.rtt.lock().unwrap();
+                if (targets.is_empty() && extra.is_none()) || quiet {
+                    rtt.reset();
+                    false
+                } else {
+                    rtt.due(Instant::now())
+                }
+            };
+            if due {
                 let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
                 let pkt = proto::pack_config(sub_seq, 0, 1, proto::CFG_KEY_BUILD_ID, 0, &mac);
-                send_all(&send_sock, cfg.port, &targets, extra.as_deref(), &pkt);
+                let ctl = crate::nic::only_via(&targets, via);
+                send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
                 sub_seq = sub_seq.wrapping_add(1);
             }
         }
@@ -1452,7 +1558,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
 
         // 受信スレッドから受け取る。ここでパース以降を全部やるが、受信側は
         // 待たされないので取りこぼしにはつながらない。
-        let (buf, n, src_ip, rx_t) = match rx.recv_timeout(Duration::from_millis(200)) {
+        let (buf, n, src_ip, rx_t, rx_if) = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => {
                 got_any = true;
                 v
@@ -1568,7 +1674,15 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 let mut boards = shared.boards.lock().unwrap();
                 upsert_board(&mut boards, &src_ip.to_string(), &a, Instant::now());
             }
-            link.on_announce(a.mac, a.flags, Instant::now());
+            if let Some(i) = rx_if {
+                paths.on_announce(a.mac, i, Instant::now());
+            }
+            // ★**映像を受ける NIC 以外に届いた ANNOUNCE で「奪われた」と疑わない。**
+            //   発見の問いかけは全 NIC へ出すので、Wi-Fi 側への返事は「送信中・あなた宛
+            //   でない」になる(ボードから見て宛先のアドレスが違う)
+            if via.is_none() || rx_if.is_none() || rx_if == via {
+                link.on_announce(a.mac, a.flags, Instant::now());
+            }
         }
         // 映像の流れは送り先にしか来ない。来ている間はつながっている
         if n >= 3 && matches!(buf[2], proto::TYPE_LINE | proto::TYPE_MODE | proto::TYPE_AUDIO) {
@@ -1883,11 +1997,30 @@ mod tests {
         assert_eq!(boards.len(), 1);
         assert_eq!(boards[&[2u8; 6]].name, "here");
     }
-    use super::pick_targets;
+    use super::{pick_targets, Nic};
     use std::net::Ipv4Addr;
 
     fn ip(s: &str) -> Ipv4Addr {
         s.parse().unwrap()
+    }
+
+    /// (アドレス, ブロードキャスト) から NIC を作る。名前と番号はアドレスごとに別
+    fn nics(v: &[(&str, Option<&str>)]) -> Vec<Nic> {
+        v.iter()
+            .enumerate()
+            .map(|(k, (a, b))| Nic {
+                name: format!("en{k}"),
+                index: Some(k as u32 + 1),
+                ip: ip(a),
+                netmask: ip("255.255.255.0"),
+                bcast: b.map(ip),
+                wifi: false,
+            })
+            .collect()
+    }
+
+    fn dests(t: Vec<crate::nic::Target>) -> Vec<String> {
+        t.into_iter().map(|t| t.dest).collect()
     }
 
     /// ★**実在するNICがあるなら 255.255.255.255 を返してはいけない。**
@@ -1897,53 +2030,68 @@ mod tests {
     /// 見つからない」に戻る(2026-09-04 に .app で実際に踏んだ)。
     #[test]
     fn prefers_per_nic_directed_broadcast() {
-        let ifs = vec![
-            (ip("127.0.0.1"), Some(ip("127.255.255.255"))),  // ループバック
-            (ip("192.168.11.24"), Some(ip("192.168.11.255"))), // 有線
-            (ip("172.23.24.193"), None),                       // VPN(point-to-point)
-        ];
-        let got = pick_targets(ifs.into_iter(), None);
+        let ifs = nics(&[
+            ("127.0.0.1", Some("127.255.255.255")),  // ループバック
+            ("192.168.11.24", Some("192.168.11.255")), // 有線
+            ("172.23.24.193", None),                   // VPN(point-to-point)
+        ]);
+        let got = dests(pick_targets(ifs.into_iter(), None));
         assert_eq!(got, vec!["192.168.11.255"], "得られた宛先: {got:?}");
-        assert!(!got.iter().any(|t| t == "255.255.255.255"));
     }
 
     /// 複数NICがあれば全部へ出す。どれがボードと同じL2かは分からないので、
     /// 絞らずに並べる(2秒ごとに数十バイトなので実害は無い)。
     #[test]
     fn lists_every_usable_nic() {
-        let ifs = vec![
-            (ip("192.168.11.24"), Some(ip("192.168.11.255"))),
-            (ip("10.0.0.5"), Some(ip("10.0.0.255"))),
-            (ip("127.0.0.1"), Some(ip("127.255.255.255"))),
-        ];
+        let ifs = nics(&[
+            ("192.168.11.24", Some("192.168.11.255")),
+            ("10.0.0.5", Some("10.0.0.255")),
+            ("127.0.0.1", Some("127.255.255.255")),
+        ]);
         let got = pick_targets(ifs.into_iter(), None);
-        assert_eq!(got, vec!["192.168.11.255", "10.0.0.255"]);
+        assert_eq!(got[1].ifindex, Some(2), "NIC を指定して送れること");
+        assert_eq!(dests(got), vec!["192.168.11.255", "10.0.0.255"]);
     }
 
-    /// 同じサブネットに複数アドレスが付いていても宛先は1つにまとめる
+    /// 同じNICの同じサブネットに複数アドレスが付いていても宛先は1つにまとめる
     #[test]
     fn dedups_same_subnet() {
-        let ifs = vec![
-            (ip("192.168.11.24"), Some(ip("192.168.11.255"))),
-            (ip("192.168.11.33"), Some(ip("192.168.11.255"))),
-        ];
-        assert_eq!(pick_targets(ifs.into_iter(), None), vec!["192.168.11.255"]);
+        let mut ifs = nics(&[
+            ("192.168.11.24", Some("192.168.11.255")),
+            ("192.168.11.33", Some("192.168.11.255")),
+        ]);
+        ifs[1].index = ifs[0].index;
+        assert_eq!(dests(pick_targets(ifs.into_iter(), None)), vec!["192.168.11.255"]);
+    }
+
+    /// ★**NICが違えば、宛先が同じでもまとめない。** Wi-Fi と Ethernet の両方が
+    ///   169.254/16 を持つと、まとめた方は OS の経路が選んだ Wi-Fi からしか出ず、
+    ///   直結した Ethernet にボードが居ても届かなかった(2026-12-06)。
+    #[test]
+    fn keeps_same_subnet_on_different_nics() {
+        let ifs = nics(&[
+            ("169.254.10.1", Some("169.254.255.255")),
+            ("169.254.49.117", Some("169.254.255.255")),
+        ]);
+        let got = pick_targets(ifs.into_iter(), None);
+        assert_eq!(got.len(), 2);
+        assert_ne!(got[0].ifindex, got[1].ifindex);
     }
 
     /// --bind で明示指定したらそのNICだけに絞る(明示指定を尊重する)
     #[test]
     fn pinned_bind_restricts_to_that_nic() {
-        let ifs = vec![
-            (ip("192.168.11.24"), Some(ip("192.168.11.255"))),
-            (ip("10.0.0.5"), Some(ip("10.0.0.255"))),
-        ];
+        let ifs = nics(&[
+            ("192.168.11.24", Some("192.168.11.255")),
+            ("10.0.0.5", Some("10.0.0.255")),
+        ]);
         assert_eq!(
-            pick_targets(ifs.clone().into_iter(), Some(ip("10.0.0.5"))),
+            dests(pick_targets(ifs.clone().into_iter(), Some(ip("10.0.0.5")))),
             vec!["10.0.0.255"]
         );
         // 指定したアドレスがどのNICにも無ければ候補ゼロ → 最後の手段
         assert_eq!(
-            pick_targets(ifs.into_iter(), Some(ip("192.168.99.1"))),
+            dests(pick_targets(ifs.into_iter(), Some(ip("192.168.99.1")))),
             vec!["255.255.255.255"]
         );
     }
@@ -1952,11 +2100,8 @@ mod tests {
     /// VPN下では送れないが、送れないことは net_error でUIに出る。
     #[test]
     fn falls_back_only_when_nothing_usable() {
-        let ifs = vec![
-            (ip("127.0.0.1"), Some(ip("127.255.255.255"))),
-            (ip("172.23.24.193"), None),
-        ];
-        assert_eq!(pick_targets(ifs.into_iter(), None), vec!["255.255.255.255"]);
+        let ifs = nics(&[("127.0.0.1", Some("127.255.255.255")), ("172.23.24.193", None)]);
+        assert_eq!(dests(pick_targets(ifs.into_iter(), None)), vec!["255.255.255.255"]);
     }
 }
 

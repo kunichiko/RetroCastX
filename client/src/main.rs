@@ -53,6 +53,7 @@ mod link;
 #[cfg(target_os = "macos")]
 mod metal_present;
 mod netcheck;
+mod nic;
 mod ntsc;
 mod palette;
 mod perf_hint;

@@ -70,10 +70,16 @@ pub fn spawn(bind: String, port: u16, repaint: impl Fn() + Send + 'static) -> Ar
                 }
             };
             let _ = sock.set_broadcast(true);
+            // 送信で止まり続けない(receiver::SEND_TIMEOUT)
+            let _ = sock.set_write_timeout(Some(receiver::SEND_TIMEOUT));
             let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
             let mut seq: u16 = 0;
             let mut last_probe: Option<Instant> = None;
             let mut buf = vec![0u8; 2048];
+            // NIC ごとの問いかけ(nic::Prober)。OS の経路が選ばない NIC の先の
+            // ボードも見つける(Wi-Fi と Ethernet の両方が 169.254/16 を持つとき)
+            let mut prober = crate::nic::Prober::default();
+            let mut probe_buf = vec![0u8; 2048];
             loop {
                 let Some(d) = weak.upgrade() else { return };
                 if d.stop.load(Ordering::Relaxed) {
@@ -86,12 +92,14 @@ pub fn spawn(bind: String, port: u16, repaint: impl Fn() + Send + 'static) -> Ar
                     let extra = d.extra_dest.lock().unwrap().clone();
                     let pkt = proto::pack_subscribe(seq, true, &proto::WILDCARD_MAC);
                     seq = seq.wrapping_add(1);
-                    let ok = receiver::send_all(&sock, port, &targets, extra.as_deref(), &pkt);
+                    prober.sync(&targets);
+                    let ok = receiver::send_all(&sock, port, &targets, extra.as_deref(), &pkt)
+                        + prober.send(port, &pkt);
                     *d.net_error.lock().unwrap() = (ok == 0).then(|| {
                         format!("問いかけを送信できません(宛先 {})。\n{}",
-                                targets.join(" "), receiver::SEND_FAIL_HINT)
+                                crate::nic::labels(&targets), receiver::SEND_FAIL_HINT)
                     });
-                    *d.sub_dest.lock().unwrap() = targets.join(" ");
+                    *d.sub_dest.lock().unwrap() = crate::nic::labels(&targets);
                 }
                 // 受けている間は d を握らない(落とせば次の周で止まれるように)
                 drop(d);
@@ -108,6 +116,15 @@ pub fn spawn(bind: String, port: u16, repaint: impl Fn() + Send + 'static) -> Ar
                         changed |= before != Some((b.name.clone(), b.addr.clone()));
                     }
                 }
+                prober.poll(&mut probe_buf, |pkt, src, _| {
+                    if let Ok(Packet::Announce(a)) = proto::parse(pkt) {
+                        let mut boards = d.boards.lock().unwrap();
+                        let before = boards.get(&a.mac).map(|b| (b.name.clone(), b.addr.clone()));
+                        receiver::upsert_board(&mut boards, &src.ip().to_string(), &a, Instant::now());
+                        let b = &boards[&a.mac];
+                        changed |= before != Some((b.name.clone(), b.addr.clone()));
+                    }
+                });
                 {
                     let mut boards = d.boards.lock().unwrap();
                     let n = boards.len();
