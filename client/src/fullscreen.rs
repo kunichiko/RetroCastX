@@ -1085,11 +1085,15 @@ mod monitor_tests {
     use super::*;
 
     /// 左に Retina(倍率2、論理 1512x982)、右に等倍の外部モニタ(1920x1080)。
-    /// winit の位置は「論理 × その画面の倍率」なので、右のモニタの x は 1512
+    /// macOS の winit の位置は「論理 × その画面の倍率」なので、右のモニタの x は 1512。
+    /// ★**Windows は位置も大きさも物理ピクセル**で、右のモニタの x は 3024。
+    ///   macOS の並びのまま試すと、左のモニタ(幅 3024)が右の窓の中心まで覆って
+    ///   CI の Windows だけ落ちた(v0.27.0)
     #[test]
     fn picks_monitor_under_window_center() {
-        let mons = [((0, 0), (3024, 1964), 2.0), ((1512, 0), (1920, 1080), 1.0)];
         let mac = cfg!(target_os = "macos");
+        let right_x = if mac { 1512 } else { 3024 };
+        let mons = [((0, 0), (3024, 1964), 2.0), ((right_x, 0), (1920, 1080), 1.0)];
         // Retina の上の窓(中心 論理 700,400)
         let r = eframe::egui::Rect::from_center_size(
             eframe::egui::pos2(700.0, 400.0), eframe::egui::vec2(800.0, 600.0));
@@ -1099,10 +1103,11 @@ mod monitor_tests {
             assert_eq!(monitor_containing(pt, &mons), Some(0));
         }
         // 外部モニタの上の窓(egui のポイント = 物理 / 1.0)
+        let cx = right_x as f32 + 900.0;
         let r = eframe::egui::Rect::from_center_size(
-            eframe::egui::pos2(2400.0, 500.0), eframe::egui::vec2(800.0, 600.0));
+            eframe::egui::pos2(cx, 500.0), eframe::egui::vec2(800.0, 600.0));
         let pt = desktop_point(r, 1.0, 1.0);
-        assert_eq!(pt, (2400, 500));
+        assert_eq!(pt, (cx as i32, 500));
         assert_eq!(monitor_containing(pt, &mons), Some(1));
         // どのモニタにも無い点
         assert_eq!(monitor_containing((-50, -50), &mons), None);
