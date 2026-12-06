@@ -1032,7 +1032,13 @@ pub const PROFILES: &[Profile] = &[
                         verified: true, timing: Some((384, 264)) },
             kmtu("320x232 (タイトー F3)", 15.443, 58.94, 432, 262),
         ],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            // 320x232 (タイトー F3)
+            Preset { band: 15, fv: Some(59), mon: Some([0.8230, -0.0440, 0.9814, -0.0368]), pll: None },
+            // 288x224 (Mappy 系。16kHz も 15kHz 帯)
+            Preset { band: 15, fv: Some(61), mon: Some([0.8333, -0.0599, 0.9471, -0.0441]), pll: None },
+        ],
     },
     // ===== OUTLAW ビデオ信号ジェネレータの内蔵プリセットに合わせた機種 =====
     //
@@ -1067,7 +1073,11 @@ pub const PROFILES: &[Profile] = &[
             kmtu("720x480 (NTSC 480i)", 15.734, 59.94, 858, 263),
             kmtu("720x576 (PAL 576i)", 15.625, 50.00, 864, 313),
         ],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            // 720x240 (NTSC 240p)。480i も同じ行
+            Preset { band: 15, fv: Some(60), mon: Some([0.9324, -0.0594, 1.0178, -0.0229]), pll: None },
+        ],
     },
     Profile {
         // 入力2(ミニDIN8、SOG で CSYNC を受ける)の「MSX」とは別の機種。機種の一覧は
@@ -1095,6 +1105,9 @@ pub const PROFILES: &[Profile] = &[
         //   合わせると、入ったときの絵が 192 か 212 かで拡大率が変わってしまう
         presets: &[
             Preset { band: 15, fv: Some(60), mon: Some([0.87, -0.06, 0.95, -0.02]), pll: None },
+            // 50Hz(313 ライン)は実機で合わせた値が無いので、OUTLAW の MSX2P 192 に
+            // 自動で合わせた値(90%・中央、2026-12-06)。192 ラインの絵に合わせてある
+            Preset { band: 15, fv: Some(50), mon: Some([0.8325, -0.0603, 0.6816, -0.0240]), pll: None },
         ],
     },
     Profile {
@@ -1110,7 +1123,10 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[kmtu("256x240", 15.746, 60.10, 341, 262)],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            Preset { band: 15, fv: Some(60), mon: Some([0.8350, -0.0634, 1.0178, -0.0191]), pll: None },
+        ],
     },
     Profile {
         key: "megadrive",
@@ -1124,7 +1140,10 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[kmtu("320x224 (H40)", 15.718, 59.99, 427, 262)],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            Preset { band: 15, fv: Some(60), mon: Some([0.8327, -0.0574, 0.9456, -0.0243]), pll: None },
+        ],
     },
     // ★メーカーの違う機種は、水晶や入力設定が同じでも別の機種にする(PC-8801 と X1、
     //   FM16β と MB-S1)。一緒にしていたときは、X1turbo の 21.47727MHz が PC-8801 の
@@ -1148,7 +1167,13 @@ pub const PROFILES: &[Profile] = &[
             kmtu("640x200 (PC-8801 / PC-8001)", 15.980, 62.42, 896, 256),
             kmtu("640x400 (ハイレゾ)", 24.826, 55.42, 848, 448),
         ],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            // 640x200
+            Preset { band: 15, fv: Some(62), mon: Some([0.7937, -0.0692, 0.8681, -0.0430]), pll: None },
+            // 640x400 (ハイレゾ)
+            Preset { band: 24, fv: Some(55), mon: Some([0.8399, -0.0442, 0.9921, -0.0335]), pll: None },
+        ],
     },
     Profile {
         key: "x1",
@@ -1170,7 +1195,13 @@ pub const PROFILES: &[Profile] = &[
             kmtu("320x200 (40桁)", 15.980, 61.94, 448, 258),
             kmtu("640x400 (X1turbo)", 24.858, 55.49, 864, 448),
         ],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            // 640x200 (80桁)。40桁も同じ行
+            Preset { band: 15, fv: Some(62), mon: Some([0.7937, -0.0603, 0.8613, -0.0155]), pll: None },
+            // 640x400 (X1turbo)
+            Preset { band: 24, fv: Some(55), mon: Some([0.8243, -0.0434, 0.9921, -0.0156]), pll: None },
+        ],
     },
     Profile {
         key: "fm7",
@@ -1184,7 +1215,10 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[kmtu("640x200", 15.750, 60.11, 1024, 262)],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            Preset { band: 15, fv: Some(60), mon: Some([0.6944, -0.0918, 0.8482, -0.0305]), pll: None },
+        ],
     },
     Profile {
         key: "fm16b",
@@ -1204,7 +1238,13 @@ pub const PROFILES: &[Profile] = &[
             kmtu("640x200", 15.750, 60.11, 1024, 262),
             kmtu("640x400", 24.366, 55.38, 864, 440),
         ],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            // 640x200
+            Preset { band: 15, fv: Some(60), mon: Some([0.6944, -0.0684, 0.8482, -0.0229]), pll: None },
+            // 640x400
+            Preset { band: 24, fv: Some(55), mon: Some([0.8243, -0.0527, 1.0101, -0.0432]), pll: None },
+        ],
     },
     Profile {
         key: "mbs1",
@@ -1218,7 +1258,10 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[kmtu("640x200 (80桁)", 15.750, 60.11, 1024, 262)],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            Preset { band: 15, fv: Some(60), mon: Some([0.6944, -0.0684, 0.8561, -0.0278]), pll: None },
+        ],
     },
     Profile {
         key: "fp1100",
@@ -1235,7 +1278,11 @@ pub const PROFILES: &[Profile] = &[
             kmtu("640x200 (80桁)", 15.600, 59.77, 1024, 261),
             kmtu("320x200 (40桁)", 15.600, 59.77, 512, 261),
         ],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            // 640x200 (80桁)。40桁も同じ行
+            Preset { band: 15, fv: Some(60), mon: Some([0.6944, -0.0605, 0.8514, -0.0211]), pll: None },
+        ],
     },
     Profile {
         key: "mac128k",
@@ -1249,7 +1296,11 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[kmtu("512x342", 22.255, 60.15, 704, 370)],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            // 512x342。22.25kHz は 24kHz 帯
+            Preset { band: 24, fv: Some(60), mon: Some([0.8081, -0.1122, 1.0270, -0.0270]), pll: None },
+        ],
     },
     Profile {
         key: "amiga",
@@ -1263,7 +1314,10 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[kmtu("320x200", 15.734, 60.05, 455, 262)],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            Preset { band: 15, fv: Some(60), mon: Some([0.7814, -0.0758, 0.8482, -0.0344]), pll: None },
+        ],
     },
     Profile {
         key: "c64",
@@ -1277,7 +1331,10 @@ pub const PROFILES: &[Profile] = &[
         palette: crate::palette::Palette::Rgb8,
         port: Port::Rgb15,
         modes: &[kmtu("418x235", 15.734, 59.83, 520, 263)],
-        presets: &[],
+        // OUTLAW のテストパターンに自動で合わせた値(90%・中央、2026-12-06 実機)
+        presets: &[
+            Preset { band: 15, fv: Some(60), mon: Some([0.8932, -0.0567, 0.9940, -0.0120]), pll: None },
+        ],
     },
     // --- ここから下は「配線の方式」で決まる映像ソース。選ぶと入力設定を書く ---
     //
