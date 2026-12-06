@@ -285,27 +285,9 @@ fn main() -> eframe::Result {
                             audio, dump_frame, dump_seq, cfg.dot_a_milli);
     }
     if fullscreen_mode {
-        let p = fullscreen::FsGeom {
-            rotate: cfg.rotate,
-            tube_aspect: cfg.tube_aspect,
-            time_based: cfg.tube_time_based,
-            filter: cfg.filter,
-            window: cfg.window,
-            mon_bands: cfg.mon_bands_for_current(),
-            mon_ntsc: MON_NTSC,
-            gain: if cfg.muted { 0.0 } else { cfg.volume },
-            slices: cfg.fullscreen_slices,
-            ycbcr: regs_profile_of(cfg.input_port, cfg.source_profile(), &userprof::load_all())
-                .is_some_and(|p| p.ycbcr),
-            palette: palette_of(cfg.input_port, cfg.source_profile(), &userprof::load_all(),
-                                &cfg.palettes),
-            dot_a_milli: cfg.dot_a_milli,
-            comb3d: cfg.ntsc_comb3d,
-            deint: cfg.deint_mode,
-            monitor_at,
-        };
+        let p = fullscreen::FsGeom { slices: cfg.fullscreen_slices, monitor_at };
         fullscreen::run(port, bind, subscribe_to, target_mac, decay, interlace_decay, audio, p,
-                        fullscreen_vsync, return_window, photo_lat_high); // 戻らない
+                        fullscreen_vsync, return_window, photo_lat_high, cfg, slot_id); // 戻らない
     }
 
     audio::prepare_session();
@@ -1830,6 +1812,7 @@ impl Session {
     interlace_decay: f32,
         audio: receiver::AudioOpts,
         cfg: settings::Settings,
+        on_frame: Option<Box<dyn Fn() + Send>>,
     ) -> Self {
         let audio_mask = audio.mask;
         let shared = Arc::new(receiver::Shared::default());
@@ -1840,7 +1823,13 @@ impl Session {
         let rx_error = receiver::spawn(
             receiver::Config { port, bind: bind.clone(), subscribe_to: subscribe_to.clone(), target_mac, decay, interlace_decay, audio },
             shared.clone(),
-            move || ctx.request_repaint(),
+            // 低遅延全画面は描画スレッドを起こす(`on_frame`)。ウィンドウは再描画を頼む
+            move || {
+                ctx.request_repaint();
+                if let Some(f) = &on_frame {
+                    f();
+                }
+            },
         )
         .err()
         .map(|e| format!("UDP {port} bind failed: {e}"));
@@ -7145,7 +7134,7 @@ impl App {
         let audio = audio_opts(&cfg, &self.ov);
         let mut s = Session::new(
             id, ctx, self.render_state.clone(), self.port, self.subscribe_to.clone(), mac,
-            self.bind.clone(), self.no_vsync, self.decay, self.interlace_decay, audio, cfg,
+            self.bind.clone(), self.no_vsync, self.decay, self.interlace_decay, audio, cfg, None,
         );
         // ★**キー横取りは1つだけ。** AppKit のイベント監視をウィンドウの数だけ
         //   仕掛けると同じキーが何度も実機へ飛ぶ。最初に開いた窓が持つ
@@ -7426,9 +7415,15 @@ impl Session {
         self.flush_settings();
     }
 
-    fn ui(&mut self, root: &mut egui::Ui) {
-        let t_ui = std::time::Instant::now();
-        let ctx = root.ctx().clone();
+    /// UI に依存しない毎フレームの処理。フレームの受け取り、受信スレッドへの設定、
+    /// 入力設定・帯域・モードの追従、簡易スキャンの進行、設定の保存。
+    ///
+    /// ★**低遅延全画面からも呼ぶ(fullscreen.rs)。** 全画面は別のプロセスで UI を
+    ///   持たないが、モードの追従と簡易スキャンはウィンドウと同じものを使う。以前は
+    ///   全画面が自前で幾何だけを作っていて、全画面の中でモードが変わると PLL・位相が
+    ///   前のモードのまま、管面も機種の初期値を引かずに右下へ寄り、S キーの簡易スキャンも
+    ///   無かった(2026-12-06)。ここへ足すものは UI(egui の入力・描画)に触らないこと
+    fn tick(&mut self, ctx: &egui::Context) {
         // ドット復元の係数を受信スレッドへ渡す(組立時に生のADCコードへ掛ける)。
         // 毎フレームの store は Relaxed で十分に安い。
         self.shared.dot_a_milli.store(
@@ -7453,25 +7448,6 @@ impl Session {
         let t_tex = std::time::Instant::now();
         self.refresh_texture(&ctx);
         self.pace.note_upload(t_tex.elapsed());
-        // ウィンドウ内寸を覚えておき、次回起動時に復元する
-        let (inner, outer) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
-        // モバイルの窓は画面そのものなので覚えない(上の run_gui のコメント)
-        if let Some(r) = inner.filter(|_| !MOBILE) {
-            let sz = r.size();
-            if (sz - self.window_size).length() > 1.0 {
-                self.window_size = sz;
-                self.mark_settings_dirty();
-            }
-        }
-        // ★**位置は外枠(`outer_rect`)で覚える。** `with_position` が指すのは
-        //   外枠なので、内枠(`inner_rect`)を渡すと**毎回タイトルバーの高さだけ
-        //   下へずれる**。ウィンドウが画面の下へ歩いていって張り付いた。
-        if let Some(r) = outer.or(inner).filter(|_| !MOBILE) {
-            if self.window_pos.map_or(true, |p| (r.min - p).length() > 1.0) {
-                self.window_pos = Some(r.min);
-                self.mark_settings_dirty();
-            }
-        }
         // ★**何も触っていなくても定期的に保存する。** 保存されるのは「最後に
         //   使っていた時刻」で、これが復元の判断材料になる。変更時だけ書いて
         //   いると、開いたまま放置したウィンドウが復元されなくなる。
@@ -7510,6 +7486,31 @@ impl Session {
         self.autofit_tick();
         self.follow_mode();
         self.sync_tune_from_board();
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui) {
+        let t_ui = std::time::Instant::now();
+        let ctx = root.ctx().clone();
+        self.tick(&ctx);
+        // ウィンドウ内寸を覚えておき、次回起動時に復元する
+        let (inner, outer) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
+        // モバイルの窓は画面そのものなので覚えない(上の run_gui のコメント)
+        if let Some(r) = inner.filter(|_| !MOBILE) {
+            let sz = r.size();
+            if (sz - self.window_size).length() > 1.0 {
+                self.window_size = sz;
+                self.mark_settings_dirty();
+            }
+        }
+        // ★**位置は外枠(`outer_rect`)で覚える。** `with_position` が指すのは
+        //   外枠なので、内枠(`inner_rect`)を渡すと**毎回タイトルバーの高さだけ
+        //   下へずれる**。ウィンドウが画面の下へ歩いていって張り付いた。
+        if let Some(r) = outer.or(inner).filter(|_| !MOBILE) {
+            if self.window_pos.map_or(true, |p| (r.min - p).length() > 1.0) {
+                self.window_pos = Some(r.min);
+                self.mark_settings_dirty();
+            }
+        }
 
         // Tab で操作パネルを出し入れする。隠すと戻すUIが無くなるので、
         // キーだけは常に効くようにしておく(テキスト入力中は除く)。

@@ -7,6 +7,8 @@
 //! - VRR対応パネル(ProMotion / Adaptive-Sync)ならパネルがソースレートに追従する
 //!
 //! UIはなし(統計はstderrに毎秒出力)。ESCまたはウィンドウクローズで終了。
+//! 受信・帯域とモードの追従(PLL・位相・管面)・簡易スキャンは、ウィンドウと同じ
+//! `Session` を UI なしで回す(`Session::tick`)。S で簡易スキャン。
 //! ⌘L(Windows/Linux は Ctrl+L)で表示遅延の計測を開始/停止する(photo_lat.rs)。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,10 +31,12 @@ use crate::render;
 /// 既定(false)は Immediate で、遅延は小さいが画面の途中に継ぎ目(ティアリング)が出る。
 /// 60Hz で present→画面 は Immediate 中央値 4.7ms / vsync 27ms(実測)。
 /// 高リフレッシュのモニタほど vsync の代償は小さい(1リフレッシュ周期に比例)。
+#[allow(clippy::too_many_arguments)]
 pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Option<[u8; 6]>, decay: f32,
            interlace_decay: f32,
            audio: receiver::AudioOpts, params: FsGeom, vsync: bool,
-           return_window: bool, photo_lat_high: bool) -> ! {
+           return_window: bool, photo_lat_high: bool,
+           cfg: crate::settings::Settings, slot_id: u32) -> ! {
     // Metal の HUD(⌘I で出し入れ)。HUD は Metal を初期化するときに環境変数を見て
     // 読み込まれるので、ここで入れておき、出すかどうかは layer の設定で切り替える。
     // 自分で MTL_HUD_ENABLED を付けて起動したときは最初から出す。
@@ -50,25 +54,26 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
         }
     }
     let hud = Arc::new(AtomicBool::new(hud_given));
-    let shared = Arc::new(receiver::Shared::default());
-    // 受信(=再生器を開く)より前に入れる。後からだと開いた直後に 100% で鳴る
-    *shared.gain.lock().unwrap() = Some(params.gain);
-    // 組み立ての設定も受信より前に(最初のフレームから効くように)
-    shared.ycbcr.store(params.ycbcr, Ordering::Relaxed);
-    shared.palette.store(params.palette.to_u8(), Ordering::Relaxed);
-    shared.dot_a_milli.store(params.dot_a_milli, Ordering::Relaxed);
-    shared.comb3d.store(params.comb3d, Ordering::Relaxed);
-    shared.deint.store(params.deint.to_u8(), Ordering::Relaxed);
     let subscribe_dest = subscribe_to.clone();
     let (tx, rx): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
-    receiver::spawn(
-        receiver::Config { port, bind, subscribe_to, target_mac, decay, interlace_decay, audio },
-        shared.clone(),
-        move || {
+    // ★**ウィンドウと同じ Session を UI なしで動かす(main.rs の `Session::tick`)。**
+    //   受信・入力設定・帯域とモードの追従(PLL・位相・管面)・簡易スキャン・設定の
+    //   保存はすべて Session が持つ。全画面がするのは表示だけ。以前は全画面が自前で
+    //   受信して幾何だけを作っていたので、全画面の中でモードが変わると PLL・位相が
+    //   前のモードのまま、管面も保存値しか引かずに右下へ寄った(2026-12-06)
+    let egui_ctx = eframe::egui::Context::default();
+    let session = crate::Session::new(
+        slot_id, &egui_ctx, None, port, subscribe_to, target_mac, bind, false, decay,
+        interlace_decay, audio, cfg,
+        Some(Box::new(move || {
             let _ = tx.send(());
-        },
-    )
-    .expect("UDP bind failed");
+        })),
+    );
+    if let Some(e) = &session.rx_error {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+    let shared = session.shared.clone();
 
     // このモードには UI 層が無いので、受信バッファーの警告は stderr にしか出せない。
     // 起動時に一度だけ。判定できないとき(Unsupported/Unknown)は黙る
@@ -92,11 +97,16 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
     let shared_at_exit = shared.clone();
     let mut app = App { lat_shared: shared.clone(), lat_on: false, lat_high: photo_lat_high,
                         shared: Some((shared, rx)), window: None, hud, cursor_hidden: false,
+                        session, egui_ctx, live: Default::default(),
                         size: Arc::new(AtomicU64::new(0)), params, vsync,
                         remote: remote_input::RemoteInput::default(),
                         remote_toggle: Default::default(), remote_mods: Default::default(),
                         awake: crate::awake::KeepAwake::new() };
+    // 最初の1回は窓を作る前に回して、最初のフレームから幾何が入っているようにする
+    app.tick();
     event_loop.run_app(&mut app).unwrap();
+    // 全画面の中で合わせた位相や管面を、戻ったウィンドウが読めるように書いておく
+    app.session.on_close();
     // 計測したまま抜けたら止める。切り替えのあいだの点滅を測らない
     if app.lat_on {
         app.toggle_photo_lat();
@@ -126,39 +136,24 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
     std::process::exit(0);
 }
 
-/// 全画面の幾何に要る設定。ウィンドウ表示と同じ geometry.rs で Params を作る。
-/// 帯域ごとのモニタ設定はその場のモードで引く(全画面中にモードが変わっても追う)
+/// 全画面の表示だけの設定。幾何(管面・回転・フィルタ)と受信スレッドへの設定は
+/// Session が持つ(`Live` で描画スレッドへ渡す)
 #[derive(Clone)]
 pub struct FsGeom {
-    pub rotate: u32,
-    pub tube_aspect: f32,
-    pub time_based: bool,
-    pub filter: u32,
-    pub window: [f32; 4],
-    pub mon_bands: std::collections::BTreeMap<u32, [f32; 4]>,
-    /// コンポジット/S端子の管面の既定(帯域の保存値が無いとき)
-    pub mon_ntsc: [f32; 4],
-    /// 音量(ミュート込み。0.0 で無音)。★**全画面にはパネルが無いので、
-    ///   保存した音量をここで掛ける。** 掛けないと再生器の既定 1.0(100%)で鳴る
-    ///   (パネルから切り替えたら音量がいきなり上がった, 2026-10-13)
-    pub gain: f32,
     /// 1フレームを何本の帯に分けて、届いたそばから出すか(0 = フレーム全体だけ)
     pub slices: u32,
-    /// コンポーネント(Pr/Y/Pb を RGB に直す)か。★**ウィンドウ表示では UI が
-    ///   毎フレーム `Shared` へ書いているが、全画面には UI が無いのでここで渡す。**
-    ///   渡さないと Pr/Y/Pb がそのまま RGB として出て色がおかしくなった(2026-11-17)
-    pub ycbcr: bool,
-    /// デジタルRGB の色の方式(Session の palette と同じ)
-    pub palette: crate::palette::Palette,
-    /// ドット復元の係数(同じく UI が書いていたもの)
-    pub dot_a_milli: u32,
-    /// コンポジットの3次元コム(同上)
-    pub comb3d: bool,
-    /// インターレースの出し方(同上)
-    pub deint: crate::assembler::Deint,
     /// どのモニタに開くか。パネルから入ったときの Viewer の窓の中心
     /// (`--monitor-at`、単位は [`desktop_point`])。無ければメインモニタ
     pub monitor_at: Option<(i32, i32)>,
+}
+
+/// Session(イベントループのスレッド)から描画スレッドへ渡す、いまの表示の状態
+#[derive(Default)]
+struct Live {
+    /// シェーダへ渡す幾何(`Session::render_params`。ウィンドウと同じもの)
+    params: Option<render::Params>,
+    /// モードの切り替わりの間は黒(ウィンドウの `paint_tube` と同じ、modeswitch.rs)
+    blank: bool,
 }
 
 /// 窓の中心をデスクトップの座標にする。全画面へ `--monitor-at` で渡す。
@@ -188,51 +183,14 @@ fn monitor_containing(pt: (i32, i32), mons: &[((i32, i32), (u32, u32), f64)]) ->
     })
 }
 
-impl FsGeom {
-    /// いまのモードでの Params と管面の縦横比
-    fn params(&self, shared: &receiver::Shared, vt: &mut crate::geometry::VtotalSmoother,
-              frame: (f32, f32)) -> (render::Params, (f32, f32))
-    {
-        use crate::geometry as g;
-        let m = shared.mode.lock().unwrap().clone();
-        let ntsc = m.as_ref().is_some_and(|m| crate::protocol::is_raw8(m.pixfmt));
-        // ウィンドウ側(main.rs の follow_band)と同じく、帯域 × 垂直周波数 → 帯域の順に引く
-        let key = match &m {
-            _ if ntsc => g::MON_KEY_NTSC,
-            Some(m) if m.hfreq_mhz_x1000 > 1_000_000 =>
-                g::mode_key_of(g::band_of(m.hfreq_mhz_x1000 as f32 / 1_000_000.0), m),
-            _ => 0,
-        };
-        let default = if ntsc { self.mon_ntsc } else { [1.0, 0.0, 1.0, 0.0] };
-        let mon = self.mon_bands.get(&key)
-            .or_else(|| self.mon_bands.get(&g::key_band(key)))
-            .copied().unwrap_or(default);
-        let tube = g::tube_aspect_eff(self.tube_aspect, ntsc, self.time_based);
-        // 絵の広がりは span_*(明るい画素がある範囲)。無ければ active_*(main.rs と同じ)
-        let act = {
-            let st = shared.stats.lock().unwrap();
-            if st.span_w > 64 {
-                (st.span_x as u32, st.span_y as u32, st.span_w as u32, st.span_h as u32)
-            } else {
-                (st.active_x as u32, st.active_y as u32, st.active_w as u32, st.active_h as u32)
-            }
-        };
-        let vbp = shared.config_state.lock().unwrap()
-            .get(&crate::protocol::CFG_KEY_VBP).copied().unwrap_or(0);
-        let vtotal = vt.update(m.as_ref());
-        let p = g::params(m.as_ref(), vtotal, act, &g::Inputs {
-            rotate: self.rotate, tube, filter: self.filter, window: self.window,
-            time_based: self.time_based, mon, vbp,
-        });
-        // 管面の形はシェーダと同じ計算で決める(render::tube_aspect。テクスチャの
-        // 画素数の比は htotal に絞った幅なので使えない)
-        let a = render::tube_aspect(&p, frame.0 as u32, frame.1 as u32);
-        (p, g::display_aspect(frame, a, self.rotate))
-    }
-}
-
 struct App {
     shared: Option<(Arc<receiver::Shared>, Receiver<()>)>,
+    /// ウィンドウと同じ Session(UI なし)。このスレッドで `tick` を回す
+    session: crate::Session,
+    /// Session が求める egui の Context(描かないので空のまま)
+    egui_ctx: eframe::egui::Context,
+    /// 描画スレッドへ渡す幾何と黒画面
+    live: Arc<std::sync::Mutex<Live>>,
     /// 表示遅延の計測(⌘L)。受信の Shared は render スレッドへ渡すので別に持つ
     lat_shared: Arc<receiver::Shared>,
     lat_on: bool,
@@ -304,7 +262,27 @@ impl App {
     }
 }
 
+impl App {
+    /// Session の毎フレームの処理を回し、幾何を描画スレッドへ渡す
+    fn tick(&mut self) {
+        self.session.tick(&self.egui_ctx);
+        let p = self.session.render_params();
+        let blank = self.session.mode_switch.blanking();
+        *self.live.lock().unwrap() = Live { params: Some(p), blank };
+    }
+}
+
+/// Session を回す間隔。表示は描画スレッドがフレーム到着で行うので、ここは
+/// モードの追従と簡易スキャンが進めば足りる(ウィンドウの再描画と同じくらい)
+const TICK: Duration = Duration::from_millis(16);
+
 impl ApplicationHandler for App {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.tick();
+        event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+            Instant::now() + TICK));
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -371,7 +349,8 @@ impl ApplicationHandler for App {
         let size = self.size.clone();
         let p = self.params.clone();
         let hud = self.hud.clone();
-        std::thread::spawn(move || render_thread(gpu, shared, rx, size, p, hud));
+        let live = self.live.clone();
+        std::thread::spawn(move || render_thread(gpu, shared, rx, size, p, live, hud));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -457,6 +436,15 @@ impl ApplicationHandler for App {
                 // ESC が唯一の終了手段になる)
                 if !self.remote.enabled() && event.logical_key == Key::Named(NamedKey::Escape) {
                     event_loop.exit();
+                    return;
+                }
+                // S で簡易スキャン(ウィンドウの S と同じ)。キー転送中は実機の S として送る
+                if !self.remote.enabled() && code == Some(KeyCode::KeyS)
+                    && event.state.is_pressed() && !event.repeat
+                    && !self.remote_mods.command && self.session.auto.is_none()
+                {
+                    eprintln!("簡易スキャンを始めます");
+                    self.session.auto_start_quick();
                     return;
                 }
                 if !self.remote.active() {
@@ -633,6 +621,7 @@ fn render_thread(
     rx: Receiver<()>,
     size: Arc<AtomicU64>,
     geom: FsGeom,
+    live: Arc<std::sync::Mutex<Live>>,
     hud: Arc<AtomicBool>,
 ) {
     // Windows は描画スレッドも上げる。帯ごとに present するので、帯が届いてから
@@ -645,8 +634,6 @@ fn render_thread(
     let mut last_paint: Option<Instant> = None;
     let mut intervals: Vec<f64> = Vec::new();
     let mut last_log = Instant::now();
-    // 幾何に使う vtotal の平滑(geometry.rs。ウィンドウ表示と同じ)
-    let mut vt = crate::geometry::VtotalSmoother::default();
     // 画面上の管面の矩形 (x, y, w, h)。比を保って画面いっぱいに置く
     let mut tube_rect: Option<(f32, f32, f32, f32)> = None;
     // 描画遅延の計測(latency.rs)。macOS では present を自前で行い、
@@ -730,10 +717,6 @@ fn render_thread(
         u64, (&'static str, Option<Instant>, Instant)> = Default::default();
 
     loop {
-        // 音量。再生器はデバイスの開き直しで作り直され、そのたびに 1.0 に戻るので毎回掛ける
-        if let Some(a) = shared.audio.lock().unwrap().as_ref() {
-            crate::audio::AudioPlayer::set_gain(a, geom.gain);
-        }
         #[cfg(target_os = "macos")]
         if let Some(p) = presenter.as_ref() {
             let want = hud.load(Ordering::Relaxed);
@@ -790,9 +773,12 @@ fn render_thread(
                 // 画面と画の縦横比から letterbox 係数を決める。回転する場合は
                 // 画面に占める向きが入れ替わるので、幅と高さを入れ替えて考える。
                 {
-                    // 幾何は MODE と画枠設定から毎フレーム作り直す。UIが無いので
-                    // 受信スレッドが集めた値(config_state)を使う。
-                    let (p, aspect) = geom.params(&shared, &mut vt, (w as f32, h as f32));
+                    // 幾何は Session が作ったもの(ウィンドウと同じ render_params)。
+                    // 管面の形はシェーダと同じ計算で決める(render::tube_aspect。テクスチャの
+                    // 画素数の比は htotal に絞った幅なので使えない)
+                    let p = live.lock().unwrap().params.clone().unwrap_or_default();
+                    let a = render::tube_aspect(&p, w, h);
+                    let aspect = crate::geometry::display_aspect((w as f32, h as f32), a, p.rotate);
                     let (sw, sh) = (gpu.config.width.max(1) as f32,
                                     gpu.config.height.max(1) as f32);
                     let r = crate::geometry::fit_centered(sw, sh, aspect);
@@ -1046,10 +1032,13 @@ fn render_thread(
             // シェーダへ渡した dst と同じ大きさにする
             let (x, y, vw, vh) = tube_rect.unwrap_or((0.0, 0.0,
                 gpu.config.width as f32, gpu.config.height as f32));
-            rp.set_viewport(x, y, vw, vh, 0.0, 1.0);
-            rp.set_pipeline(&gpu.blit.pipeline);
-            rp.set_bind_group(0, bind, &[]);
-            rp.draw(0..3, 0..1);
+            // モードの切り替わりの間は黒のまま(クリアだけ)
+            if !live.lock().unwrap().blank {
+                rp.set_viewport(x, y, vw, vh, 0.0, 1.0);
+                rp.set_pipeline(&gpu.blit.pipeline);
+                rp.set_bind_group(0, bind, &[]);
+                rp.draw(0..3, 0..1);
+            }
         }
         gpu.queue.submit([enc.finish()]);
         #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
