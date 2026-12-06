@@ -136,7 +136,7 @@ impl Mode {
 pub struct Line<'a> {
     pub frame: u16,
     pub seq: u16,
-    #[allow(dead_code)]
+    /// bit0 = LAST_FRAGMENT(この断片でラインが完結), bit1 = FIELD_ODD
     pub flags: u8,
     pub line: u16,
     pub offset_px: u16,
@@ -300,6 +300,8 @@ pub fn parse(d: &[u8]) -> Result<Packet<'_>, &'static str> {
 }
 
 pub const CFG_FLAG_REPLY: u8 = 0x01;
+/// LINE の flags bit0: この断片でラインが完結する(docs/protocol-v0.md)
+pub const LINE_FLAG_LAST_FRAGMENT: u8 = 0x01;
 pub const CFG_OP_SET: u8 = 0;
 pub const CFG_OP_GET: u8 = 1;
 

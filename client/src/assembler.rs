@@ -694,7 +694,18 @@ impl FrameAssembler {
                 if (l.line as usize) < self.line_seen.len() {
                     self.line_seen[l.line as usize] = true;
                 }
-                self.cut_slice(l.frame, l.line as usize + 1);
+                // ★**帯に入れるのは書き終わった行まで。** 1行は複数の断片で届く
+                //   (720画素の RGB555 なら2つ)。最初の断片で帯を切るとその行は
+                //   右側が消したての黒のまま帯に入り、しかも帯に出した行はフレーム
+                //   全体でも描き直さないので、低遅延全画面にだけ帯の境目ごとに
+                //   右半分の黒い横線が出た(2026-12-06)。最後の断片(flags bit0)が
+                //   落ちても、次の行が届いた時点でその行までは切れる
+                let done = if l.flags & proto::LINE_FLAG_LAST_FRAGMENT != 0 {
+                    l.line as usize + 1
+                } else {
+                    l.line as usize
+                };
+                self.cut_slice(l.frame, done);
                 completed
             }
             Packet::Other { ptype, flags, seq } => {
@@ -1669,6 +1680,39 @@ mod tests {
         // 1フレーム目は前のライン数が分からないので1行ずつ出る。
         // 前のフレームの 6 行が分かってからは 3 行ずつの帯が2本
         assert_eq!(&got[got.len() - 4..], &[(1, 0, 3), (1, 3, 3), (2, 0, 3), (2, 3, 3)]);
+    }
+
+    /// **1行が複数の断片で届いても、帯に途中までの行を入れない。** 入れると
+    /// その行の残りは消したての黒のまま全画面に出る(帯の境目の横線)
+    #[test]
+    fn slices_wait_for_last_fragment() {
+        let mut asm = FrameAssembler::new();
+        let mut m = test_mode();
+        m.vactive = 4;
+        asm.feed(&pack_mode(&m, 0, 0));
+        asm.slices = 2;
+        let half: Vec<u8> = (0..2).flat_map(|_| rgb555(255, 255, 255)).collect();
+        let mut seq = 0u16;
+        let mut got: Vec<Slice> = Vec::new();
+        for frame in 0..3u16 {
+            for line in 0..4u16 {
+                for (off, last) in [(0u16, false), (2, true)] {
+                    seq += 1;
+                    let mut p = pack_line(frame, seq, line, off, PIXFMT_RGB555, 1, 0, &half);
+                    if !last {
+                        p[3] &= !proto::LINE_FLAG_LAST_FRAGMENT;
+                    }
+                    asm.feed(&p);
+                    got.extend(asm.take_slice());
+                }
+            }
+        }
+        let tail: Vec<_> = got.iter().filter(|s| s.frame_idx == 2).collect();
+        assert_eq!(tail.iter().map(|s| s.y0).collect::<Vec<_>>(), [0, 2]);
+        for s in tail {
+            assert!(s.rgba.chunks_exact(4).all(|px| px[0] > 200),
+                    "帯 y0={} に書き終わっていない(黒い)画素がある", s.y0);
+        }
     }
 
     /// YC8(生8bit)は byte0(緑ch=CVBS/Y)をグレースケールに置く。
