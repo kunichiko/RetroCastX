@@ -123,6 +123,7 @@ fn main() -> eframe::Result {
     let mut fullscreen_vsync = false;
     let mut return_window = false;
     let mut photo_lat_high = false;
+    let mut monitor_at: Option<(i32, i32)> = None;
     let mut target_mac: Option<[u8; 6]> = None;
     let mut decay = 0.8f32;
     // インターレース時の減衰率。既定1.0=減衰しない。
@@ -183,6 +184,12 @@ fn main() -> eframe::Result {
             "--return-window" => return_window = true,
             // 表示遅延のセンサーが光ると High(パネルの設定を全画面へ渡す)
             "--photo-lat-high" => photo_lat_high = true,
+            // 全画面を開くモニタ: この点(fullscreen::desktop_point の単位)を含むもの
+            "--monitor-at" => {
+                let v = args.next().expect("--monitor-at needs X,Y");
+                monitor_at = v.split_once(',')
+                    .and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?)));
+            }
             // 画面回転(縦画面のゲーム用)。0/90/180/270 度、時計回り
             "--rotate" => {
                 let v: u32 = args.next().expect("--rotate needs 0|90|180|270").parse().unwrap();
@@ -294,6 +301,7 @@ fn main() -> eframe::Result {
             dot_a_milli: cfg.dot_a_milli,
             comb3d: cfg.ntsc_comb3d,
             deint: cfg.deint_mode,
+            monitor_at,
         };
         fullscreen::run(port, bind, subscribe_to, target_mac, decay, interlace_decay, audio, p,
                         fullscreen_vsync, return_window, photo_lat_high); // 戻らない
@@ -601,7 +609,7 @@ fn relaunch_args(orig: impl Iterator<Item = String>, extra: &[String]) -> Vec<St
     while let Some(a) = it.next() {
         match a.as_str() {
             "--fullscreen" | "--vsync" | "--return-window" | "--photo-lat-high" => {}
-            "--mac" | "--slot" => { it.next(); }
+            "--mac" | "--slot" | "--monitor-at" => { it.next(); }
             _ => args.push(a),
         }
     }
@@ -1654,6 +1662,8 @@ struct Session {
     fs_slices: u32,
     /// 低遅延全画面への切り替えが押された(App が起動し直す)
     want_lowlat_fs: bool,
+    /// 窓の中心(fullscreen::desktop_point)。低遅延全画面を同じモニタに開く
+    monitor_at: Option<(i32, i32)>,
     /// ウィンドウがこれ1枚か(低遅延全画面は全部を閉じて起動し直すので、1枚のときだけ)
     only_window: bool,
     /// 描画遅延の集計(ウィンドウ表示では UI が拾うまで。latency.rs)
@@ -1924,6 +1934,7 @@ impl Session {
             fs_vsync: cfg.fullscreen_vsync,
             fs_slices: cfg.fullscreen_slices,
             want_lowlat_fs: false,
+            monitor_at: None,
             only_window: true,
             latency_meter: Default::default(),
             latency_last: std::time::Instant::now(),
@@ -7341,6 +7352,12 @@ impl eframe::App for App {
                         s.remote_step(ui.ctx(), &raw);
                     }
                     playing_in_front |= ui.ctx().input(|i| i.focused) && s.receiving_video();
+                    // 低遅延全画面をこの窓のモニタに開くため、窓の中心を覚えておく
+                    s.monitor_at = ui.ctx().input(|i| {
+                        let r = i.viewport().outer_rect.or(i.viewport().inner_rect)?;
+                        let native = i.viewport().native_pixels_per_point?;
+                        Some(fullscreen::desktop_point(r, i.pixels_per_point(), native))
+                    });
                     s.only_window = only_window;
                     s.ui(ui);
                 });
@@ -7360,6 +7377,10 @@ impl eframe::App for App {
                     if s.photo_lat.running() {
                         s.photo_lat.stop(&s.shared);
                         photo_lat::flush(&s.shared, std::time::Duration::from_millis(300));
+                    }
+                    if let Some((x, y)) = s.monitor_at {
+                        extra.push("--monitor-at".into());
+                        extra.push(format!("{x},{y}"));
                     }
                     if let Some(m) = mac {
                         extra.push("--mac".into());
@@ -7806,9 +7827,11 @@ mod tests {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let orig = v(&["--board", "192.168.10.50", "--mac", "AA:BB:CC:DD:EE:FF"]);
         let to_fs = relaunch_args(orig.clone().into_iter(),
-            &v(&["--fullscreen", "--return-window", "--vsync", "--mac", "11:22:33:44:55:66"]));
+            &v(&["--fullscreen", "--return-window", "--vsync", "--monitor-at", "-960,540",
+                 "--mac", "11:22:33:44:55:66"]));
         assert_eq!(to_fs, v(&["--board", "192.168.10.50", "--fullscreen", "--return-window",
-                              "--vsync", "--mac", "11:22:33:44:55:66"]));
+                              "--vsync", "--monitor-at", "-960,540",
+                              "--mac", "11:22:33:44:55:66"]));
         let back = relaunch_args(to_fs.into_iter(), &v(&["--mac", "11:22:33:44:55:66"]));
         assert_eq!(back, v(&["--board", "192.168.10.50", "--mac", "11:22:33:44:55:66"]));
         assert_eq!(parse_mac(&format_mac(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66])),

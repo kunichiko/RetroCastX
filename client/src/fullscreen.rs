@@ -156,6 +156,36 @@ pub struct FsGeom {
     pub comb3d: bool,
     /// インターレースの出し方(同上)
     pub deint: crate::assembler::Deint,
+    /// どのモニタに開くか。パネルから入ったときの Viewer の窓の中心
+    /// (`--monitor-at`、単位は [`desktop_point`])。無ければメインモニタ
+    pub monitor_at: Option<(i32, i32)>,
+}
+
+/// 窓の中心をデスクトップの座標にする。全画面へ `--monitor-at` で渡す。
+///
+/// ★**単位は OS で違う。** winit の位置は物理ピクセルだが、macOS はそれを
+///   「論理座標 × その画面の倍率」で作るので、倍率の違うモニタが並ぶと
+///   窓とモニタで掛かっている倍率が食い違う(Retina の横に等倍の外部モニタ)。
+///   macOS はどの画面でも共通の論理座標(ポイント)で比べる。Windows / X11 は
+///   物理ピクセルがそのまま共通の座標。
+///
+/// `rect` は egui の `outer_rect`(ポイント)、`ppp` はズーム込みの
+/// `pixels_per_point`(egui-winit はこれで割っている)、`native` は窓の倍率
+pub fn desktop_point(rect: eframe::egui::Rect, ppp: f32, native: f32) -> (i32, i32) {
+    let c = rect.center() * ppp; // winit の物理ピクセルに戻す
+    let c = if cfg!(target_os = "macos") { c / native.max(0.1) } else { c };
+    (c.x.round() as i32, c.y.round() as i32)
+}
+
+/// `pt` を含むモニタの番号。モニタは (位置, 大きさ, 倍率) で、winit の値そのまま
+fn monitor_containing(pt: (i32, i32), mons: &[((i32, i32), (u32, u32), f64)]) -> Option<usize> {
+    mons.iter().position(|&((x, y), (w, h), scale)| {
+        let s = if cfg!(target_os = "macos") { scale.max(0.1) } else { 1.0 };
+        let (x0, y0) = (x as f64 / s, y as f64 / s);
+        let (x1, y1) = (x0 + w as f64 / s, y0 + h as f64 / s);
+        let (px, py) = (pt.0 as f64, pt.1 as f64);
+        px >= x0 && px < x1 && py >= y0 && py < y1
+    })
 }
 
 impl FsGeom {
@@ -282,6 +312,19 @@ impl ApplicationHandler for App {
         // Borderless(None)は不可視のディスプレイ(TV/キャプチャ等)に開くことが
         // あるためプライマリモニタを明示する
         let mut monitor = event_loop.primary_monitor();
+        // パネルから入ったときは Viewer の窓があったモニタへ。見つからなければ
+        // (窓が画面の外 / Wayland で位置が取れない)メインモニタのまま
+        if let Some(pt) = self.params.monitor_at {
+            let mons: Vec<_> = event_loop.available_monitors().collect();
+            let rects: Vec<_> = mons.iter().map(|m| {
+                let (p, s) = (m.position(), m.size());
+                ((p.x, p.y), (s.width, s.height), m.scale_factor())
+            }).collect();
+            match monitor_containing(pt, &rects) {
+                Some(i) => monitor = Some(mons[i].clone()),
+                None => eprintln!("fullscreen: {pt:?} を含むモニタが無いのでメインモニタへ"),
+            }
+        }
         // 調査用: RCX_MONITOR=番号 で出すモニタを選ぶ(一覧は起動時に出す)。
         // スケーリング表示のモニタと等倍のモニタで present の経路を比べるため
         for (i, m) in event_loop.available_monitors().enumerate() {
@@ -1034,5 +1077,42 @@ fn render_thread(
             }
             last_paint = Some(now);
         }
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    /// 左に Retina(倍率2、論理 1512x982)、右に等倍の外部モニタ(1920x1080)。
+    /// winit の位置は「論理 × その画面の倍率」なので、右のモニタの x は 1512
+    #[test]
+    fn picks_monitor_under_window_center() {
+        let mons = [((0, 0), (3024, 1964), 2.0), ((1512, 0), (1920, 1080), 1.0)];
+        let mac = cfg!(target_os = "macos");
+        // Retina の上の窓(中心 論理 700,400)
+        let r = eframe::egui::Rect::from_center_size(
+            eframe::egui::pos2(700.0, 400.0), eframe::egui::vec2(800.0, 600.0));
+        let pt = desktop_point(r, 2.0, 2.0);
+        if mac {
+            assert_eq!(pt, (700, 400));
+            assert_eq!(monitor_containing(pt, &mons), Some(0));
+        }
+        // 外部モニタの上の窓(egui のポイント = 物理 / 1.0)
+        let r = eframe::egui::Rect::from_center_size(
+            eframe::egui::pos2(2400.0, 500.0), eframe::egui::vec2(800.0, 600.0));
+        let pt = desktop_point(r, 1.0, 1.0);
+        assert_eq!(pt, (2400, 500));
+        assert_eq!(monitor_containing(pt, &mons), Some(1));
+        // どのモニタにも無い点
+        assert_eq!(monitor_containing((-50, -50), &mons), None);
+    }
+
+    /// Windows の並びはメインが原点で、左のモニタは負の座標になる
+    #[test]
+    fn negative_coordinates() {
+        let mons = [((0, 0), (1920, 1080), 1.0), ((-2560, 0), (2560, 1440), 1.0)];
+        assert_eq!(monitor_containing((-960, 540), &mons), Some(1));
+        assert_eq!(monitor_containing((960, 540), &mons), Some(0));
     }
 }
