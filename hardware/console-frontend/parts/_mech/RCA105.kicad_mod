@@ -3,7 +3,7 @@
 	(generator "manual")
 	(generator_version "9.0")
 	(layer "F.Cu")
-	(descr "RCA (phono) jack RCA-105, right-angle PCB mount, hand-soldered (not JLC-assembled). Land pattern per the manufacturer drawing \"RCA-105 / T:1.6 Dimensions of PC board holes, tolerance +-0.1 (Printed-bottom view)\": TWO slots, both on the connector axis: pad1 at 4.80 behind the reference plane, slot 1.50 along the axis x 2.30 across (the bent front leg is a flat tab across the axis), pad2 at 8.30, slot 2.30 along the axis x 1.00 across. The drawing gives slots as width x height in its bottom view, where the axis runs vertically. pad1 = shell/GND, pad2 = centre conductor (signal). Both pads sit on the axis, so the bottom-view drawing needs no mirroring. Origin = reference plane (x=0, put the board edge here) on the barrel axis (y=0). Frame 10.00 wide x 13.00 high, body 10.00+-0.20 deep behind the reference plane; barrel phi8.30+-0.10 protrudes 9.30 IN FRONT of the reference plane (overhangs the board edge); barrel axis sits 8.00 above the PCB surface (5.00 below the top of the frame); legs 3.70 long.")
+	(descr "RCA (phono) jack RCA-105, right-angle PCB mount, hand-soldered (not JLC-assembled). Land pattern per the manufacturer drawing \"RCA-105 / T:1.6 Dimensions of PC board holes, tolerance +-0.1 (Printed-bottom view)\": TWO slots, both on the connector axis: pad1 at 4.80 behind the reference plane, slot 1.50 along the axis x 2.30 across (the bent front leg is a flat tab across the axis), pad2 at 8.30, slot 2.30 along the axis x 1.00 across. The drawing gives slots as width x height in its bottom view, where the axis runs vertically. pad1 = shell/GND, pad2 = centre conductor (signal). Both pads sit on the axis, so the bottom-view drawing needs no mirroring. Two NPTH phi2.0 locating holes at (0.80, +-4.25) for the two plastic pegs under the front corners of the frame (about 1.5 x 1.5 square, protruding 1.5; not dimensioned on the drawing, scaled from the front and side views). Origin = reference plane (x=0) on the barrel axis (y=0). Put the board edge at least 0.70 IN FRONT of the origin (x<=-0.70) so the locating holes keep a 0.50 web to the edge (console-frontend v1.1.0: x=-1.20, barrel overhangs the edge by 8.10). Frame 10.00 wide x 13.00 high, body 10.00+-0.20 deep behind the reference plane; barrel phi8.30+-0.10 protrudes 9.30 IN FRONT of the reference plane (overhangs the board edge); barrel axis sits 8.00 above the PCB surface (5.00 below the top of the frame); legs 3.70 long.")
 	(tags "rca phono jack RCA-105 right-angle")
 	(property "Reference" "REF**"
 		(at 5.0 -6.6 0)
@@ -204,17 +204,6 @@
 		(layer "F.CrtYd")
 		(uuid "c105a001-0000-4000-8000-000000000043")
 	)
-	(fp_text user "board edge"
-		(at 0 -5.9 90)
-		(layer "F.SilkS")
-		(uuid "c105a001-0000-4000-8000-000000000201")
-		(effects
-			(font
-				(size 0.8 0.8)
-				(thickness 0.15)
-			)
-		)
-	)
 	(fp_text user "1=GND 2=SIG"
 		(at 6.4 3.6 0)
 		(layer "F.SilkS")
@@ -241,6 +230,20 @@
 		(layers "*.Cu" "*.Mask")
 		(remove_unused_layers no)
 		(uuid "c105a001-0000-4000-8000-000000000102")
+	)
+	(pad "" np_thru_hole circle
+		(at 0.8 -4.25)
+		(size 2.0 2.0)
+		(drill 2.0)
+		(layers "*.Cu" "*.Mask")
+		(uuid "c105a001-0000-4000-8000-000000000103")
+	)
+	(pad "" np_thru_hole circle
+		(at 0.8 4.25)
+		(size 2.0 2.0)
+		(drill 2.0)
+		(layers "*.Cu" "*.Mask")
+		(uuid "c105a001-0000-4000-8000-000000000104")
 	)
 	(embedded_fonts no)
 )
