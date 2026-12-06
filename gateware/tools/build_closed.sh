@@ -32,6 +32,7 @@
 #   ./tools/build_closed.sh --no-mclk-out        # 以降の引数はそのまま渡る
 #   SEEDS="3 1 4 6" ./tools/build_closed.sh      # 試す順番を変える
 #   SEED_TIMEOUT=600 ./tools/build_closed.sh     # 1シードの上限(秒)
+#   JOBS=2 ./tools/build_closed.sh               # 同時に回すシードの数
 #
 set -euo pipefail
 
@@ -78,6 +79,20 @@ SEEDS="${SEEDS:-$(printf '%s ' $HINT; for s in 4 6 7 1 9 12 11 10 5 3 8 13 2; do
 #   次へ進む。macOS には timeout(1) が無いので自前で見張る。
 SEED_TIMEOUT="${SEED_TIMEOUT:-900}"
 
+# ★**シードは並列で回す。** 外れのシードは上限まで回り続けるので、1つずつ
+#   試すと外れの数 × 上限がそのまま待ち時間になる。gw-v1.8.0 のタグビルドは
+#   seed 4・6・7・1 が続けて 900 秒で打ち切られ、5つ目の seed 9 が4分20秒で
+#   閉じるまでにビルドだけで65分かかった(2026-12-05)。CI で閉じるシードは
+#   4〜9分で終わる。nextpnr はほぼ1コアしか使わないので、コア数ぶん同時に回して
+#   **最初に閉じたもの**を採る。
+#   既定はコア数(上限4)。CI の ubuntu-latest は4コア。メモリは1本あたり
+#   1GB 前後なので4本でも足りる。
+if [ -z "${JOBS:-}" ]; then
+    JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
+    [ "$JOBS" -gt 4 ] && JOBS=4
+fi
+[ "$JOBS" -ge 1 ] || JOBS=1
+
 # タイミング判定: nextpnr が出す各クロックの**最後の**報告を見て FAIL が無いこと。
 # (最初の報告は配線前の見積もりなので、必ず最後を採る)
 timing_ok() {
@@ -100,24 +115,6 @@ report() {
         | awk -F'\t' '{last[$1]=$2} END {for (c in last) print last[c]}' \
         | sed -E "s/^[A-Za-z]+: +//; s/\\\$glbnet\\\$//; s/\\\$TRELLIS_IO_(IN|OUT)//" \
         | sed 's/^/  /' | sort
-}
-
-# 上限つきでコマンドを走らせる。上限を超えたら止めて 124 を返す(timeout(1) と同じ)
-run_limited() {
-    local limit="$1" out="$2" cmd="$3"
-    # exec で置き換えるので、$! が nextpnr 自身になり kill が確実に届く
-    ( cd "$GW" && eval "exec $cmd" ) > "$out" 2>&1 &
-    local pid=$! t=0
-    while kill -0 "$pid" 2>/dev/null; do
-        if [ "$t" -ge "$limit" ]; then
-            kill "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-            return 124
-        fi
-        sleep 5
-        t=$((t + 5))
-    done
-    wait "$pid"
 }
 
 echo "=== 生成と論理合成 ==="
@@ -143,34 +140,98 @@ ECPPACK_CMD=$(grep '^ecppack'      "$GW/build_colorlight_i5.sh" || true)
     exit 1
 }
 
-echo "試す順: $SEEDS(1シードの上限 ${SEED_TIMEOUT} 秒)"
-for s in $SEEDS; do
-    echo "--- seed ${s} ---"
-    # 既存の --seed を差し替える
-    cmd=$(printf '%s' "$NEXTPNR_CMD" | sed -E "s/--seed [0-9]+/--seed $s/")
-    slog=$(seed_log "$s")
-    rc=0
-    run_limited "$SEED_TIMEOUT" "$slog" "$cmd" || rc=$?
-    if [ "$rc" -eq 124 ]; then
-        echo "  ${SEED_TIMEOUT} 秒で配線が終わらないので次へ"
-        continue
-    fi
-    report "$slog"
-    if timing_ok "$slog"; then
+echo "試す順: $SEEDS(1シードの上限 ${SEED_TIMEOUT} 秒、同時に ${JOBS} 本)"
+
+# 走っているシード。添字をそろえた配列で持つ(bash 3.2 には連想配列も
+# `wait -n` も無いので、5秒ごとに見回る)
+run_pid=(); run_seed=(); run_t=()
+queue=($SEEDS)
+qi=0
+WIN=""
+
+# ★シードごとに出力(--textcfg)を分ける。同じファイルに書くと、並列で回して
+#   いるほかのシードの結果で上書きされる
+seed_cfg() { echo "colorlight_i5_seed$1.config"; }
+
+start_seed() {
+    local s="$1" cmd
+    # 既存の --seed と出力先を差し替える
+    cmd=$(printf '%s' "$NEXTPNR_CMD" \
+          | sed -E "s/--seed [0-9]+/--seed $s/" \
+          | sed -E "s/--textcfg \"?[^\" ]+\"?/--textcfg \"$(seed_cfg "$s")\"/")
+    # exec で置き換えるので、$! が nextpnr 自身になり kill が確実に届く
+    ( cd "$GW" && eval "exec $cmd" ) > "$(seed_log "$s")" 2>&1 &
+    run_pid+=($!); run_seed+=("$s"); run_t+=(0)
+    echo "--- seed ${s} を開始 ---"
+}
+
+stop_all() {
+    local p
+    for p in "${run_pid[@]:-}"; do
+        [ -n "$p" ] && kill "$p" 2>/dev/null || true
+    done
+    for p in "${run_pid[@]:-}"; do
+        [ -n "$p" ] && wait "$p" 2>/dev/null || true
+    done
+}
+trap stop_all EXIT
+
+while :; do
+    # 空いている枠にシードを入れる
+    while [ "${#run_pid[@]}" -lt "$JOBS" ] && [ "$qi" -lt "${#queue[@]}" ]; do
+        start_seed "${queue[$qi]}"
+        qi=$((qi + 1))
+    done
+    [ "${#run_pid[@]}" -eq 0 ] && break
+
+    sleep 5
+    np=(); ns=(); nt=()
+    for i in "${!run_pid[@]}"; do
+        p="${run_pid[$i]}"; s="${run_seed[$i]}"; t=$((run_t[$i] + 5))
+        if kill -0 "$p" 2>/dev/null; then
+            if [ "$t" -ge "$SEED_TIMEOUT" ]; then
+                kill "$p" 2>/dev/null || true
+                wait "$p" 2>/dev/null || true
+                echo "  seed ${s}: ${SEED_TIMEOUT} 秒で配線が終わらないので打ち切り"
+            else
+                np+=("$p"); ns+=("$s"); nt+=("$t")
+            fi
+            continue
+        fi
+        wait "$p" 2>/dev/null || true
+        slog=$(seed_log "$s")
         # ★**波括弧が要る。** macOS の bash は 3.2 で、`$s` の直後に全角文字が
         #   来ると1バイト目まで変数名として読み、`s\xe3: unbound variable` で
         #   落ちる(set -u のため)。CI の bash 5 では通るので気付きにくい:
         #   実際、シードを見つけたのに ecppack を実行できずに終わった。
-        echo "=== タイミング成立: seed ${s}。ecppack します ==="
-        ( cd "$GW" && eval "$ECPPACK_CMD" )
-        # 生成された build_*.sh にも採用シードを反映しておく(手で再実行したとき用)
-        sed -i.bak -E "s/--seed [0-9]+/--seed $s/" "$GW/build_colorlight_i5.sh"
-        rm -f "$GW/build_colorlight_i5.sh.bak"
-        cp "$slog" "$LOG.nextpnr"
-        echo "採用シード: ${s}"
-        exit 0
-    fi
+        echo "  seed ${s}: ${t} 秒で終了"
+        report "$slog"
+        if [ -z "$WIN" ] && timing_ok "$slog"; then
+            WIN="$s"
+        fi
+    done
+    run_pid=("${np[@]:-}"); run_seed=("${ns[@]:-}"); run_t=("${nt[@]:-}")
+    # 空の配列を "${a[@]:-}" で作ると空文字の要素が1つ入るので取り除く
+    [ -z "${run_pid[0]:-}" ] && { run_pid=(); run_seed=(); run_t=(); }
+    [ -n "$WIN" ] && break
 done
+
+if [ -n "$WIN" ]; then
+    s="$WIN"
+    # 残りのシードは要らないので止める
+    stop_all
+    trap - EXIT
+    echo "=== タイミング成立: seed ${s}。ecppack します ==="
+    cp "$GW/$(seed_cfg "$s")" "$GW/colorlight_i5.config"
+    ( cd "$GW" && eval "$ECPPACK_CMD" )
+    # 生成された build_*.sh にも採用シードを反映しておく(手で再実行したとき用)
+    sed -i.bak -E "s/--seed [0-9]+/--seed $s/" "$GW/build_colorlight_i5.sh"
+    rm -f "$GW/build_colorlight_i5.sh.bak"
+    cp "$(seed_log "$s")" "$LOG.nextpnr"
+    rm -f "$GW"/colorlight_i5_seed*.config
+    echo "採用シード: ${s}"
+    exit 0
+fi
 
 echo "どのシードでもタイミングが閉じませんでした: $SEEDS" >&2
 echo "論理を減らすか、SEEDS 環境変数で別の値を試してください" >&2
