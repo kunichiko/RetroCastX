@@ -83,18 +83,6 @@ pub struct Profile {
     /// htotal の粒度。X68000のCRTCは水平トータルを8ドット単位で持つので、
     /// 正解は必ず8の倍数になる。この制約が候補をさらに絞る
     pub htotal_multiple: i32,
-    /// この映像入力と組になる音声入力(0=RGB端子 / 1=MSX(ミニDIN8) / 2=S/PDIF /
-    /// 3=コンポジット(小亀基板))。
-    ///
-    /// ★**v1.0 基板はアナログ音声の ADC を映像の系統ごとに持っている。**
-    ///   RGB端子(D-SUB15)のピン10/11 → U13、ミニDIN8 → U14、小亀基板の RCA → U17。
-    ///   だから**映像が来るコネクタの音声**がそのまま組になる。入力レジスタを
-    ///   書かないプロファイル(VGA/PC-98)は既定の D-SUB15 から映像を取るので 0。
-    ///   S/PDIF は「その機種はこれ」と言えるものではないので既定にはしない。
-    ///
-    ///   これは**既定であって固定ではない**。音声を「自動」にしているときだけ
-    ///   参照され、ユーザーが明示的に選べばそちらが優先される。
-    pub audio_src: Option<u8>,
     /// 実機で裏を取れているか。**自動選択の順位付けに使う。**
     ///
     /// 水晶が違っても fH ひとつからは同じくらいよく合う候補が出ることがある。
@@ -261,6 +249,24 @@ impl Port {
         matches!(self, Port::Rgb21 | Port::Rgb15)
     }
 
+    /// この端子と組になる音声の系統(source: 0=15ピン / 1=21ピン / 2=S/PDIF / 3=RCA)。
+    ///
+    /// ★**v1.0 基板はアナログ音声の ADC を映像の系統ごとに持っている。**
+    ///   D-SUB15 のピン10/11 → U13、ミニDIN8 → U14、小亀基板の RCA → U17。
+    ///   だから**映像が来るコネクタの音声**がそのまま組になり、機種には依らない。
+    ///   デジタルRGB の端子(J6)には音声の線が無いので、レトロPC の音声が
+    ///   出ていることの多い RCA にする。S/PDIF はどの端子とも組にならない。
+    ///
+    ///   これは**既定であって固定ではない**。音声ページの表で端子ごとに変えられる。
+    pub fn audio_src(self) -> u8 {
+        match self {
+            Port::Video => 3,
+            Port::Rgb21 => 1,
+            Port::Rgb15 => 0,
+            Port::Digital => 3,
+        }
+    }
+
     /// TVP を通るか(入力設定を書くか)。デジタルRGB は FPGA 直結なので書かない
     pub fn uses_tvp(self) -> bool {
         self != Port::Digital
@@ -354,7 +360,7 @@ pub fn estimate(port: Port, fh_hz: f64) -> Option<(&'static Profile, Candidate)>
 ///
 ///   v1.0 も系統は同じで、コネクタだけが 1番=小亀基板(FFC J15)、
 ///   2番=ミニDIN8(J13)に変わった。音声の ADC もこの系統ごとに分かれている
-///   (`audio_src` 参照)。
+///   (`Port::audio_src` 参照)。
 const MUX_ALL3: u32 = 0xAA; // SOG/R/G/B すべて _3 … D-SUB(X68000)
 const MUX_ALL2: u32 = 0x55; // SOG/R/G/B すべて _2 … 2x5ヘッダ(MSX/2台目)
 const MUX_ALL1: u32 = 0x00; // SOG/R/G/B すべて _1 … S端子/コンポジット(J5)
@@ -706,7 +712,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "50.3498MHz", hz: 50.349_8e6, dividers: &[2] },
         ],
         htotal_multiple: 8,
-        audio_src: Some(0),
         verified: true,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -767,7 +772,6 @@ pub const PROFILES: &[Profile] = &[
         // MSXのVDPは htotal 342 固定(512ドット系でもドットクロックが倍になるだけ)
         // なので粒度の概念が無い。制約は付けず、相対誤差だけで判定させる。
         htotal_multiple: 1,
-        audio_src: Some(1),
         verified: true,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -822,7 +826,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "78.75MHz", hz: 78.75e6, dividers: &[1] },
         ],
         htotal_multiple: 1,
-        audio_src: Some(0),
         // ★2026-12-05 に実機で確認(Mac の USB-C ハブと別の Mac の VGA 出力):
         //   800x600@60 は簡易スキャンで 1056 に着地し初期値どおり中央に映る、
         //   1024x768@60 は「画に合わせる」の値が計算した初期値と 0.002 以内で一致、
@@ -903,7 +906,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "25.175MHz", hz: 25.175e6, dividers: &[1, 2] },
         ],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -977,7 +979,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "24.5454MHz", hz: 24.545_4e6, dividers: &[1] },
         ],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1022,7 +1023,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "26.686MHz", hz: 26.686e6, dividers: &[4] },
         ],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: true,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1056,7 +1056,6 @@ pub const PROFILES: &[Profile] = &[
         auto_pick: true,
         oscillators: &[Clock { name: "BT.601 13.5MHz", hz: 13.5e6, dividers: &[1] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1080,7 +1079,6 @@ pub const PROFILES: &[Profile] = &[
         // TMS9918(MSX1)は 21.47727/4、V9938(MSX2)は /2
         oscillators: &[Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[2, 4] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1107,7 +1105,6 @@ pub const PROFILES: &[Profile] = &[
         // PPU のドットクロックは MSX1 と同じ 21.47727/4 = 5.369MHz(OUTLAW の FAMICOM)
         oscillators: &[Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[4] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1122,7 +1119,6 @@ pub const PROFILES: &[Profile] = &[
         auto_pick: true,
         oscillators: &[Clock { name: "53.693175MHz", hz: 53.693_175e6, dividers: &[8] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1144,7 +1140,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "21.0526MHz", hz: 21.052_6e6, dividers: &[1] },
         ],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1166,7 +1161,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[1] },
         ],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1185,7 +1179,6 @@ pub const PROFILES: &[Profile] = &[
         auto_pick: true,
         oscillators: &[Clock { name: "16.128MHz", hz: 16.128e6, dividers: &[1] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1203,7 +1196,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "21.0526MHz", hz: 21.052_6e6, dividers: &[1] },
         ],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1221,7 +1213,6 @@ pub const PROFILES: &[Profile] = &[
         auto_pick: true,
         oscillators: &[Clock { name: "16.128MHz", hz: 16.128e6, dividers: &[1] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1236,7 +1227,6 @@ pub const PROFILES: &[Profile] = &[
         auto_pick: true,
         oscillators: &[Clock { name: "15.9744MHz", hz: 15.974_4e6, dividers: &[1, 2] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1254,7 +1244,6 @@ pub const PROFILES: &[Profile] = &[
         auto_pick: true,
         oscillators: &[Clock { name: "15.6672MHz", hz: 15.667_2e6, dividers: &[1] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1269,7 +1258,6 @@ pub const PROFILES: &[Profile] = &[
         auto_pick: true,
         oscillators: &[Clock { name: "28.63636MHz", hz: 28.636_36e6, dividers: &[4] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1284,7 +1272,6 @@ pub const PROFILES: &[Profile] = &[
         auto_pick: true,
         oscillators: &[Clock { name: "8.18182MHz", hz: 8.181_82e6, dividers: &[1] }],
         htotal_multiple: 1,
-        audio_src: Some(0),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1309,7 +1296,6 @@ pub const PROFILES: &[Profile] = &[
             dividers: &[1],
         }],
         htotal_multiple: 1,
-        audio_src: Some(3),
         verified: true,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1328,7 +1314,6 @@ pub const PROFILES: &[Profile] = &[
             dividers: &[1],
         }],
         htotal_multiple: 1,
-        audio_src: Some(3),
         verified: false,
         ycbcr: false,
         palette: crate::palette::Palette::Rgb8,
@@ -1346,7 +1331,6 @@ pub const PROFILES: &[Profile] = &[
             Clock { name: "BT.601 27MHz", hz: 27.0e6, dividers: &[1] },
         ],
         htotal_multiple: 1,
-        audio_src: Some(3),
         verified: false,
         ycbcr: true,
         palette: crate::palette::Palette::Rgb8,
@@ -1396,9 +1380,6 @@ pub const PROFILES: &[Profile] = &[
             dividers: &[1, 2],
         }],
         htotal_multiple: 1,
-        // デジタルRGB の端子(J6)には音声の線が無い。「自動」なら小亀基板の RCA
-        //   (main.rs の auto_audio_src)
-        audio_src: None,
         verified: false,
         ycbcr: false,
         // ★**PC-6001 系の15色**(4本目の線は RGBI の I ではなく、専用ディスプレイの
@@ -1427,7 +1408,6 @@ pub const PROFILES: &[Profile] = &[
             dividers: &[1],
         }],
         htotal_multiple: 1,
-        audio_src: None,
         verified: false,
         ycbcr: false,
         // 8色の機種(I の線が無い)
@@ -1451,7 +1431,6 @@ pub const PROFILES: &[Profile] = &[
             dividers: &[1],
         }],
         htotal_multiple: 8,
-        audio_src: None,
         verified: false,
         ycbcr: false,
         // RGBI 16色(暗い黄色を茶色にするモニタもあるが、ここでは CGA の素の16色)
@@ -1465,24 +1444,6 @@ pub const PROFILES: &[Profile] = &[
         ],
     },
 ];
-
-/// 入力MUX(19h)の値から、その系統と組になる音声入力を決める。
-///
-/// 映像ソースが「自動」のときはプロファイルが決まらないので、**ボードが実際に
-/// 見ている系統**から音声を選ぶ。fH から推定した機種では駄目で、VGA/PC-98 の
-/// ように入力レジスタを持たない推定もあるうえ、同じ機種でもどのコネクタに
-/// 挿したかは fH に現れない。
-///
-/// 映像の本体が来る G(Y)の選択 [3:2] で決める。SOG だけ別系統を指す設定
-/// (手組み機の名残)でも、絵と音が同じコネクタに揃う。
-pub fn audio_src_for_mux(mux: u32) -> Option<u8> {
-    match (mux >> 2) & 3 {
-        0b10 => Some(0), // _3: D-SUB15 → U13
-        0b01 => Some(1), // _2: ミニDIN8 → U14
-        0b00 => Some(3), // _1: 小亀基板 → U17
-        _ => None,       // 11 は予約
-    }
-}
 
 /// 自動推定で「その機種のモードの近く」とみなす fH の幅(相対)。ドットクロックの
 /// ずれ(VESA の許容 ±0.5%)や、モード表の丸めより十分広く、帯域(15/24/31kHz…)の
@@ -2278,9 +2239,7 @@ mod tests {
                 MUX_ALL1 => 3, // U17: 小亀基板の RCA
                 _ => panic!("{} の 19h が未知の値 {mux:#x}", p.key),
             };
-            assert_eq!(p.audio_src, Some(want), "{} の音声が映像の系統と違う", p.key);
-            // 「自動」で 19h から引いたときも同じ答えになること
-            assert_eq!(audio_src_for_mux(mux), Some(want), "{} の 19h からの逆引き", p.key);
+            assert_eq!(p.port.audio_src(), want, "{} の音声が映像の系統と違う", p.key);
         }
     }
 

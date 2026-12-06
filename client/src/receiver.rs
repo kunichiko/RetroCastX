@@ -98,8 +98,12 @@ pub struct Config {
 // device に String を持つので Copy は外す(構築は起動時の一度きり)
 #[derive(Clone)]
 pub struct AudioOpts {
-    /// 再生するsource(0=RGB端子音声, 1=MSX(ミニDIN8), 2=S/PDIF, 3=コンポジット)。None なら再生しない。
-    pub source: Option<u8>,
+    /// 出力デバイスを開くか(`--no-audio` で false)
+    pub enabled: bool,
+    /// 起動時に鳴らす系統(bit n = source n)と系統ごとの音量。**初期値にすぎない** ─
+    /// 以後は UI が `Shared::mix` を書き換える。headless / 低遅延全画面はこのまま
+    pub mask: u8,
+    pub gains: [f32; crate::audio::N_SOURCES],
     /// プリバッファ[ms]。小さいほど低遅延だが枯渇しやすい。
     pub prebuffer_ms: u32,
     /// バッファ上限[ms]。超えた分は古いサンプルを捨てて遅延の蓄積を防ぐ。
@@ -115,7 +119,8 @@ impl Default for AudioOpts {
     fn default() -> Self {
         // D-SUB15音声を既定に。溜めの既定は settings::DEFAULT_AUDIO_BUFFER_MS
         let ms = crate::settings::DEFAULT_AUDIO_BUFFER_MS;
-        Self { source: Some(0), prebuffer_ms: ms, max_ms: audio_max_ms(ms), device: None }
+        Self { enabled: true, mask: 0b0001, gains: [1.0; crate::audio::N_SOURCES],
+               prebuffer_ms: ms, max_ms: audio_max_ms(ms), device: None }
     }
 }
 
@@ -125,6 +130,10 @@ pub struct StatsSnapshot {
     pub mbps: f32,
     pub fps: f32,
     pub lost_packets: u64,
+    /// 秒間パケット数(直近の集計区間)
+    pub pps: f32,
+    /// 直近の集計区間で増えた lost の毎秒
+    pub lost_per_s: f32,
     /// 受信スレッドのキューが満杯で捨てた数。lost の内訳を分ける
     pub queue_drops: u64,
     pub orphan_lines: u64,
@@ -687,12 +696,12 @@ pub struct Shared {
     /// None なら再生器の既定のまま(headless など音量を持たない起動)
     pub gain: Mutex<Option<f32>>,
     /// 音声の溜め[ms](0=起動時の設定のまま)。UIが変えて、再生器を開き直すときに使う。
-    /// ★再生器の側に置かない(作り直すたびに消える。AuxCtl と同じ理由)
+    /// ★再生器の側に置かない(作り直すたびに消える。MixCtl と同じ理由)
     pub audio_buffer_ms: std::sync::atomic::AtomicU32,
-    /// 副系統(S/PDIF を混ぜる)の設定。
-    /// ★**再生器より長生きさせる。** 出力デバイスやソースを切り替えると
+    /// どの系統を混ぜて鳴らすかと系統ごとの音量。
+    /// ★**再生器より長生きさせる。** 出力デバイスや溜めを変えると
     ///   AudioPlayer は作り直されるので、設定を向こうに置くと消える。
-    pub aux: Arc<crate::audio::AuxCtl>,
+    pub mix: Arc<crate::audio::MixCtl>,
     /// UI→受信スレッドへの切替要求。cpalのStreamは生成スレッドから動かせないので、
     /// UIは要求を置くだけにして、受信スレッドが再生器を作り直す。
     pub audio_request: Mutex<Option<AudioRequest>>,
@@ -762,14 +771,11 @@ pub struct Shared {
 pub struct AudioRequest {
     /// 出力デバイス名。None なら既定デバイス。
     pub device: Option<String>,
-    /// 再生するsource。None なら再生停止。
-    pub source: Option<u8>,
 }
 
 #[derive(Clone, Default)]
 pub struct AudioNow {
     pub device: String,
-    pub source: Option<u8>,
     /// 設定で選ばれているデバイス名。`device` と食い違っていたら開けなかった。
     ///
     /// ★**黙って既定デバイスへ落ちるのをやめる。** 起動直後は CoreAudio の
@@ -861,16 +867,13 @@ fn push_audio(shared: &Shared, pkt: &[u8]) {
     let Ok(Packet::Audio(a)) = proto::parse(pkt) else { return };
     let feed = shared.audio_feed.lock().unwrap();
     let Some(feed) = feed.as_ref() else { return };
-    if a.source == feed.source {
+    // ★**全系統を再生器へ渡す。** ボードは audio_enable_mask の既定 0b1111 で
+    //   全系統を送ってくる。どれを鳴らすかは再生器が `MixCtl` を見て決める
+    //   (鳴らさない系統も数えるので、届いているかは音声ページで見える)
+    if feed.is_lead(a.source) {
         crate::audio_dump::push(shared as *const Shared as usize, a.samples, a.rate_hz);
-        feed.push(a.samples, a.rate_hz);
-    } else if a.source == AUX_SOURCE && shared.aux.on.load(Ordering::Relaxed) {
-        // ★S/PDIF は**主系統を選び直さずに混ぜる**。ボードは
-        //   audio_enable_mask の既定 0b1111 で全系統を送っていて、
-        //   今までは Viewer が主系統以外を捨てていただけ。
-        feed.stats.aux_rate.store(a.rate_hz as u64, Ordering::Relaxed);
-        feed.push_aux(a.samples, a.rate_hz);
     }
+    feed.push(a.source, a.samples, a.rate_hz);
 }
 
 /// 受信専用スレッド。`recv_from` だけを回して、他は一切やらない。
@@ -1096,8 +1099,8 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     // ★起動時から設定のデバイスを使う。以前は None(既定デバイス)で開いて
     //   いたので、UIが要求を出すまで別のデバイスで鳴っていた。
     let mut audio_dev: Option<String> = cfg.audio.device.clone();
-    let mut audio_src = cfg.audio.source;
-    let mut audio = open_audio(&cfg, &shared, audio_src, audio_dev.as_deref());
+    shared.mix.set(cfg.audio.mask, cfg.audio.gains);
+    let mut audio = open_audio(&cfg, &shared, audio_dev.as_deref());
     let mut last_dev_retry = Instant::now();
     let mut asm = FrameAssembler::new();
     // コンポジットの復調は常駐スレッドで行う(受信を止めないため)
@@ -1436,7 +1439,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if let (Some(w), Some(o)) = (want.as_ref(), opened.as_ref()) {
                 if w != o && crate::audio::output_devices().iter().any(|d| d == w) {
                     eprintln!("audio: 選んだ出力デバイス「{w}」が開けるようになったので開き直します");
-                    audio = open_audio(&cfg, &shared, audio_src, Some(w.as_str()));
+                    audio = open_audio(&cfg, &shared, Some(w.as_str()));
                 }
             }
         }
@@ -1444,8 +1447,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         // UIからの音声切替要求(デバイス/source)を反映する
         if let Some(req) = shared.audio_request.lock().unwrap().take() {
             audio_dev = req.device.clone();
-            audio_src = req.source;
-            audio = open_audio(&cfg, &shared, audio_src, audio_dev.as_deref());
+            audio = open_audio(&cfg, &shared, audio_dev.as_deref());
         }
 
         // 受信スレッドから受け取る。ここでパース以降を全部やるが、受信側は
@@ -1698,28 +1700,23 @@ pub fn audio_max_ms(prebuffer_ms: u32) -> u32 {
     (prebuffer_ms * 3).max(prebuffer_ms + 40)
 }
 
-/// 副系統として混ぜる音声ソース(S/PDIF)。
-pub const AUX_SOURCE: u8 = 2;
-
-/// 音声再生器を開き、Sharedの表示用状態を更新する。source=None なら再生しない。
+/// 音声再生器を開き、Sharedの表示用状態を更新する。`--no-audio` なら開かない。
 fn open_audio(
     cfg: &Config,
     shared: &Shared,
-    source: Option<u8>,
     device: Option<&str>,
 ) -> Option<AudioPlayer> {
-    let player = source.and_then(|src| {
+    let player = cfg.audio.enabled.then(|| {
         let (pre, max) = match shared.audio_buffer_ms.load(Ordering::Relaxed) {
             0 => (cfg.audio.prebuffer_ms, cfg.audio.max_ms),
             ms => (ms, audio_max_ms(ms)),
         };
-        let p = AudioPlayer::new(src, pre, max, device,
-                                 shared.aux.clone());
+        let p = AudioPlayer::new(pre, max, device, shared.mix.clone());
         if p.is_none() {
             eprintln!("audio: 出力デバイスを開けないため音声再生を無効化します");
         }
         p
-    });
+    }).flatten();
     if let Some(p) = player.as_ref() {
         if let Some(g) = *shared.gain.lock().unwrap() {
             AudioPlayer::set_gain(&p.stats, g);
@@ -1729,7 +1726,6 @@ fn open_audio(
     *shared.audio_feed.lock().unwrap() = player.as_ref().map(|p| p.feed.clone());
     *shared.audio_now.lock().unwrap() = AudioNow {
         device: player.as_ref().map(|p| p.device_name.clone()).unwrap_or_default(),
-        source: player.as_ref().map(|p| p.source),
         wanted: device.map(|d| d.to_string()),
     };
     player
@@ -1770,8 +1766,13 @@ fn tick_stats(
         }
     }
     let mut stats = shared.stats.lock().unwrap();
+    // 毎秒の値は前回の集計との差から出す(組立が作り直されて減ったら 0)
+    let pps = asm.stats.packets.saturating_sub(stats.packets) as f32 / secs;
+    let lost_per_s = asm.stats.lost_packets.saturating_sub(stats.lost_packets) as f32 / secs;
     *stats = StatsSnapshot {
         packets: asm.stats.packets,
+        pps,
+        lost_per_s,
         mbps: (*bytes_since as f32 * 8.0) / secs / 1e6,
         fps: *frames_since as f32 / secs,
         lost_packets: asm.stats.lost_packets,
@@ -1975,7 +1976,7 @@ mod rx_audio_tests {
         sock.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
         let addr = sock.local_addr().unwrap();
         let shared = Arc::new(Shared::default());
-        let feed = crate::audio::AudioFeed::for_test(0);
+        let feed = crate::audio::AudioFeed::for_test(0b0001); // RGB だけ鳴らす
         let stats = feed.stats.clone();
         *shared.audio_feed.lock().unwrap() = Some(feed);
 
@@ -1987,7 +1988,7 @@ mod rx_audio_tests {
         let out = UdpSocket::bind("127.0.0.1:0").unwrap();
         let pcm = vec![0u8; 240 * 4];
         out.send_to(&pack_audio(1, 0, 48_000, &pcm), addr).unwrap();
-        // 別 source(MSX)は主系統に積まない
+        // 鳴らしていない source(MSX)は積まない(数えるだけ)
         out.send_to(&pack_audio(2, 1, 48_000, &pcm), addr).unwrap();
 
         let t0 = Instant::now();
@@ -2000,6 +2001,8 @@ mod rx_audio_tests {
         assert_eq!(stats.packets.load(Ordering::Relaxed), 1, "受信スレッドで積まれていない");
         assert_eq!(stats.buffered.load(Ordering::Relaxed), 240);
         assert!(stats.last_push_us.load(Ordering::Relaxed) > 0);
+        assert_eq!(stats.src[1].packets.load(Ordering::Relaxed), 1, "MSX が数えられていない");
+        assert_eq!(stats.src[1].buffered.load(Ordering::Relaxed), 0, "鳴らさない MSX を積んだ");
         // 組立側へも2つとも渡っている
         assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok());
         assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok());

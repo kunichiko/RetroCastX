@@ -271,7 +271,7 @@ fn main() -> eframe::Result {
     }
 
     ov.apply(&mut cfg);
-    let audio = audio_opts(&cfg);
+    let audio = audio_opts(&cfg, &ov);
     if let Some(secs) = headless_secs {
         return run_headless(port, bind, subscribe_to, target_mac, secs, decay, interlace_decay,
                             audio, dump_frame, dump_seq, cfg.dot_a_milli);
@@ -286,7 +286,6 @@ fn main() -> eframe::Result {
             mon_bands: cfg.mon_bands_for_current(),
             mon_ntsc: MON_NTSC,
             gain: if cfg.muted { 0.0 } else { cfg.volume },
-            spdif: (cfg.spdif_mix, cfg.spdif_volume),
             slices: cfg.fullscreen_slices,
             ycbcr: regs_profile_of(cfg.input_port, cfg.source_profile(), &userprof::load_all())
                 .is_some_and(|p| p.ycbcr),
@@ -332,8 +331,12 @@ impl CliOverrides {
         if let Some(v) = self.dot_a_milli {
             cfg.dot_a_milli = v;
         }
-        if let Some(v) = self.audio_source {
-            cfg.audio_source = v;
+        // `--audio N` はその系統だけを鳴らす(headless / 低遅延全画面向け。
+        // 窓では端子ごとの割り当てから決め直す)
+        if let Some(Some(n)) = self.audio_source {
+            if (n as usize) < audio::N_SOURCES {
+                cfg.audio_mask = 1 << n;
+            }
         }
         if let Some(v) = self.volume {
             cfg.volume = v;
@@ -348,9 +351,11 @@ impl CliOverrides {
 }
 
 /// 保存済み設定から音声の開き方を作る
-fn audio_opts(cfg: &settings::Settings) -> receiver::AudioOpts {
+fn audio_opts(cfg: &settings::Settings, ov: &CliOverrides) -> receiver::AudioOpts {
     let mut audio = receiver::AudioOpts::default();
-    audio.source = cfg.audio_source;
+    audio.enabled = ov.audio_source != Some(None);
+    audio.mask = cfg.audio_mask;
+    audio.gains = cfg.audio_gains;
     // 起動時から設定のデバイスで開く(既定デバイスで鳴り始めるのを防ぐ)
     audio.device = cfg.audio_device.clone();
     audio.prebuffer_ms = cfg.audio_buffer_ms;
@@ -782,8 +787,11 @@ fn palette_of(port: profiles::Port, key: &str, users: &[userprof::UserProfile],
     base_profile_of(port, key, users).map_or_else(Default::default, |p| p.palette)
 }
 
-/// 音声入力の番号のうち、小亀基板の RCA(コンポジット/S端子の音声)
-const AUDIO_SRC_COMPOSITE: u8 = 3;
+/// 音声の系統の呼び名(添字 = source)。映像の端子の呼び名に合わせる
+const AUDIO_SRC_NAMES: [&str; audio::N_SOURCES] = ["15ピン", "21ピン", "S/PDIF", "RCA"];
+/// 画面に並べる順。映像の端子の順(ビデオ=RCA / 21ピン / 15ピン)のあとに S/PDIF。
+/// 端子ごとの表で既定のチェックが斜めに並ぶ
+const AUDIO_SRC_ORDER: [u8; audio::N_SOURCES] = [3, 1, 0, 2];
 
 /// `Session::regs_profile` の本体(同上)
 fn regs_profile_of(port: profiles::Port, key: &str, users: &[userprof::UserProfile])
@@ -1446,8 +1454,12 @@ const AUTO_PLL_MAX: u32 = 2304;
 
 struct Session {
     shared: Arc<receiver::Shared>,
-    /// 再生中の音声source(UI表示用)
-    audio_source: Option<u8>,
+    /// 映像の端子ごとに鳴らす系統(bit n = source n)。無い端子は既定(斜め)
+    audio_routes: std::collections::BTreeMap<profiles::Port, u8>,
+    /// 系統ごとの音量(添字 = source)
+    audio_gains: [f32; audio::N_SOURCES],
+    /// いま鳴らしている系統(bit n = source n)。設定にも控える(低遅延全画面が使う)
+    audio_mask: u8,
     /// 出力デバイス一覧(起動時に列挙。再列挙ボタンで更新)
     audio_devices: Vec<String>,
     /// UIで選択中のデバイス。None は「システム既定」
@@ -1555,8 +1567,6 @@ struct Session {
     tune_pending: std::collections::HashMap<u16, (u32, std::time::Instant)>,
     /// 次に現在値を問い合わせる時刻。全キーが揃うまで繰り返す
     tune_get_at: Option<std::time::Instant>,
-    /// 次に入力MUX(19h)を問い合わせる時刻。映像も音声も「自動」のときに使う
-    input_mux_get_at: Option<std::time::Instant>,
     /// 「ボード」欄の編集中テキスト。**ボードの値を直接いじらない** ─
     /// 1文字打つたびにCONFIGが飛ぶと、打ちかけの名前が基板に載る。
     /// None は「まだ編集を始めていない(ボードの値をそのまま出す)」。
@@ -1673,12 +1683,6 @@ struct Session {
     clean_undecorated: bool,
     /// 調査用の数値と細かい設定を出すか
     show_advanced: bool,
-    /// 音声入力を映像ソースに追従させるか
-    audio_auto: bool,
-    /// S/PDIF を主系統へ混ぜるか
-    spdif_mix: bool,
-    /// S/PDIF の音量(主系統とは独立)
-    spdif_volume: f32,
     /// ボードのLEDを Viewer から設定するか(false ならボードの既定のまま)
     led_control: bool,
     leds: leds::LedSettings,
@@ -1816,7 +1820,7 @@ impl Session {
         audio: receiver::AudioOpts,
         cfg: settings::Settings,
     ) -> Self {
-        let audio_source = audio.source;
+        let audio_mask = audio.mask;
         let shared = Arc::new(receiver::Shared::default());
         // 受信(=再生器を開く)より前に保存した音量を入れる(開いた直後に 100% で鳴らさない)
         *shared.gain.lock().unwrap() = Some(if cfg.muted { 0.0 } else { cfg.volume });
@@ -1831,7 +1835,9 @@ impl Session {
         .map(|e| format!("UDP {port} bind failed: {e}"));
         let mut app = Self {
             shared,
-            audio_source,
+            audio_routes: cfg.audio_routes.clone(),
+            audio_gains: cfg.audio_gains,
+            audio_mask,
             audio_devices: audio::output_devices(),
             audio_device_sel: cfg.audio_device.clone(),
             audio_buffer_ms: cfg.audio_buffer_ms,
@@ -1882,7 +1888,6 @@ impl Session {
             signal: SignalWatch::default(),
             tune_pending: Default::default(),
             tune_get_at: None,
-            input_mux_get_at: None,
             ident_name_edit: None,
             ident_ip_edit: None,
             ident_get_at: None,
@@ -1935,9 +1940,6 @@ impl Session {
             clean_size: cfg.clean_size,
             clean_undecorated: cfg.clean_undecorated,
             show_advanced: cfg.show_advanced,
-            audio_auto: cfg.audio_auto,
-            spdif_mix: cfg.spdif_mix,
-            spdif_volume: cfg.spdif_volume,
             led_control: cfg.led_control,
             leds: cfg.leds.clone(),
             led_req: Default::default(),
@@ -1989,12 +1991,10 @@ impl Session {
             netcheck_fix: None,
             netcheck_recheck_at: None,
         };
-        // ★起動時にも一度合わせる。設定に前回の音声入力が残っていても、
-        //   復元した映像ソースと食い違ったままにしない。
-        app.apply_auto_audio();
-        // ★パネルを一度も開かなくても効くように、起動時に一度入れておく。
-        //   UI の描画に依存させると「閉じたまま起動 → S/PDIF が鳴らない」になる。
-        app.shared.aux.set(app.spdif_mix, app.spdif_volume);
+        // ★起動時にも一度合わせる。設定に前回の系統が残っていても、
+        //   復元した映像ソースと食い違ったままにしない。パネルを一度も開かなくても
+        //   効くように、UI の描画には依存させない(毎フレームの `update_auto_audio` も同じ)
+        app.update_auto_audio();
         // ボードのLED。送り先は受信スレッドが掴んだボード(claimed)
         app.push_led_request();
         leds::spawn(app.shared.clone(), port, app.led_req.clone());
@@ -2198,7 +2198,9 @@ impl Session {
         settings::Settings {
             volume: self.audio_volume,
             muted: self.audio_muted,
-            audio_source: self.audio_source,
+            audio_routes: self.audio_routes.clone(),
+            audio_gains: self.audio_gains,
+            audio_mask: self.audio_mask,
             audio_device: self.audio_device_sel.clone(),
             audio_buffer_ms: self.audio_buffer_ms,
             fullscreen_vsync: self.fs_vsync,
@@ -2216,9 +2218,6 @@ impl Session {
             clean_size: self.clean_size,
             clean_undecorated: self.clean_undecorated,
             show_advanced: self.show_advanced,
-            audio_auto: self.audio_auto,
-            spdif_mix: self.spdif_mix,
-            spdif_volume: self.spdif_volume,
             led_control: self.led_control,
             leds: self.leds.clone(),
             filter: self.filter,
@@ -2636,8 +2635,8 @@ impl Session {
             }
         }
         self.mark_settings_dirty();
-        // ★入力を切り替えたら音声も付いてくる(音声が「自動」のときだけ)
-        self.apply_auto_audio();
+        // ★入力を切り替えたら音声も付いてくる(端子ごとの割り当て)
+        self.update_auto_audio();
     }
 
     /// いまの機種の入力設定を、ボードへ書く形で返す(Tune の表示も合わせる)
@@ -3221,7 +3220,8 @@ impl Session {
                      ウィンドウの全画面(緑ボタン)は macOS の合成を通るので遅い")
             } else {
                 r.on_disabled_hover_text(
-                    "ウィンドウが複数あるときは使えない(全部を閉じて起動し直すため)")
+                    "Viewer のウィンドウが複数開いているので使えません。\n\
+                     1枚にすると押せます(低遅延全画面は全部の窓を閉じて起動し直すため)")
             };
             if r.clicked() {
                 self.want_lowlat_fs = true;
@@ -3322,145 +3322,130 @@ impl Session {
         self.mark_settings_dirty();
     }
 
-    /// 音声入力の呼び名。0=RGB端子(D-SUB15) / 1=MSX(ミニDIN8) / 2=S/PDIF /
-    /// 3=コンポジット(小亀基板)。番号はプロトコルの source 値で、並び順ではない。
-    fn audio_src_name(src: Option<u8>) -> String {
-        match src {
-            None => "off".into(),
-            Some(0) => "RGB".into(),
-            Some(1) => "MSX".into(),
-            Some(2) => "S/PDIF".into(),
-            Some(3) => "コンポジット".into(),
-            Some(n) => n.to_string(),
-        }
+    /// 鳴らしている系統を「RGB + S/PDIF」の形で
+    fn audio_mask_names(mask: u8) -> String {
+        let v: Vec<&str> = AUDIO_SRC_ORDER.iter()
+            .filter(|&&s| mask & (1 << s) != 0)
+            .map(|&s| AUDIO_SRC_NAMES[s as usize])
+            .collect();
+        if v.is_empty() { "off".into() } else { v.join(" + ") }
     }
 
-    /// 音声入力を切り替えて受信スレッドへ要求を出す。
-    fn set_audio_source(&mut self, src: Option<u8>) {
-        if src == self.audio_source {
-            return;
-        }
-        self.audio_source = src;
-        self.mark_settings_dirty();
-        *self.shared.audio_request.lock().unwrap() = Some(receiver::AudioRequest {
-            device: self.audio_device_sel.clone(),
-            source: src,
-        });
+    /// 端子 `port` で鳴らす系統(決めていなければ既定 = 配線で組になっている系統)
+    fn audio_route(&self, port: profiles::Port) -> u8 {
+        self.audio_routes.get(&port).copied().unwrap_or_else(|| settings::default_route(port))
     }
 
-    /// 映像ソースに対応する音声入力へ合わせる。
+    /// いまの端子の割り当てから鳴らす系統を決め、再生器へ渡す。**毎フレーム呼ぶ。**
     ///
     /// ★**入力を切り替えたら音声も付いてくるべき。** v1.0 基板はアナログ音声の
-    ///   ADC を映像の系統ごとに持っている(RGB端子 / ミニDIN8 / 小亀基板)ので、
-    ///   どれと組になるかは配線で決まっている。映像と音声を別々に選ばせるのは、
-    ///   その決まっている対応を毎回人間に思い出させているだけだった。
+    ///   ADC を映像の系統ごとに持っている(15ピン / 21ピン / 小亀基板の RCA)ので、
+    ///   どれと組になるかは配線で決まっている(`Port::audio_src`)。それが既定。
     ///
-    ///   対応表は profiles.rs の `audio_src`。「自動」を外せば従来どおり手で選べる。
+    /// ★**それで済まない組み合わせは端子ごとに決める。** X68000 を S/PDIF で
+    ///   つなぐ、PC-9801 の音を RCA から入れる、など。以前は音声を1つ選ぶ欄と
+    ///   「S/PDIF を混ぜる」だけで、端子を替えるたびに音声のページを開いて
+    ///   選び直す必要があった。
     ///
-    ///   汎用(機種を選んでいない)ときは端子の代表の機種の音声になる。TVP を
-    ///   通らない端子(デジタルRGB)だけは、ボードの入力MUX(19h)から決める
-    ///   (`follow_board_input_audio`)。
-    fn apply_auto_audio(&mut self) {
-        if !self.audio_auto {
-            return;
+    /// 再生器はどの系統も常に受けているので、ここを変えてもデバイスは開き直さない。
+    fn update_auto_audio(&mut self) {
+        let mask = self.audio_route(self.input_port);
+        if mask != self.audio_mask {
+            self.audio_mask = mask;
+            self.mark_settings_dirty();
         }
-        match self.auto_audio_src() {
-            Some(want) => self.set_audio_source(Some(want)),
-            None => self.follow_board_input_audio(),
-        }
+        self.shared.mix.set(mask, self.audio_gains);
     }
 
-    /// 「自動」のときの音声入力。機種の `audio_src`、無ければ None(ボードの入力MUX から決める)。
+    /// 映像の端子ごとに、どの音声を鳴らすか。行が映像の端子、列が音声の系統。
     ///
-    /// ★**デジタルRGB は小亀基板の RCA(コンポジットの音声)。** デジタルRGB の端子には
-    ///   音声の線が無く、TVP の入力MUX はデジタルRGB と関係ないので MUX からは決められない。
-    ///   レトロPC の音声は RCA で出ていることが多いので、そこにする
-    fn auto_audio_src(&self) -> Option<u8> {
-        if self.input_port == profiles::Port::Digital {
-            return Some(self.base_profile().and_then(|p| p.audio_src).unwrap_or(AUDIO_SRC_COMPOSITE));
-        }
-        self.regs_profile().and_then(|p| p.audio_src)
-    }
-
-    /// 映像も音声も「自動」のとき、ボードがいま見ている系統の音声に合わせる。
-    ///
-    /// 毎フレーム呼ぶ。19h はボードの電源やボードの切り替え、他の Viewer からの
-    /// 書き込みで変わるので、一度読んで終わりにはしない。値が無いうちは
-    /// 2秒おきに問い合わせ、応答(`config_state`)が来たら合わせる。
-    /// `set_audio_source` は同じ値なら何もしないので、再生器を開き直すことはない。
-    fn follow_board_input_audio(&mut self) {
-        if !self.audio_auto || self.auto_audio_src().is_some() {
-            return;
-        }
-        let mux = self
-            .shared
-            .config_state
-            .lock()
-            .unwrap()
-            .get(&protocol::CFG_KEY_IN_MUX1)
-            .copied();
-        match mux.and_then(profiles::audio_src_for_mux) {
-            Some(want) => self.set_audio_source(Some(want)),
-            None => {
-                let now = std::time::Instant::now();
-                if self.input_mux_get_at.map_or(true, |t| now >= t) {
-                    self.input_mux_get_at = Some(now + std::time::Duration::from_secs(2));
-                    self.shared
-                        .config_get_queue
-                        .lock()
-                        .unwrap()
-                        .push(protocol::CFG_KEY_IN_MUX1);
+    /// 既定は配線で組になっている系統で、列を映像の端子と同じ順に並べてあるので
+    /// チェックが斜めに並ぶ。複数入れれば混ぜて鳴らす。
+    fn audio_routes_ui(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        egui::Grid::new("audio_routes")
+            .num_columns(1 + AUDIO_SRC_ORDER.len())
+            .spacing([6.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("");
+                for &s in &AUDIO_SRC_ORDER {
+                    ui.label(egui::RichText::new(AUDIO_SRC_NAMES[s as usize]).size(11.0));
                 }
-            }
-        }
-    }
-
-    /// 音声入力の選択。映像ソースと組なので、パネル上部の「入力」に置く。
-    fn audio_src_ui(&mut self, ui: &mut egui::Ui) {
-        let (mut src, mut auto) = (self.audio_source, self.audio_auto);
-        ui.horizontal(|ui| {
-            theme::label_col(ui, "音声");
-            let label = if auto {
-                format!("自動 ({})", Self::audio_src_name(self.audio_source))
-            } else {
-                Self::audio_src_name(self.audio_source)
-            };
-            egui::ComboBox::from_id_salt("audio_src")
-                .selected_text(label)
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(auto, "自動 (映像ソースに従う)").clicked() {
-                        auto = true;
-                    }
-                    for (v, name) in [
-                        (None, "off"),
-                        (Some(0u8), "RGB (D-SUB15)"),
-                        (Some(1), "MSX (ミニDIN8)"),
-                        (Some(3), "コンポジット/S端子"),
-                        (Some(2), "S/PDIF"),
-                    ] {
-                        if ui.selectable_label(!auto && src == v, name).clicked() {
-                            auto = false;
-                            src = v;
+                ui.end_row();
+                for port in profiles::Port::ALL {
+                    let now = port == self.input_port;
+                    let name = format!("入力{} {}", port.number(), port.jack());
+                    let text = egui::RichText::new(name).size(11.5);
+                    ui.label(if now { text.color(theme::ACCENT) } else { text });
+                    let mut m = self.audio_route(port);
+                    let def = settings::default_route(port);
+                    for &s in &AUDIO_SRC_ORDER {
+                        let bit = 1u8 << s;
+                        let mut on = m & bit != 0;
+                        let r = ui.checkbox(&mut on, "");
+                        let r = if def & bit != 0 {
+                            r.on_hover_text("この端子と組になっている音声(既定)")
+                        } else {
+                            r
+                        };
+                        if r.changed() {
+                            m ^= bit;
+                            changed = true;
                         }
                     }
-                })
-                .response
-                .on_hover_text(
-                    "映像ソースと組になる音声入力。\n\
-                     「自動」なら映像を切り替えたときに一緒に切り替わります\n\
-                     (RGB端子 / ミニDIN8 / コンポジット・S端子は、それぞれの\n\
-                      コネクタの音声が対応します)。\n\
-                     映像ソースも「自動」なら、ボードがいま取り込んでいる\n\
-                     入力の音声になります");
+                    if m == def {
+                        self.audio_routes.remove(&port);
+                    } else {
+                        self.audio_routes.insert(port, m);
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.horizontal(|ui| {
+            let names = Self::audio_mask_names(self.audio_mask);
+            ui.label(egui::RichText::new(format!("いま鳴っている音声: {names}"))
+                .size(11.5).color(panel::MUTED));
+            if !self.audio_routes.is_empty() && ui.small_button("既定に戻す").clicked() {
+                self.audio_routes.clear();
+                changed = true;
+            }
         });
-        if auto != self.audio_auto {
-            self.audio_auto = auto;
+        if changed {
             self.mark_settings_dirty();
-            self.apply_auto_audio();
+            self.update_auto_audio();
         }
-        if !auto {
-            self.set_audio_source(src);
+    }
+
+    /// 系統ごとの音量。全体の音量(`volume_ui`)の手前で掛かる。
+    ///
+    /// ★**系統ごとにレベルが揃っている保証は無い。** S/PDIF は別機材の音、RCA は
+    ///   機種によって出力レベルが違う。混ぜるときに片方だけ大きい、を直す所。
+    ///   届いているかも並べる(選んでいない系統も数えている)。
+    fn audio_gains_ui(&mut self, ui: &mut egui::Ui) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let astats = self.shared.audio.lock().unwrap().clone();
+        let before = self.audio_gains;
+        theme::align_sliders(ui);
+        for &s in &AUDIO_SRC_ORDER {
+            let i = s as usize;
+            ui.horizontal(|ui| {
+                theme::label_col(ui, AUDIO_SRC_NAMES[i]);
+                ui.add(egui::Slider::new(&mut self.audio_gains[i], 0.0..=2.0).show_value(false));
+                ui.monospace(format!("{:3.0}%", self.audio_gains[i] * 100.0));
+                if let Some(a) = &astats {
+                    let st = &a.src[i];
+                    let note = if st.packets.load(Relaxed) == 0 {
+                        "来ていません".to_string()
+                    } else {
+                        audio::describe_rate(st.rate.load(Relaxed) as u32)
+                    };
+                    ui.label(egui::RichText::new(note).size(10.5).color(panel::MUTED));
+                }
+            });
+        }
+        if self.audio_gains != before {
+            self.mark_settings_dirty();
+            self.shared.mix.set(self.audio_mask, self.audio_gains);
         }
     }
 
@@ -3566,90 +3551,6 @@ impl Session {
         }
     }
 
-    /// S/PDIF(デジタル音声入力)を主系統へ混ぜる。
-    ///
-    /// ★**主系統の選択とは独立**。ボードは全系統を常に送ってきている
-    ///   (audio_enable_mask の既定が 0b1111)ので、混ぜるのは再生側の話でしかない。
-    ///   音量を別に持つのは、S/PDIF が別機材の音であることが多く、レベルが
-    ///   アナログ入力と揃っている保証が無いため。
-    fn spdif_ui(&mut self, ui: &mut egui::Ui) {
-        let astats = self.shared.audio.lock().unwrap().clone();
-        let (on0, vol0) = (self.spdif_mix, self.spdif_volume);
-        // ★**主系統が既に S/PDIF なら混ぜる意味が無い。** 同じ音を自分自身に
-        //   重ねることになるし、受信側も主系統で取ってしまうので副系統には
-        //   1パケットも回らない。以前はそれを「パケットが来ていません」と
-        //   出していて、鳴っているのに壊れているように見えた。
-        let main_is_spdif = self.audio_source == Some(receiver::AUX_SOURCE);
-        ui.horizontal(|ui| {
-            theme::label_col(ui, "S/PDIF");
-            ui.add_enabled_ui(!main_is_spdif, |ui| {
-                // 主系統が S/PDIF のときは「混ぜない」状態として見せる。
-                // 設定そのものは保つので、入力を戻せば元どおりになる。
-                let mut on = self.spdif_mix && !main_is_spdif;
-                let r = ui.checkbox(&mut on, "混ぜる")
-                    .on_hover_text(
-                        "光デジタル入力(TOSLINK)を、いま選んでいる音声に重ねて鳴らします。\n\
-                         入力の選択とは独立なので、映像ソースを切り替えても外れません")
-                    .on_disabled_hover_text(
-                        "S/PDIF は音声の入力に選ばれています(自分自身には重ねません)");
-                if r.changed() {
-                    self.spdif_mix = on;
-                    self.mark_settings_dirty();
-                }
-                ui.add_enabled_ui(on, |ui| {
-                    theme::align_sliders(ui);
-                    ui.add(egui::Slider::new(&mut self.spdif_volume, 0.0..=1.5)
-                           .show_value(false))
-                        .on_hover_text("S/PDIF だけの音量(主系統とは別)");
-                    ui.monospace(format!("{:3.0}%", self.spdif_volume * 100.0));
-                });
-            });
-        });
-        // ★**混ぜていなくても状態は見せる。** S/PDIF を主系統に選んでいるときも
-        //   「いま何Hzで来ていて、詰まっていないか」は同じだけ知りたい。
-        //   どちらの系統で鳴っているかで、見るべき統計が入れ替わるだけ。
-        if self.show_advanced && (self.spdif_mix || main_is_spdif) {
-            if let Some(a) = &astats {
-                use std::sync::atomic::Ordering::Relaxed;
-                let rate = if main_is_spdif {
-                    a.src_rate.load(Relaxed)
-                } else {
-                    a.aux_rate.load(Relaxed)
-                };
-                // ★**pkts を必ず出す。** 音が出ないときに「ボードが送っていない」
-                //   のか「こちらが鳴らせていない」のかを分ける唯一の手掛かり。
-                let (pkts, buffered, underruns) = if main_is_spdif {
-                    (a.packets.load(Relaxed), a.buffered.load(Relaxed),
-                     a.underruns.load(Relaxed))
-                } else {
-                    (a.aux_packets.load(Relaxed), a.aux_buffered.load(Relaxed),
-                     a.aux_underruns.load(Relaxed))
-                };
-                if rate > 0 {
-                    // ★**レートと計数は別の行に。** レートは1秒窓の計数なので ±1Hz
-                    //   揺れ、`48kHz` と `48kHz (-20ppm)` を行き来する。同じ行だと
-                    //   長さが変わるたびにパネル幅で折り返したりしなかったりして、
-                    //   1行と2行を行き来して読みにくかった
-                    theme::kv(ui, "", audio::describe_rate(rate as u32));
-                    theme::kv(ui, "", format!(
-                        "buffered {} ms  underruns {}  pkts {pkts}",
-                        buffered * 1000 / a.device_rate.load(Relaxed).max(1),
-                        underruns));
-                } else if pkts > 0 {
-                    theme::kv(ui, "", format!("レート未確定  pkts {pkts}"));
-                } else {
-                    ui.weak("S/PDIF のパケットが来ていません(pkts 0)");
-                }
-            }
-        }
-        if self.spdif_mix != on0 || self.spdif_volume != vol0 {
-            self.mark_settings_dirty();
-        }
-        // ★再生器ではなく Shared 側へ書く。再生器は作り直されるので、そちらに
-        //   書くと出力デバイスや入力を切り替えた瞬間に設定が消える。
-        self.shared.aux.set(self.spdif_mix, self.spdif_volume);
-    }
-
     /// 音量。よく触るのでパネル上部に置く。
     fn volume_ui(&mut self, ui: &mut egui::Ui) {
         let astats = self.shared.audio.lock().unwrap().clone();
@@ -3713,7 +3614,7 @@ impl Session {
         if dev != self.audio_device_sel {
             self.audio_device_sel = dev.clone();
             self.mark_settings_dirty();
-            request = Some(receiver::AudioRequest { device: dev, source: self.audio_source });
+            request = Some(receiver::AudioRequest { device: dev });
         }
 
         // 溜め(遅延)。★**選んだ瞬間に再生器を開き直す。** デバイスのバッファも
@@ -3740,7 +3641,6 @@ impl Session {
             self.mark_settings_dirty();
             request.get_or_insert(receiver::AudioRequest {
                 device: self.audio_device_sel.clone(),
-                source: self.audio_source,
             });
         }
 
@@ -5326,6 +5226,78 @@ impl Session {
         }
     }
 
+    /// 帯域を下げる設定: 間引きと1行おきに送る(擬似インターレース)。
+    ///
+    /// ★**「通信」ページに置く。** 以前は同期の調整(上級)の詳細トグルの奥にあったが、
+    ///   ネットワークの負荷を下げたいときに比較的よく触るので、伝送形式・ビットレートと
+    ///   並べて表に出した。
+    pub(crate) fn thinning_ui(&mut self, ui: &mut egui::Ui) {
+        let mut send: Vec<(u16, u32)> = Vec::new();
+        // フレーム間引き。受信が追いつかない機械での保険。
+        // 映像だけを間引き、音声は間引かないので、音の途切れが減る。
+        ui.horizontal(|ui| {
+            ui.monospace("間引き");
+            let mut n = self.frame_skip() as i32;
+            if ui.add(egui::DragValue::new(&mut n).range(0..=7))
+                .on_hover_text("映像を何フレームに1回にするか。0=毎フレーム、\n\
+                                1=2フレームに1回(帯域とfpsが半分)。\n\
+                                音声は間引かないので、映像を減らすと\n\
+                                音の途切れも減ります。\n\
+                                この設定はボードではなくこの Viewer のもので、\n\
+                                ボードを掴むたびに書き込みます")
+                .changed()
+            {
+                // 手で変えたら自動は外す(0 に戻したら、また取りこぼせば落とす)
+                self.auto_skipped = false;
+                self.tune_frame_skip = n as u8;
+                send.push((protocol::CFG_KEY_FRAME_SKIP, self.frame_skip_cfg()));
+            }
+            ui.monospace(self.frame_skip_label());
+            if self.auto_skipped {
+                ui.label(egui::RichText::new("自動").color(theme::AMBER));
+            }
+        });
+        // 1行おきに送る(擬似インターレース)。間引きでは瞬間の帯域が減らない
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut self.tune_line_alt, "1行おきに送る(擬似インターレース)")
+                .on_hover_text("フレームごとに偶数ライン・奇数ラインを交互に送り、\n\
+                                前のフレームの行と織り込んで表示します。\n\
+                                間引きはフレームの数を減らすだけで、送るフレームの\n\
+                                中では1ラインが同じ速さで来るため、1280x1024 の\n\
+                                ように1ラインが速い信号では横縞が残ります。\n\
+                                こちらは瞬間の帯域を半分にします。\n\
+                                動きの速い所は1行おきに食い違って見えます。\n\
+                                本物のインターレースの信号では効きません")
+                .changed()
+            {
+                send.push((protocol::CFG_KEY_LINE_ALT, self.tune_line_alt as u32));
+            }
+        });
+        // インターレースのときだけ、対(2フィールドずつ)かフィールド単位かを選ぶ
+        if self.frame_skip() > 0 && self.interlaced() {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                let mut pairs = !self.frame_skip_fields;
+                if ui.checkbox(&mut pairs, "2フィールドずつ")
+                    .on_hover_text("インターレースでは連続する2フィールドを組にして\n\
+                                    送り、組ごとに間引きます(織り込みが崩れない)。\n\
+                                    外すとフィールドを1枚ずつ数えるので fps は倍に\n\
+                                    なりますが、片方の極性のフィールドしか届かず\n\
+                                    縦の解像度が半分になります")
+                    .changed()
+                {
+                    self.frame_skip_fields = !pairs;
+                    send.push((protocol::CFG_KEY_FRAME_SKIP, self.frame_skip_cfg()));
+                }
+                if self.frame_skip_pair_unsupported() {
+                    ui.label(egui::RichText::new("ゲートウェアが未対応(1枚ずつ間引かれます)")
+                        .size(11.0).color(theme::AMBER));
+                }
+            });
+        }
+        self.queue_config(send);
+    }
+
     fn tune_ui(&mut self, ui: &mut egui::Ui) {
         let mut send: Vec<(u16, u32)> = Vec::new();
         let row = |ui: &mut egui::Ui, label: &str, val: &mut i32,
@@ -5352,19 +5324,15 @@ impl Session {
         };
         // ★生の CONFIG レジスタは詳細送り。値そのものは保持したままなので、
         //   send all・自動調整・プロファイル復元は従来どおり効く。
-        if self.show_advanced {
-            row(ui, "vbp", &mut self.tune_vbp, 0, 400,
-                protocol::CFG_KEY_VBP, &mut send);
-        }
+        row(ui, "vbp", &mut self.tune_vbp, 0, 400,
+            protocol::CFG_KEY_VBP, &mut send);
         // 入力欄の範囲は固定にする。DragValue は範囲外の値を黙って書き換えて
         // 保持するので、上限を pll_div から動的に決めると、読み戻しや pll_div の
         // 変更のたびに hs_offset が勝手に動き、それが送信されてしまった
         // (実機で hs_offset が 160→607 に化けた)。
         // 実際の上限(pll_div/2)は gateware 側で守られるので、ここでは警告に留める。
-        if self.show_advanced {
-            row(ui, "hs_offset", &mut self.tune_hs_offset, 0, 2304,
-                protocol::CFG_KEY_HS_OFFSET, &mut send);
-        }
+        row(ui, "hs_offset", &mut self.tune_hs_offset, 0, 2304,
+            protocol::CFG_KEY_HS_OFFSET, &mut send);
         let hs_max = (self.tune_pll_divide / 2).max(1);
         if self.tune_hs_offset >= hs_max {
             ui.colored_label(
@@ -5400,10 +5368,8 @@ impl Session {
                 self.tune_pll_divide = ht;
             }
         }
-        if self.show_advanced {
-            row(ui, "pll_div", &mut self.tune_pll_divide, pll_min, 2304,
-                protocol::CFG_KEY_PLL_DIVIDE, &mut send);
-        }
+        row(ui, "pll_div", &mut self.tune_pll_divide, pll_min, 2304,
+            protocol::CFG_KEY_PLL_DIVIDE, &mut send);
         if pll_locked {
             ui.colored_label(
                 theme::OK,
@@ -5495,13 +5461,14 @@ impl Session {
                 }
             }
             });
-        // ★**通常時に出すのは「映像ソースの選択」と「画調」まで。**
-        //   ここから下は、値の意味が分かっている人が問題を追うときの道具:
+        // ここから下は、値の意味が分かっている人が問題を追うときの道具:
         //   生Yの直視、フィールドの織り込み、帯域と引き換えの調整(全ライン送信/
-        //   間引き/帯域制限/位相)、基板ごとの細ゲイン校正、同期の切り方、
+        //   帯域制限/位相)、基板ごとの細ゲイン校正、同期の切り方、
         //   ボードからの読み戻し、フルスキャン、send all。
-        //   簡易スキャンはパネル最上部にあるので、ここが畳まれていても困らない。
-        if self.show_advanced {
+        // ★**詳細トグルの奥にはしまわない。** このページ自体が「上級」なので、
+        //   開いた人には全部見せる(以前は「調査用の数値と細かい設定を出す」が
+        //   既定オフで、開いても大半が隠れていた)。
+        {
             // 復調前の生Yをそのまま見る。**artefactの出所を分ける道具。**
             //
             // 「線が二重に見える」「縞が出る」が復調由来なのか、それより前(信号そのもの、
@@ -5678,68 +5645,7 @@ impl Session {
                            if self.tune_full_line { 1 } else { 0 }));
                 self.mark_settings_dirty();
             }
-            // フレーム間引き。受信が追いつかない機械での保険。
-            // 映像だけを間引き、音声は間引かないので、音の途切れが減る。
-            ui.horizontal(|ui| {
-                ui.monospace("間引き");
-                let mut n = self.frame_skip() as i32;
-                if ui.add(egui::DragValue::new(&mut n).range(0..=7))
-                    .on_hover_text("映像を何フレームに1回にするか。0=毎フレーム、\n\
-                                    1=2フレームに1回(帯域とfpsが半分)。\n\
-                                    音声は間引かないので、映像を減らすと\n\
-                                    音の途切れも減ります。\n\
-                                    この設定はボードではなくこの Viewer のもので、\n\
-                                    ボードを掴むたびに書き込みます")
-                    .changed()
-                {
-                    // 手で変えたら自動は外す(0 に戻したら、また取りこぼせば落とす)
-                    self.auto_skipped = false;
-                    self.tune_frame_skip = n as u8;
-                    send.push((protocol::CFG_KEY_FRAME_SKIP, self.frame_skip_cfg()));
-                }
-                ui.monospace(self.frame_skip_label());
-                if self.auto_skipped {
-                    ui.label(egui::RichText::new("自動").color(theme::AMBER));
-                }
-            });
-            // 1行おきに送る(擬似インターレース)。間引きでは瞬間の帯域が減らない
-            ui.horizontal(|ui| {
-                if ui.checkbox(&mut self.tune_line_alt, "1行おきに送る(擬似インターレース)")
-                    .on_hover_text("フレームごとに偶数ライン・奇数ラインを交互に送り、\n\
-                                    前のフレームの行と織り込んで表示します。\n\
-                                    間引きはフレームの数を減らすだけで、送るフレームの\n\
-                                    中では1ラインが同じ速さで来るため、1280x1024 の\n\
-                                    ように1ラインが速い信号では横縞が残ります。\n\
-                                    こちらは瞬間の帯域を半分にします。\n\
-                                    動きの速い所は1行おきに食い違って見えます。\n\
-                                    本物のインターレースの信号では効きません")
-                    .changed()
-                {
-                    send.push((protocol::CFG_KEY_LINE_ALT, self.tune_line_alt as u32));
-                }
-            });
-            // インターレースのときだけ、対(2フィールドずつ)かフィールド単位かを選ぶ
-            if self.frame_skip() > 0 && self.interlaced() {
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    let mut pairs = !self.frame_skip_fields;
-                    if ui.checkbox(&mut pairs, "2フィールドずつ")
-                        .on_hover_text("インターレースでは連続する2フィールドを組にして\n\
-                                        送り、組ごとに間引きます(織り込みが崩れない)。\n\
-                                        外すとフィールドを1枚ずつ数えるので fps は倍に\n\
-                                        なりますが、片方の極性のフィールドしか届かず\n\
-                                        縦の解像度が半分になります")
-                        .changed()
-                    {
-                        self.frame_skip_fields = !pairs;
-                        send.push((protocol::CFG_KEY_FRAME_SKIP, self.frame_skip_cfg()));
-                    }
-                    if self.frame_skip_pair_unsupported() {
-                        ui.label(egui::RichText::new("ゲートウェアが未対応(1枚ずつ間引かれます)")
-                            .size(11.0).color(theme::AMBER));
-                    }
-                });
-            }
+            // 間引き・1行おきに送るは「通信」ページへ移した(`thinning_ui`)
             ui.horizontal(|ui| {
                 ui.monospace("帯域制限");
                 let mut bw = self.tune_video_bw as i32;
@@ -7211,7 +7117,7 @@ impl App {
             cfg.board_ip = self.launcher.board_ip.clone();
         }
         self.ov.apply(&mut cfg);
-        let audio = audio_opts(&cfg);
+        let audio = audio_opts(&cfg, &self.ov);
         let mut s = Session::new(
             id, ctx, self.render_state.clone(), self.port, self.subscribe_to.clone(), mac,
             self.bind.clone(), self.no_vsync, self.decay, self.interlace_decay, audio, cfg,
@@ -7553,8 +7459,9 @@ impl Session {
         // コンポーネントは送出範囲を固定して1ラインを1パケットに収める
         self.apply_send_window();
         self.apply_video_src();
-        // 同じくパネルの外。映像が「自動」のときの音声はボードの入力系統に従う
-        self.follow_board_input_audio();
+        // 同じくパネルの外。端子ごとの割り当てと機種(またはボードの入力系統)から
+        // 鳴らす系統を決める
+        self.update_auto_audio();
         // 端子ボタンの信号表示と機種の推定に使う。パネルを開いた瞬間に分かっているように
         self.watch_signal();
         self.track_mode_switch();

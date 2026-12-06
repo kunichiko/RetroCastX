@@ -87,8 +87,7 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
         }
     }
 
-    // S/PDIF の混ぜ方は再生器より長生きする AuxCtl に置く(作り直しても消えない)
-    shared.aux.set(params.spdif.0, params.spdif.1);
+    // 鳴らす系統と音量は receiver::spawn が AudioOpts から MixCtl へ入れる
     let event_loop = EventLoop::new().unwrap();
     let shared_at_exit = shared.clone();
     let mut app = App { lat_shared: shared.clone(), lat_on: false, lat_high: photo_lat_high,
@@ -143,8 +142,6 @@ pub struct FsGeom {
     ///   保存した音量をここで掛ける。** 掛けないと再生器の既定 1.0(100%)で鳴る
     ///   (パネルから切り替えたら音量がいきなり上がった, 2026-10-13)
     pub gain: f32,
-    /// S/PDIF を混ぜるか・その音量
-    pub spdif: (bool, f32),
     /// 1フレームを何本の帯に分けて、届いたそばから出すか(0 = フレーム全体だけ)
     pub slices: u32,
     /// コンポーネント(Pr/Y/Pb を RGB に直す)か。★**ウィンドウ表示では UI が
