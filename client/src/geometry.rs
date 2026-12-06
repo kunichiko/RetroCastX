@@ -255,6 +255,26 @@ pub fn fit_mon_fill(p: &render::Params, fill: f32) -> Option<[f32; 4]> {
           (y1 - y0) / fill, 0.5 - (y0 + y1) * 0.5])
 }
 
+/// 自動で合わせてよい絵の範囲か(`autofit_tick`)。
+///
+/// ★**絵の一部だけに合わせない。** 暗い場面の明るい塊に合わせると管面が縮むので、
+///   ライン・フレームの半分以上を占めるまで待つ(実際の有効期間はどの機種も 7〜9 割)。
+/// ★**ライン・フレームのほぼ全体を占める範囲にも合わせない。** 帰線期間に絵は無いので
+///   実際にはありえない。モードの切り替えの途中(PLL や同期が落ち着く前の崩れた絵)に
+///   こうなり、`[1.111, 0, 1.111, 0]`(1周期まるごとを 90% に収める値)で合わせて
+///   そのまま居座っていた(OUTLAW の採取で 4 回、2026-12-06)。いちばん広い実在の
+///   モードでも縦 96%(SVGA の 800x600@56、600/625)なので、98% 以上は待つ
+pub fn autofit_ready(p: &render::Params) -> bool {
+    const MIN: f32 = 0.5;
+    const MAX: f32 = 0.98;
+    if p.htotal == 0 || p.vtotal <= 0.0 {
+        return false;
+    }
+    let fw = p.act_w as f32 / p.htotal as f32;
+    let fh = p.act_h as f32 / p.vtotal;
+    (MIN..MAX).contains(&fw) && (MIN..MAX).contains(&fh)
+}
+
 /// 2つの矩形 (x, y, w, h) を合わせた範囲。幅か高さが 0 の方は無いものとする。
 pub fn union_rect(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
     let empty = |r: (u32, u32, u32, u32)| r.2 == 0 || r.3 == 0;
@@ -367,6 +387,30 @@ mod tests {
         assert_eq!(union_rect(span, (0, 0, 0, 0)), span);
         // ずれた2つは両端を取る
         assert_eq!(union_rect((10, 10, 100, 50), (50, 0, 100, 40)), (10, 0, 140, 60));
+    }
+
+    /// 自動で合わせるのは、絵がライン・フレームの半分以上で、ほぼ全体ではないとき。
+    /// 切り替えの途中に1周期まるごとが絵とみなされた範囲では合わせない
+    #[test]
+    fn autofit_waits_for_plausible_picture() {
+        let p = |act_w, act_h| render::Params {
+            htotal: 896, vtotal: 512.0, act_w, act_h, ..Default::default()
+        };
+        // PC-8801 の 640x200(2スロット/ライン)
+        assert!(autofit_ready(&p(640, 400)));
+        // 1周期まるごと(切り替えの途中に出た [1.111, 0, 1.111, 0] の元)
+        assert!(!autofit_ready(&p(896, 512)));
+        assert!(!autofit_ready(&p(640, 512)));
+        assert!(!autofit_ready(&p(896, 400)));
+        // 暗い場面の明るい塊
+        assert!(!autofit_ready(&p(300, 400)));
+        // いちばん縦に広い実在のモード(800x600@56: 600/625 = 96%)は合わせる
+        let svga = render::Params {
+            htotal: 1024, vtotal: 625.0, act_w: 800, act_h: 600, ..Default::default()
+        };
+        assert!(autofit_ready(&svga));
+        // モード未受信
+        assert!(!autofit_ready(&render::Params::default()));
     }
 
     /// 測れていない(モード未受信・暗い場面の小さな塊)なら動かさない。

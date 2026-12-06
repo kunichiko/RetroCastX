@@ -3966,11 +3966,9 @@ impl Session {
         if std::time::Instant::now() < at || self.auto.is_some() {
             return;
         }
+        // 絵の一部やフレーム全体(切り替えの途中)には合わせず、落ち着くまで待つ
         let p = self.render_params();
-        if p.htotal == 0 || p.vtotal <= 0.0
-            || (p.act_w as f32) < p.htotal as f32 * 0.5
-            || (p.act_h as f32) < p.vtotal * 0.5
-        {
+        if !geometry::autofit_ready(&p) {
             return;
         }
         if let Some(m) = geometry::fit_mon_fill(&p, geometry::FIT_FILL) {
