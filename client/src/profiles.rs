@@ -446,6 +446,7 @@ const REGS_X68000: InputRegs = &[
     //   実測(24kHz 1024x848)の織り込みのずれ: 0x08 → 4.6〜5.0 / 0x09 → 1.39〜1.44
     (proto::CFG_KEY_SYNC_CTL2, 0x09, "★VSOUTを同期セパレータ直結(フィールドごと)"),
     (proto::CFG_KEY_NO_RAW_PHASE, 0, "生同期(HSYNC_A/VSYNC_A)が実際に来るので使う"),
+    (proto::CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない(V を分離しない)"),
     (proto::CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定。8fscで776、MSXで579)"),
     (proto::CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側に戻す)"),
 ];
@@ -487,9 +488,16 @@ const REGS_ARCADE_CSYNC: InputRegs = &[
     (proto::CFG_KEY_PIXFMT, proto::PIXFMT_RGB555 as u32, "伝送はRGB555"),
     (proto::CFG_KEY_FIELD_INVERT, 0, "フィールド極性は既定(ノンインターレース)"),
     (proto::CFG_KEY_SYNC_CTL2, 0x09, "VSOUTを同期セパレータ直結(実機で確認した値)"),
-    // ★生同期の位相はフィールド極性にしか使わない。HSYNC_A に来ているのは複合同期で、
-    //   VSYNC_A には何も来ないので、生同期の測定は意味を持たない
-    (proto::CFG_KEY_NO_RAW_PHASE, 1, "★生のVSYNCは来ない(HSYNCに複合同期)ので使わない"),
+    // ★**生HSYNC に来た複合同期から、FPGA が V を分離して生VSYNC の代わりにする**
+    //   (key 0x6F、gw-v1.9.0 以降)。VSYNC_A には何も来ないので、これが無いと
+    //   インターレースの判定(il_raw)も上下の決定(D)も材料が無い。そのうえ TVP の
+    //   P/I 検出はこの経路のインターレースを progressive と誤答する
+    //   (2026-12-06、OUTLAW の MSX2 424 で EQ / XOR とも 0x57=0x21)。
+    //   分離した V を使うので、生同期の位相は「使う」(no_raw_phase=0)。
+    //   古いゲートウェアは 0x6F を黙って捨てるが、そのときは生VSYNC が来ないので
+    //   raw の分岐に入らず、従来と同じ動きになる
+    (proto::CFG_KEY_NO_RAW_PHASE, 0, "生同期を使う(V は複合同期から分離する)"),
+    (proto::CFG_KEY_RAW_CSYNC, 1, "★生HSYNC の複合同期から V を分離する"),
     (proto::CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定)"),
     (proto::CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側に戻す)"),
 ];
@@ -524,6 +532,7 @@ const REGS_MSX: InputRegs = &[
     (proto::CFG_KEY_SYNC_CTL2, 0x08, "TVP既定のまま(MSXでは未実測)"),
     (proto::CFG_KEY_NO_RAW_PHASE, 1,
      "★CSYNCをSOGで受けるので生同期は繋がらない。浮いた同期入力の自己発振を使わない"),
+    (proto::CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない(V を分離しない)"),
     (proto::CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定。8fscで776、MSXで579)"),
     (proto::CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側に戻す)"),
 ];
@@ -564,6 +573,7 @@ const REGS_COMPOSITE: InputRegs = &[
     (proto::CFG_KEY_SYNC_CTL2, 0x08, "TVP既定のまま(この方式では未実測)"),
     (proto::CFG_KEY_NO_RAW_PHASE, 1,
      "★生同期は繋がらない(J5にはY/Cしか無い)。浮いた同期入力の自己発振を使わない"),
+    (proto::CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない(V を分離しない)"),
 ];
 
 /// S端子: J5(2x4)の Gin1 = Y / Rin1 = C、SOGin1 へ Y から分岐
@@ -615,6 +625,7 @@ const REGS_SVIDEO: InputRegs = &[
     (proto::CFG_KEY_SYNC_CTL2, 0x08, "TVP既定のまま(この方式では未実測)"),
     (proto::CFG_KEY_NO_RAW_PHASE, 1,
      "★生同期は繋がらない(J5にはY/Cしか無い)。浮いた同期入力の自己発振を使わない"),
+    (proto::CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない(V を分離しない)"),
 ];
 
 /// コンポーネント(YPbPr): 小亀基板の黄(Y)/青(Pb)/赤(Pr)。
@@ -659,6 +670,7 @@ const REGS_COMPONENT: InputRegs = &[
     (proto::CFG_KEY_FIELD_INVERT, 0, "フィールド極性は既定(未実測)"),
     (proto::CFG_KEY_SYNC_CTL2, 0x08, "TVP既定のまま(未実測)"),
     (proto::CFG_KEY_NO_RAW_PHASE, 1, "★生同期は繋がらない(小亀基板には同期線が無い)"),
+    (proto::CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない(V を分離しない)"),
 ];
 
 /// 実測で裏を取れているのは x68000 と msx。
@@ -2380,7 +2392,8 @@ mod tests {
 
     /// Mappy 系(18.432MHz/3、htotal 384)の実測 fH 16.000kHz は、15ピンで
     /// アーケードと推定され、TVP の下限 12MHz を満たす 2倍の 768 に落ちる。
-    /// 入力設定は HSYNC の複合同期から V を分離する 4線(0x53)で、生同期は使わない。
+    /// 入力設定は HSYNC の複合同期から V を分離する 4線(0x53)で、V は FPGA が
+    /// 生HSYNC の複合同期から分離する(key 0x6F)。
     ///
     /// 逆に、ほかの機種の実測 fH をアーケードが横取りしないこと。
     #[test]
@@ -2390,7 +2403,9 @@ mod tests {
         assert_eq!((c.htotal, c.pll_divide, c.oversample), (384, 768, 2));
         let reg = |k| p.input_regs.iter().find(|(kk, _, _)| *kk == k).map(|(_, v, _)| *v);
         assert_eq!(reg(proto::CFG_KEY_SYNC_CTL), Some(SYNC_4WIRE));
-        assert_eq!(reg(proto::CFG_KEY_NO_RAW_PHASE), Some(1));
+        // V は生HSYNC の複合同期から分離する(4線は VSYNC のピンに何も来ない)
+        assert_eq!(reg(proto::CFG_KEY_RAW_CSYNC), Some(1));
+        assert_eq!(reg(proto::CFG_KEY_NO_RAW_PHASE), Some(0));
         for fh in [31499.0, 24699.0, 15980.0, 15699.0, 15734.0, 31469.0] {
             if let Some((p, _)) = best_over_all(fh) {
                 assert_ne!(p.key, "arcade_csync", "fH={fh} をアーケードが横取りした");

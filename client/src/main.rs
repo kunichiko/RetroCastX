@@ -1592,6 +1592,8 @@ struct Session {
     /// 生同期(TTL)の位相をフィールド極性に使わないか。0=使う / 1=使わない。
     /// 生同期を繋がない方式では 1(浮いた同期入力の自己発振で raw_ok が誤って立つ)。
     tune_no_raw_phase: i32,
+    /// 1 = 生HSYNC の複合同期から V を分離する(CONFIG 0x6F)
+    tune_raw_csync: i32,
     /// lines/frame などの読み出し専用ステータスを次に問い合わせる時刻。
     /// これらは**変化する値**なので、tune 値と違って繰り返し取り直す。
     stat_get_at: Option<std::time::Instant>,
@@ -1904,6 +1906,7 @@ impl Session {
             tune_sog_vth: 400,
             tune_field_invert: 0,
             tune_no_raw_phase: 0,
+            tune_raw_csync: 0,
             stat_get_at: None,
             tune_pixfmt: protocol::PIXFMT_RGB555 as i32,
             tune_gain_g: 61,
@@ -3785,7 +3788,7 @@ impl Session {
     }
 
     /// 実行時に調整できるキーの一覧。読み戻しと表示の同期に使う
-    const TUNE_KEYS: [u16; 16] = [
+    const TUNE_KEYS: [u16; 17] = [
         protocol::CFG_KEY_VBP,
         protocol::CFG_KEY_HS_OFFSET,
         protocol::CFG_KEY_PLL_DIVIDE,
@@ -3802,6 +3805,7 @@ impl Session {
         protocol::CFG_KEY_SOG_VTH,
         protocol::CFG_KEY_FIELD_INVERT,
         protocol::CFG_KEY_NO_RAW_PHASE,
+        protocol::CFG_KEY_RAW_CSYNC,
     ];
 
     /// ボードの現在値を表示へ反映する。
@@ -4173,6 +4177,7 @@ impl Session {
             protocol::CFG_KEY_SOG_VTH => self.tune_sog_vth = (val as i32).min(65535),
             protocol::CFG_KEY_FIELD_INVERT => self.tune_field_invert = (val != 0) as i32,
             protocol::CFG_KEY_NO_RAW_PHASE => self.tune_no_raw_phase = (val != 0) as i32,
+            protocol::CFG_KEY_RAW_CSYNC => self.tune_raw_csync = (val != 0) as i32,
             _ => {}
         }
     }
@@ -5797,6 +5802,21 @@ impl Session {
                  誤って立つ。すると**存在しない同期の位相**でフィールド極性が決まり、\n\
                  両フィールドが同じスロットに交互に上書きされて絵が1ライン震える。\n\
                  ONにすると SOGOUT の位相(lowmax が正常なら健全)を使う");
+            ui.horizontal(|ui| {
+                ui.monospace("  csync  ");
+                let mut cs = self.tune_raw_csync != 0;
+                if ui.checkbox(&mut cs, "HSYNC の複合同期から V を分離する").changed() {
+                    self.tune_raw_csync = cs as i32;
+                    send.push((protocol::CFG_KEY_RAW_CSYNC, cs as u32));
+                }
+            })
+            .response
+            .on_hover_text(
+                "入力3で HSYNC に複合同期を入れる機種(4線)ではONにする。\n\
+                 VSYNC のピンに何も来ないので、FPGA が HSYNC の複合同期から V を\n\
+                 取り出して生VSYNC の代わりにする。TVP がインターレースを\n\
+                 progressive と誤答しても、これで織り込める。\n\
+                 分離できているかは il の csync で見る(gw-v1.9.0 以降)");
             // TVP自身が数えた lines/frame。**閾値掃引の合否はここで見る。**
             // 変化する値なので tune 値と違って繰り返し取り直す。
             {
@@ -5856,8 +5876,8 @@ impl Session {
                     let bit = |b: u32| if il & (1 << b) != 0 { "1" } else { "0" };
                     ui.horizontal(|ui| {
                         ui.monospace(format!(
-                            "  il: raw{} rawok{} P/I{} frame{} D{}",
-                            bit(0), bit(1), bit(2), bit(3), bit(4)))
+                            "  il: raw{} rawok{} P/I{} frame{} D{} csync{}",
+                            bit(0), bit(1), bit(2), bit(3), bit(4), bit(6)))
                             .on_hover_text(
                                 "捕捉側がフィールド極性を決める材料(key 0x2D)。\n\
                                  raw   = 生VSYNCの半ライン位相が交互か\n\
@@ -5866,7 +5886,9 @@ impl Session {
                                  frame = TVPのvtotalが2フィールドを覆っているか\n\
                                  D     = 上下を「生VSYNC → 行の数え直し」の時間で決めているか\n\
                                  (VSOUT がフィールドごとに来るインターレースで 1。\n\
-                                  古いゲートウェアでは常に0)");
+                                  古いゲートウェアでは常に0)\n\
+                                 csync = HSYNC の複合同期から V を分離できているか\n\
+                                 (csync の設定がONのときだけ。gw-v1.9.0 以降)");
                     });
                 }
                 // sog_ok の材料。**飽和(65535)しているとSOG経路の極性判定が丸ごと落ちる。**
