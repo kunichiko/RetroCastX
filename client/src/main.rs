@@ -2182,8 +2182,7 @@ impl Session {
         self.stash_geometry();
         if !self.mode_key.is_empty() {
             let k = self.mode_key.clone();
-            self.modes.insert(k, [self.crop[0], self.crop[1], self.crop[2],
-                                  self.crop[3], self.rotate, self.tune_phase as u32]);
+            self.store_mode(k);
         }
         let due = self
             .settings_dirty
@@ -3820,6 +3819,14 @@ impl Session {
         Some(format!("{fh}_{}_{}", m.vtotal, m.htotal))
     }
 
+    /// いまの切り出し・回転をモード `key` へしまう。6つ目(位相)は前の値のまま
+    /// (位相は `band_pll` が持つ。`follow_mode` のコメント)
+    fn store_mode(&mut self, key: String) {
+        let ph = self.modes.get(&key).map_or(16, |v| v[5]);
+        self.modes.insert(key, [self.crop[0], self.crop[1], self.crop[2],
+                                self.crop[3], self.rotate, ph]);
+    }
+
     /// モードが変わったら、いまの切り出し・回転を旧モードへ保存し、
     /// 新モードの値を復元する。未知のモードでは切り出しを解除する
     /// (別モードの座標で切り出すと絵が切れるため)。
@@ -3837,7 +3844,17 @@ impl Session {
         //   実測では乱れは1秒ほど続いたので、それより長く待つ。
         //
         //   ★**遅れても実害は小さい。** 映像そのものは MODE パケットに即座に
-        //     追従する。ここで遅れるのは切り出し・回転・位相の復元だけ。
+        //     追従する。ここで遅れるのは切り出し・回転の復元だけ。
+        //
+        // ★**位相はここでは戻さない(機種 × 帯域の `band_pll` だけが持つ)。**
+        //   以前はここでも位相をモードごとに覚えて戻していたので、位相の置き場が
+        //   2つあった。機種を替えると `follow_band` がすぐ新しい機種の位相を出すが、
+        //   モードのキーは測った htotal から作るので2秒遅れて替わる。その間に
+        //   新しい機種の位相を古いモードへしまい、2秒後にはそれを戻して
+        //   `band_pll` の値を上書きしていた。読み込んだ値と違うので「合わせた値」
+        //   として保存され、X68000 ↔ VGA互換を往復するだけで SVGA が「カスタム」に
+        //   なった(位相 16 と 17 が交互に入れ替わっていた、2026-12-06 実機)。
+        //   設定ファイルの6つ目(位相)の欄は古い版のために残し、触らない
         const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
         match &self.pending_mode {
             Some((k, since)) if *k == key => {
@@ -3853,19 +3870,12 @@ impl Session {
         self.pending_mode = None;
         if !self.mode_key.is_empty() {
             let old = self.mode_key.clone();
-            self.modes.insert(old, [self.crop[0], self.crop[1], self.crop[2],
-                                    self.crop[3], self.rotate, self.tune_phase as u32]);
+            self.store_mode(old);
         }
         match self.modes.get(&key) {
             Some(v) => {
                 self.crop = [v[0], v[1], v[2], v[3]];
                 self.rotate = v[4].min(3);
-                // 位相はモードごとに最適値が違うので、復元したらボードへ送り直す
-                let ph = (v[5].min(31)) as u8;
-                if ph != self.tune_phase {
-                    self.tune_phase = ph;
-                    self.send_cfg(protocol::CFG_KEY_PHASE, ph as u32);
-                }
             }
             None => {
                 self.crop = [0; 4];
