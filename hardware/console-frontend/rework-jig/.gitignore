@@ -1,0 +1,6 @@
+# 基板の 3D(14MB、KiCad から作り直せる。.sc にも含まれる)
+sub_v1.0.1_board.step
+# SolidCraft のバックアップ
+*.sc.bak
+# 初版の生成スクリプト(5mm 厚・追加穴なしで .sc とずれている。元データは .sc)
+drill_jig.solidcraft.json
