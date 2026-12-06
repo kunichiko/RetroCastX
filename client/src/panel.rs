@@ -1340,16 +1340,14 @@ impl Session {
             theme::align_sliders(ui);
             ui.horizontal(|ui| {
                 theme::label_col(ui, "H幅");
-                ch |= ui.add(egui::Slider::new(&mut self.mon[0], 0.2..=2.0)
-                             .fixed_decimals(3).show_value(true))
+                ch |= ui.add(mon_slider(&mut self.mon[0], 0.2..=2.0))
                     .on_hover_text("1HSYNC周期のうち管面に出る割合。\n\
                                     1.0で帰線期間まで全部見える")
                     .changed();
             });
             ui.horizontal(|ui| {
                 theme::label_col(ui, "H位置");
-                ch |= ui.add(egui::Slider::new(&mut self.mon[1], -0.5..=0.5)
-                             .fixed_decimals(3).show_value(true))
+                ch |= ui.add(mon_slider(&mut self.mon[1], -0.5..=0.5))
                     .on_hover_text("右へ動かすと絵が右へ動く。\n\
                                     信号は左右非対称(バックポーチが長い)なので、\n\
                                     0だと絵が右に寄る(負の値で左へ戻す)")
@@ -1357,15 +1355,13 @@ impl Session {
             });
             ui.horizontal(|ui| {
                 theme::label_col(ui, "V幅");
-                ch |= ui.add(egui::Slider::new(&mut self.mon[2], 0.2..=2.0)
-                             .fixed_decimals(3).show_value(true))
+                ch |= ui.add(mon_slider(&mut self.mon[2], 0.2..=2.0))
                     .on_hover_text("1VSYNC周期のうち管面に出る割合")
                     .changed();
             });
             ui.horizontal(|ui| {
                 theme::label_col(ui, "V位置");
-                ch |= ui.add(egui::Slider::new(&mut self.mon[3], -0.5..=0.5)
-                             .fixed_decimals(3).show_value(true))
+                ch |= ui.add(mon_slider(&mut self.mon[3], -0.5..=0.5))
                     .on_hover_text("右へ動かすと絵が下へ動く")
                     .changed();
             });
@@ -1715,5 +1711,34 @@ impl Session {
                 }
             }
         });
+    }
+}
+
+/// 管面のつまみ(H幅・H位置・V幅・V位置)のスライダー。
+///
+/// ★**表示しただけで値を書き換えないこと。** egui のスライダーは既定
+///   (`SliderClamping::Always`)だと、描くたびに範囲へ収めるついでに表示の桁
+///   (`fixed_decimals(3)`)へ丸めて書き戻す。機種の初期値 0.8418 が映像ページを
+///   開いただけで 0.842 になり、読み込んだ値と違うので「合わせた値」として
+///   保存され、そのモードが「カスタム」になっていた(2026-12-06)。
+///   範囲に収めるのは操作したときだけにする(`Edits`)
+fn mon_slider(v: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Slider<'_> {
+    egui::Slider::new(v, range)
+        .fixed_decimals(3)
+        .show_value(true)
+        .clamping(egui::SliderClamping::Edits)
+}
+
+#[cfg(test)]
+mod mon_slider_tests {
+    use super::*;
+
+    #[test]
+    fn drawing_does_not_round_the_value() {
+        let mut v: f32 = 0.8418;
+        egui::__run_test_ui(|ui| {
+            ui.add(mon_slider(&mut v, 0.2..=2.0));
+        });
+        assert_eq!(v, 0.8418);
     }
 }
