@@ -154,6 +154,7 @@ _CVBS_TIMING = [
     #   自己発振して raw_ok が誤って立つと、存在しない同期の位相でフィールド極性が
     #   決まり、両フィールドが同じスロットに交互に上書きされて絵が1ライン震える
     (proto.CFG_KEY_NO_RAW_PHASE, 1, "★生同期は繋がらない(J5はY/Cのみ)"),
+    (proto.CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない"),
 ]
 
 # コンポジットのクランプ開始(reg 05h)。根拠は MODES["composite"] の注記。
@@ -173,6 +174,7 @@ MODES = {
             (proto.CFG_KEY_PLL_DIVIDE, 1104, "起点=31kHzのhtotal(Viewerが上書きする)"),
             (proto.CFG_KEY_PLL_CTL, 0x18, "ICP = 40×75/1104 = 2.7 → 3"),
             (proto.CFG_KEY_NO_RAW_PHASE, 0, "生同期が実際に来るので極性判定に使う"),
+            (proto.CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない"),
             (proto.CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定)"),
             (proto.CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側)"),
         ] + _RGB_ANALOG,
@@ -192,9 +194,10 @@ MODES = {
             # Mappy 系 htotal 384(18.432MHz/3 = 6.144MHz)は TVP の下限 12MHz 未満なので2倍
             (proto.CFG_KEY_PLL_DIVIDE, 768, "起点=htotal 384 の2倍(Viewerが上書きする)"),
             (proto.CFG_KEY_PLL_CTL, 0x20, "ICP = 40×75/768 = 3.9 → 4"),
-            # 生同期の位相はフィールド極性にしか使わない。HSYNC_A は複合同期で、
-            # VSYNC_A には何も来ないので使わない
-            (proto.CFG_KEY_NO_RAW_PHASE, 1, "★生のVSYNCは来ない(HSYNCに複合同期)"),
+            # VSYNC_A には何も来ないので、FPGA が HSYNC_A の複合同期から V を分離して
+            # 生VSYNC の代わりにする(Viewer の profiles.rs の REGS_ARCADE_CSYNC と同じ)
+            (proto.CFG_KEY_NO_RAW_PHASE, 0, "生同期を使う(V は複合同期から分離する)"),
+            (proto.CFG_KEY_RAW_CSYNC, 1, "★生HSYNC の複合同期から V を分離する(gw-v1.9.0 以降)"),
             (proto.CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定)"),
             (proto.CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側)"),
         ] + _RGB_ANALOG,
@@ -227,6 +230,7 @@ MODES = {
             # ★生同期は繋がらない。未接続のシュミットバッファ入力が自己発振して
             #   raw_ok が誤って立つと、存在しない同期の位相で極性が決まる
             (proto.CFG_KEY_NO_RAW_PHASE, 1, "★生同期は繋がらない(CSYNCをSOGで受ける)"),
+            (proto.CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない"),
             (proto.CFG_KEY_SOG_VTH, 400, "垂直ブロードパルスの検出閾値(既定)"),
             (proto.CFG_KEY_KOKAME_SEL, 0, "小亀基板は使わない(既定のコンポジット側)"),
         ] + _RGB_ANALOG,
@@ -332,6 +336,7 @@ MODES = {
             (proto.CFG_KEY_GAIN_R, 0, "ファインゲイン1.000倍"),
             (proto.CFG_KEY_PIXFMT, proto.PIXFMT_RGB888, "★3チャンネル8bit"),
             (proto.CFG_KEY_NO_RAW_PHASE, 1, "★生同期は繋がらない(小亀基板には同期線が無い)"),
+            (proto.CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない"),
         ],
     },
 }
