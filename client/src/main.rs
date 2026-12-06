@@ -3982,6 +3982,11 @@ impl Session {
             //   (2026-12-05)。モードに入るたびに合わせ直す
             self.mon_loaded = m;
             self.mon_autofit = None;
+            // 自動で合わせた値は保存しないので、機種の初期値へ写すときに拾えるよう
+            // ログに残す(profiles.rs の presets と同じ書き方)
+            eprintln!("[{:7}] 自動で合わせた管面 {}.{} = [{:.4}, {:.4}, {:.4}, {:.4}]",
+                      receiver::log_ms(), self.geo_prof,
+                      geometry::key_to_str(self.mon_key), m[0], m[1], m[2], m[3]);
             self.toasts.info("初期値の無いモードなので、映っている絵に管面を合わせました");
         }
     }
