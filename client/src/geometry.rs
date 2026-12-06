@@ -91,11 +91,6 @@ pub fn fv_hz(m: &Mode) -> Option<u32> {
         .then(|| (m.vfreq_mhz_x1000 as f64 / 1000.0).round() as u32)
 }
 
-/// いまの MODE で管面を引くキー(帯域 × 垂直周波数、取れなければ帯域だけ)
-pub fn mode_key_of(band: u32, m: &Mode) -> u32 {
-    fv_hz(m).map_or(band, |f| band_fv_key(band, f))
-}
-
 /// NTSC の1ライン[µs]と1フレームのライン数(管面を時間で決めるとき)
 pub const NTSC_LINE_US: f32 = 63.556;
 pub const NTSC_LINES: f32 = 525.0;
@@ -161,30 +156,6 @@ pub fn slot_k(m: Option<&Mode>) -> u32 {
     match m {
         Some(m) if m.mflags & 0x0001 != 0 => 1,
         _ => 2,
-    }
-}
-
-/// vtotal の平滑。262/263 の交互は正常なので平均を使う。モードが変わったら即座に飛ばす
-#[derive(Default)]
-pub struct VtotalSmoother {
-    value: f32,
-    mode_id: Option<u16>,
-    last: Option<std::time::Instant>,
-}
-
-impl VtotalSmoother {
-    pub fn update(&mut self, m: Option<&Mode>) -> f32 {
-        let now = std::time::Instant::now();
-        let dt = self.last.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32());
-        self.last = Some(now);
-        let raw = m.map_or(0.0, |m| (m.vtotal as u32 * slot_k(Some(m))) as f32);
-        let id = m.map(|m| m.mode_id as u16);
-        let reset = id != self.mode_id;
-        self.value = render::smooth_vtotal(self.value, raw, reset, dt);
-        if raw > 0.0 {
-            self.mode_id = id;
-        }
-        self.value
     }
 }
 
@@ -447,8 +418,6 @@ mod tests {
         let il = mode(1, 525);
         assert_eq!(slot_k(Some(&il)), 1);
         assert_eq!(params(Some(&il), 525.0, (0, 0, 0, 0), &i).vbp, 30);
-        let mut s = VtotalSmoother::default();
-        assert_eq!(s.update(Some(&p)), 1136.0);
     }
 
     /// コンポジットの管面の形は、初期の窓をビデオデッキと同じ 1.274 で映す形。
