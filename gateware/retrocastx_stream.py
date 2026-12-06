@@ -761,6 +761,10 @@ class RetroCastXStreamer(LiteXModule):
         #     123.59MHz まで落ちて要求125MHzを割った**。こちらは既に式の中にある
         #     信号を定数0から実信号にするだけなので、論理段数が増えない。
         self.cfg_no_raw_phase = Signal()                          # key 0x6A
+        # 1 で生HSYNC の複合同期から V を FPGA で分離し、生VSYNC の代わりに使う。
+        # 入力3で HSYNC に複合同期を受ける機種(4線、reg 0Eh 0x53)用。
+        # 理由は retrocastx_capture.py の同名信号のコメント
+        self.cfg_raw_csync = Signal()                             # key 0x6F
         # TVPのステータス 38h(bit5=P/I detect)。上位から供給される読み出し専用
         self.stat_lpf_hi    = Signal(8)
         # TVP自身が測った値。**キャプチャロジックに依存しない絶対値**なので、
@@ -952,6 +956,9 @@ class RetroCastXStreamer(LiteXModule):
                     If((cfg_target == 0) & (cfg_key == 0x6A),
                         self.cfg_no_raw_phase.eq(rx.data[0]),
                     ),
+                    If((cfg_target == 0) & (cfg_key == 0x6F),
+                        self.cfg_raw_csync.eq(rx.data[0]),
+                    ),
                     If((cfg_target == 0) & (cfg_key == 0x53),
                         self.cfg_postcoast.eq(rx.data[:8]),
                     ),
@@ -1047,6 +1054,7 @@ class RetroCastXStreamer(LiteXModule):
             0x64: reply_mux.eq(self.cfg_sog_vth),
             0x66: reply_mux.eq(self.cfg_field_invert),
             0x6A: reply_mux.eq(self.cfg_no_raw_phase),
+            0x6F: reply_mux.eq(self.cfg_raw_csync),
         }
         # S/PDIF(source 2)の診断。定数レートのアナログ2系統と違い、ここだけ
         # gateware の実測値なので、0 かどうかで「生きているか」が分かる。
@@ -1089,6 +1097,7 @@ class RetroCastXStreamer(LiteXModule):
                 0x2C: reply_mux.eq(capture.meas_lines_raw),
                 # インターレース判定の内訳。bit0=生位相が交互 bit1=生同期OK
                 # bit2=TVPのP/I検出 bit3=TVPのvtotalが2フィールド分
+                # bit6=生HSYNC の複合同期から V を分離できている(key 0x6F)
                 0x2D: reply_mux.eq(capture.stat_il),
                 # 生VSYNC → TVPのVSOUT の時間 D[pixクロック]。インターレースでは
                 # 2つの値を交互に取り、D が大きいフィールドが下(bit5 of 0x2D)
@@ -2622,6 +2631,7 @@ class RetroCastXStream(SoCMini):
                 self.capture.cfg_sog_vth.eq(self.streamer.cfg_sog_vth),
                 self.capture.cfg_field_invert.eq(self.streamer.cfg_field_invert),
                 self.capture.cfg_no_raw_phase.eq(self.streamer.cfg_no_raw_phase),
+                self.capture.cfg_raw_csync.eq(self.streamer.cfg_raw_csync),
                 # S/PDIF デコーダの内部状態(停止の切り分け用)
                 self.streamer.stat_mac_info.eq(Cat(self.status.mac_valid,
                                                    self.status.mac_alt,

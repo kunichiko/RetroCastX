@@ -192,6 +192,24 @@ class TvpCapture(Module):
         #   **存在しない同期の位相でフィールド極性が決まってしまう**。
         #   詳細は retrocastx_stream.py の同名信号のコメント。
         self.cfg_no_raw_phase  = Signal()
+        # 1 で「生HSYNC に複合同期が来ている」とみなし、V を FPGA で分離して
+        # 生VSYNC の代わりに使う(key 0x6F)。既定0=生VSYNC のピンを使う。
+        #
+        # ★**入力3で HSYNC に複合同期を受ける機種(アーケード、4線 = reg 0Eh 0x53)
+        #   のためのもの。** VSYNC のピンには何も来ないので、生同期からの
+        #   インターレース判定(il_raw)も上下の決定(D)も材料が無い。そのうえ TVP の
+        #   P/I 検出(38h bit5)はこの経路のインターレースを progressive と誤答する
+        #   (2026-12-06 実機、OUTLAW の MSX2 424。EQ でも XOR でも 0x57=0x21)。
+        #   織り込みが止まり、絵が1ライン上下に揺れた。
+        #   一方 TVP の VSOUT の位相(0x20)は 366/1051 を交互に取っていて、信号には
+        #   半ラインのずれがちゃんとあった。生HSYNC には複合同期がそのまま来ている
+        #   (fH が EQ では等化パルスのぶん 16239Hz、XOR では 15699Hz)ので、
+        #   垂直区間の長い Low を見つければ V の位置が分かる。
+        #   OSSC も TVP の P/I は使わず、FPGA で位相の交互から判定している。
+        self.cfg_raw_csync     = Signal()
+        # 複合同期から分離した V(pix の1クロックパルス)。sys 側の生ライン数の
+        # 測定へ渡す。生同期の配線が無い構成では 0 のまま
+        self._cs_v             = Signal()
         # ラインごとのHSYNC周期を測るプローブ。
         #
         # 「全幅の明るい横線の直後の3行だけ、内容が2サンプル早く取り込まれる」現象の
@@ -489,6 +507,8 @@ class TvpCapture(Module):
         #   il_det が 0 だと fld_pos も in_f2 も 0 に固定されるので、**織り込みが
         #   丸ごと止まり、2つのフィールドが上下に積まれた絵になる**(実機で発生)。
         il_raw = Signal()
+        # 生HSYNC の複合同期から V を分離できているか(診断用、0x2D bit6)
+        cs_seen = Signal()
         # ★**フィールドの上下は「生VSYNC → TVPのVSOUT」の時間差 D で決める。**
         #   (VSOUT がフィールドごとに来るときだけ。下の fld_pos の説明)
         d_ph  = Signal()             # このフィールドの D が前のフィールドより大きい = 下
@@ -507,6 +527,72 @@ class TvpCapture(Module):
             # 位相が周期の端に張り付くので実機で判別できる。
             hr_edge = Signal(); vr_edge = Signal()
             self.comb += [hr_edge.eq(hr_p & ~hr), vr_edge.eq(vr_p & ~vr)]
+
+            # --- 生HSYNC の複合同期から V を分離する(cfg_raw_csync=1 のとき) ---
+            #
+            # LM1881 と同じ考え方で、**Low が 1/4 ラインより長く続いたら垂直区間**。
+            # 水平同期のパルスは1ラインの1割にも満たないが、垂直区間の Low は
+            #   EQ(等化パルス + セレーション付き) 半ライン − セレーション ≒ 0.43 ライン
+            #   XOR                                1ライン − H パルス幅
+            #   OR                                 垂直区間の全体
+            # と、どの形でも 1/4 ラインを超える。
+            #
+            # 検出した時点は V の始まりから 1/4 ライン後なので、位相はその分戻す。
+            # 1フィールドに1回だけ出すよう、検出後は HSOUT を32本数えるまで止める
+            # (垂直区間の長い Low は数本続く。HSOUT は H-PLL がコーストするので
+            # 垂直区間でも途切れない)。
+            #
+            # XOR では、V がラインの境目から始まるフィールドだけ、長い Low の始まりが
+            # H パルスの幅ぶん遅れる(H パルスと V が打ち消し合う)。2つのフィールドの
+            # 位相差は半ラインより H パルス幅だけ小さくなる(実測 584 / 半ライン 684)
+            # が、判定の窓(1/4〜3/4 ライン)には収まり、上下の順序も変わらない。
+            cs_low  = Signal(16)     # 生HSYNC の Low が続いているクロック数
+            cs_lock = Signal(6)      # 検出後に止めておく残りの HSOUT 数
+            cs_hit  = Signal()       # 長い Low を見つけた(1段目)
+            cs_x    = Signal(16)     # そのときの HSOUT 格子でのライン内位置
+            cs_v    = Signal()       # 分離した V(2段目。生VSYNC のエッジの代わり)
+            cs_pos  = Signal(16)     # V の始まりの HSOUT 格子でのライン内位置
+            cs_ph   = Signal()       # その位置がライン中央付近か
+            q_h     = Signal(16)
+            cs_age  = Signal(10)     # 最後の検出からの HSOUT 数(診断用)
+            self.comb += [
+                q_h.eq(self.cfg_hs_total[2:]),
+                cs_ph.eq((cs_pos > q_h) & (cs_pos < (self.cfg_hs_total - q_h))),
+                self._cs_v.eq(cs_v),
+            ]
+            self.sync.pix += [
+                If(~hr,
+                    If(cs_low != 0xFFFF, cs_low.eq(cs_low + 1)),
+                ).Else(
+                    cs_low.eq(0),
+                ),
+                If(hs_edge & (cs_lock != 0), cs_lock.eq(cs_lock - 1)),
+                cs_hit.eq(0),
+                # 1/4 ラインが 16 未満(周期が未設定)なら動かさない
+                If(self.cfg_raw_csync & ~hr & (cs_low == q_h) & (q_h[4:] != 0)
+                   & (cs_lock == 0),
+                    cs_hit.eq(1), cs_lock.eq(32), cs_x.eq(x),
+                ),
+                cs_v.eq(cs_hit),
+                # 診断: 直近 1024 HSOUT 以内に検出があれば「分離できている」
+                If(cs_hit,
+                    cs_age.eq(0), cs_seen.eq(1),
+                ).Elif(hs_edge,
+                    If(cs_age == 1023, cs_seen.eq(0)).Else(cs_age.eq(cs_age + 1)),
+                ),
+                If(~self.cfg_raw_csync, cs_seen.eq(0)),
+                If(cs_hit,
+                    cs_pos.eq(Mux(cs_x >= q_h, cs_x - q_h,
+                                  cs_x + self.cfg_hs_total - q_h)),
+                ),
+            ]
+            # 判定に使う V のエッジと位相。cfg_raw_csync で生VSYNC と差し替える
+            # (診断用の vs_xr と行プローブは生VSYNC のピンのまま)
+            vr_ev = Signal()
+            ph_ev = Signal()
+            self.comb += [
+                vr_ev.eq(Mux(self.cfg_raw_csync, cs_v, vr_edge)),
+            ]
             xr = Signal(16)                 # 生HSYNCからの行内カウンタ
             hs_len_r = Signal(16)
             vs_xr = Signal(16)
@@ -549,8 +635,11 @@ class TvpCapture(Module):
             # ここが落ちると織り込みが止まって絵が上下に割れるので、判定は
             # 鈍いほうがよい。12フィールド≒0.2秒でロックする。
             il_cnt = Signal(4)
-            self.sync.pix += If(vr_edge,
-                ph_raw.eq(ph_now_r),
+            # 複合同期から分離したときは、生HSYNC の格子が垂直区間で乱れる
+            # (EQ の等化パルス、XOR の反転)ので、HSOUT の格子で測った位相を使う
+            self.comb += ph_ev.eq(Mux(self.cfg_raw_csync, cs_ph, ph_now_r))
+            self.sync.pix += If(vr_ev,
+                ph_raw.eq(ph_ev),
                 # 生同期が生きているか。周期が妥当な範囲にあるかで見る。
                 #
                 # ★**「配線が無いなら周期は0か飽和値」は成り立たない。** 未接続の
@@ -558,10 +647,15 @@ class TvpCapture(Module):
                 #   実機で raw_ok=1 になった(2026-09-06、コンポジット。D-SUBに
                 #   何も繋いでいないのに立った)。生同期を使わない入力方式では
                 #   cfg_no_raw_phase=1 で下の分岐ごと外すこと。
-                raw_ok.eq((hs_len_r > 64) & (hs_len_r < 0xF000)),
+                #
+                # 複合同期から分離したときは、V を見つけたこと自体が同期のある
+                # 証拠なので立てる。この時点の生HSYNC の周期は垂直区間の中の間隔
+                # (EQ は半ライン、XOR は H パルス幅)で、窓で判定すると外れる
+                raw_ok.eq(self.cfg_raw_csync |
+                          ((hs_len_r > 64) & (hs_len_r < 0xF000))),
                 # ph_raw はこの時点ではまだ「前のフィールドの位相」なので、
-                # ph_now_r と比べれば交互かどうかが分かる
-                If(ph_now_r != ph_raw,
+                # ph_ev と比べれば交互かどうかが分かる
+                If(ph_ev != ph_raw,
                     If(il_cnt != 15, il_cnt.eq(il_cnt + 1)),
                 ).Elif(il_cnt != 0,
                     il_cnt.eq(il_cnt - 1),
@@ -600,6 +694,13 @@ class TvpCapture(Module):
             d_gt   = Signal()
             d_diff = Signal(20)
             d_s1 = Signal(); d_s2 = Signal(); d_s3 = Signal()
+            # 半ラインかどうかを見る基準の1ライン。複合同期のときは生HSYNC の周期が
+            # 垂直区間の前後で半ラインになる(EQ の等化パルス)ので、D を比べる頃の
+            # hs_len_r は当てにならない。公称周期(cfg_hs_total)を使う。
+            # 比較の入口なのでレジスタに落とす
+            d_len = Signal(16)
+            self.sync.pix += d_len.eq(Mux(self.cfg_raw_csync, self.cfg_hs_total,
+                                          hs_len_r))
             self.sync.pix += [
                 d_s1.eq(0),
                 # row を数え直す所で止める。生VSYNC を見ないまま来たら材料が無い
@@ -612,7 +713,7 @@ class TvpCapture(Module):
                 ),
                 # 同じクロックに生VSYNC が来たら、そちらを優先して数え始める
                 # (その数え直しは前の生VSYNCのもの)
-                If(vr_edge,
+                If(vr_ev,
                     dcnt.eq(0), d_run.eq(1),
                 ).Elif(d_run & (dcnt != 0xFFFFF),
                     dcnt.eq(dcnt + 1),
@@ -632,7 +733,7 @@ class TvpCapture(Module):
                 # 3段目: 約半ライン(1/4〜3/4ライン)違えばインターレースの2フィールド
                 If(d_s3,
                     d_ph.eq(d_gt),
-                    d_ok.eq((d_diff > q_r) & (d_diff < (hs_len_r - q_r))),
+                    d_ok.eq((d_diff > d_len[2:]) & (d_diff < (d_len - d_len[2:]))),
                 ),
             ]
 
@@ -1241,7 +1342,21 @@ class TvpCapture(Module):
                 self.sync += [sh0.eq(pads.hs_raw), sh.eq(sh0), sh_p.eq(sh),
                               sv0.eq(pads.vs_raw), sv.eq(sv0), sv_p.eq(sv)]
                 she = Signal(); sve = Signal()
-                self.comb += [she.eq(sh_p & ~sh), sve.eq(sv_p & ~sv)]
+                # 複合同期から分離した V(pix のパルス)を sys へ渡す。
+                #
+                # ★**4線ではこれが無いと生ライン数(meas_lines_raw)が更新されない。**
+                #   VSYNC のピンに何も来ないので、最後に別の機種で測った値が残る。
+                #   2026-12-06 の実機では X68000 24kHz の 465 が残っていて、
+                #   「VSOUT がフィールド単位か」(il_frame)が**たまたま**正しく
+                #   0 に倒れていた。電源を入れ直して 0 になると TVP のライン数の
+                #   分岐に落ち、TVP は progressive と思って 262/263 と数えるので
+                #   「フレーム単位」と誤判定して1フィールドを真ん中で割る
+                self.submodules._cs_ps = _cs_ps = PulseSynchronizer("pix", "sys")
+                self.comb += [
+                    _cs_ps.i.eq(self._cs_v),
+                    she.eq(sh_p & ~sh),
+                    sve.eq(Mux(self.cfg_raw_csync, _cs_ps.o, sv_p & ~sv)),
+                ]
                 ch = Signal(32); cv = Signal(32)
                 lines_now = Signal(16); lines_cnt = Signal(16)
                 vacc_r = Signal(24); vwin_r = Signal(3)
@@ -1499,9 +1614,11 @@ class TvpCapture(Module):
         #   bit3 il_frame TVPのvtotalが2フィールドを覆っているか
         #   bit4 d_use    上下を D(生VSYNC → VSOUT)で決めているか
         #   bit5 d_ph     直近のフィールドが下か(フィールドごとに入れ替わる)
-        self.stat_il = Signal(6)
+        #   bit6 cs_seen  生HSYNC の複合同期から V を分離できている
+        #                 (cfg_raw_csync=1 で、直近 1024 HSOUT 以内に検出があった)
+        self.stat_il = Signal(7)
         self.specials += MultiReg(Cat(il_raw, raw_ok, self.cfg_il_detect, il_frame,
-                                      d_use, d_ph),
+                                      d_use, d_ph, cs_seen),
                                   self.stat_il, "sys")
         # 直近の D[pixクロック]。2つの値を交互に取り、差が約半ラインになるのが正常
         self.stat_vs_d = Signal(20)
