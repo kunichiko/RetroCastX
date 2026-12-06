@@ -26,8 +26,9 @@ pub enum Page {
     Video,
     /// 機種の管理(自分用の機種の保存・一覧・書き出し)
     Machine,
-    Display,
     Audio,
+    /// 通信: 伝送形式・間引き・ビットレート(ネットワークの負荷を見て下げる所)
+    Net,
     Board,
     Output,
     Sync,
@@ -40,8 +41,8 @@ impl Page {
             Page::Home => "ホーム",
             Page::Video => "映像",
             Page::Machine => "機種",
-            Page::Display => "表示",
             Page::Audio => "音声",
+            Page::Net => "通信",
             Page::Board => "ボード",
             Page::Output => "出力・連携",
             Page::Sync => "同期の調整",
@@ -62,7 +63,7 @@ const TILE_BG: egui::Color32 = egui::Color32::from_rgb(0x18, 0x20, 0x23);
 const TILE_EDGE: egui::Color32 = egui::Color32::from_rgb(0x2B, 0x37, 0x39);
 const TILE_HOVER: egui::Color32 = egui::Color32::from_rgb(0x3E, 0x52, 0x54);
 const INK: egui::Color32 = egui::Color32::from_rgb(0xE3, 0xEB, 0xEA);
-const MUTED: egui::Color32 = egui::Color32::from_rgb(0x8A, 0x9A, 0x99);
+pub(crate) const MUTED: egui::Color32 = egui::Color32::from_rgb(0x8A, 0x9A, 0x99);
 const LABEL: egui::Color32 = egui::Color32::from_rgb(0x7F, 0x90, 0x8F);
 const RULE: egui::Color32 = egui::Color32::from_rgb(0x1D, 0x26, 0x28);
 
@@ -205,8 +206,8 @@ impl Session {
                     Page::Home => self.home_page(ui),
                     Page::Video => self.video_page(ui),
                     Page::Machine => self.machine_page(ui),
-                    Page::Display => self.display_page(ui),
                     Page::Audio => self.audio_page(ui),
+                    Page::Net => self.net_page(ui),
                     Page::Board => self.board_page(ui),
                     Page::Output => self.output_page(ui),
                     Page::Sync => self.sync_page(ui),
@@ -469,10 +470,16 @@ impl Session {
         self.quick_buttons(ui);
 
         ui.add_space(8.0);
+        // ★**並びには理由がある。** 入れ替えるときはこの筋を崩さないこと。
+        //   - 機種: すぐ上の「入力」で選んだ機種の続きなので、その直下
+        //   - 通信: その機種の映像をどう送るか(伝送形式・間引き)。機種と組で決まる
+        //   - 映像・音声: 隣り合わせ。合えば滅多に開かないので通信より下
+        //   - ボード・出力・連携: 機材や外とのつなぎ
+        //   - 同期の調整(上級)・診断: 調子が悪いときだけ。いちばん下
         let mut cats: Vec<(Page, String)> = vec![
-            (Page::Video, self.video_summary()),
             (Page::Machine, self.machine_summary()),
-            (Page::Display, self.display_summary()),
+            (Page::Net, self.net_summary()),
+            (Page::Video, self.video_summary()),
             (Page::Audio, self.audio_summary()),
             (Page::Board, self.board_summary()),
         ];
@@ -571,20 +578,20 @@ impl Session {
                     self.auto_start_quick();
                 }
             }
-            // ベゼル。枠を選んでいなければ「表示」ページで選ぶよう促す
+            // ベゼル。枠を選んでいなければ「映像」ページで選ぶよう促す
             let has_bezel = !self.bezel.is_empty();
             let r = tile_button(ui, w, "ベゼル", has_bezel && !self.bezel_off, true)
                 .on_hover_text(if has_bezel {
                     "筐体の枠を出し入れします (B キー)"
                 } else {
-                    "枠をまだ選んでいません。押すと「表示」で選べます"
+                    "枠をまだ選んでいません。押すと「映像」で選べます"
                 });
             if r.clicked() {
                 if has_bezel {
                     self.bezel_off = !self.bezel_off;
                     self.mark_settings_dirty();
                 } else {
-                    self.page = Page::Display;
+                    self.page = Page::Video;
                 }
             }
             if MOBILE {
@@ -600,7 +607,9 @@ impl Session {
                     r.on_hover_text("映像だけを全画面に出し、遅延を最小にする(画面中央で約1フレーム)。\n\
                                      ESC でこのウィンドウに戻る。vsync は「出力・連携」で")
                 } else {
-                    r.on_hover_text("ウィンドウが複数あるときは使えない(全部を閉じて起動し直すため)")
+                    r.on_hover_text("Viewer のウィンドウが複数開いているので使えません。\n\
+                                     1枚にすると押せます(低遅延全画面は全部の窓を閉じて\n\
+                                     起動し直すため)")
                 };
                 if r.clicked() {
                     self.want_lowlat_fs = true;
@@ -617,18 +626,8 @@ impl Session {
 
     // ---------------------------------------------------------------- 要約
 
+    /// ホームの「映像」の行の要約。管面・形・仕上げ(伝送形式は「通信」の要約に出す)
     fn video_summary(&self) -> String {
-        let fmt = self.shared.mode.lock().unwrap().as_ref()
-            .map_or_else(|| pixfmt_name(self.tune_pixfmt as u8), |m| pixfmt_name(m.pixfmt));
-        let dot = if self.dot_a_milli == 0 {
-            "ドット復元 切".to_string()
-        } else {
-            format!("ドット復元 {:.2}", self.dot_a_milli as f32 / 1000.0)
-        };
-        format!("{} · {fmt} · {dot}", self.profile_label(&self.source_profile))
-    }
-
-    fn display_summary(&self) -> String {
         let a = self.tube_aspect;
         let aspect = if a <= 0.0 { "そのまま" }
             else if (a - 4.0 / 3.0).abs() < 0.01 { "4:3" }
@@ -643,16 +642,15 @@ impl Session {
         if !self.bezel.is_empty() && !self.bezel_off {
             s.push_str(" · 枠");
         }
+        if self.dot_a_milli > 0 {
+            s.push_str(&format!(" · ドット復元 {:.2}", self.dot_a_milli as f32 / 1000.0));
+        }
         s
     }
 
     fn audio_summary(&self) -> String {
-        let src = Self::audio_src_name(self.audio_source);
-        let mut s = if self.audio_auto { format!("自動 ({src})") } else { src };
+        let mut s = Self::audio_mask_names(self.audio_mask);
         s.push_str(&format!(" · {}ms", self.audio_buffer_ms));
-        if self.spdif_mix {
-            s.push_str(" · S/PDIF");
-        }
         s
     }
 
@@ -677,19 +675,6 @@ impl Session {
 
     // ---------------------------------------------------------------- 詳細
 
-    fn video_page(&mut self, ui: &mut egui::Ui) {
-        group(ui, "入力", |ui| {
-            theme::kv(ui, "端子", format!("入力{} {}", self.input_port.number(), self.input_port.jack()));
-            theme::kv(ui, "機種", self.profile_label(&self.source_profile));
-            ui.label(egui::RichText::new(
-                "管面の位置・幅と PLL は「機種 × 周波数帯」ごとに覚えます。").size(11.0).color(MUTED));
-            self.input_write_ui(ui);
-        });
-        ui.add_space(6.0);
-        group(ui, "画の仕上げ", |ui| {
-            self.finish_ui(ui);
-        });
-    }
 
     // ---------------------------------------------------------------- 機種
 
@@ -737,7 +722,7 @@ impl Session {
         ui.add_space(4.0);
         if r.state == RowState::Default {
             ui.add(egui::Label::new(egui::RichText::new(
-                "「表示」のつまみや「同期の調整」で合わせると、このモードはカスタムになります")
+                "「映像」の管面のつまみや「同期の調整」で合わせると、このモードはカスタムになります")
                 .size(11.0).color(MUTED)).wrap());
             if !is_user {
                 ui.add_space(4.0);
@@ -941,7 +926,13 @@ impl Session {
         }
     }
 
-    fn display_page(&mut self, ui: &mut egui::Ui) {
+    /// 映像: 管面・形と見せ方・画の仕上げ・入力の書き込み。
+    ///
+    /// ★**以前は「映像」と「表示」の2ページに分かれていた。** どちらも「絵の見え方」を
+    ///   変える所で、どちらに何があるかが分かりにくかった。よく触る順(管面 → 形 →
+    ///   仕上げ)に1ページへ並べ、めったに押さない入力設定の書き込みは最後に置く。
+    ///   伝送形式は帯域に効くので「通信」ページにある。
+    fn video_page(&mut self, ui: &mut egui::Ui) {
         // ★**つまみを動かしている間にパネルを薄くするのはやめた。** 案では裏の
         //   管面を見せるためにそうしていたが、地を薄くすると前のフレームの描画が
         //   うっすら残って見え、かえって見づらかった(2026-11-10)
@@ -954,18 +945,92 @@ impl Session {
         group(ui, "形と見せ方", |ui| {
             self.shape_ui(ui);
         });
+        ui.add_space(6.0);
+        group(ui, "画の仕上げ", |ui| {
+            self.finish_ui(ui);
+        });
+        ui.add_space(6.0);
+        group(ui, "入力", |ui| {
+            theme::kv(ui, "端子", format!("入力{} {}", self.input_port.number(), self.input_port.jack()));
+            theme::kv(ui, "機種", self.profile_label(&self.source_profile));
+            ui.label(egui::RichText::new(
+                "管面の位置・幅と PLL は「機種 × 周波数帯」ごとに覚えます。").size(11.0).color(MUTED));
+            self.input_write_ui(ui);
+        });
     }
 
     fn audio_page(&mut self, ui: &mut egui::Ui) {
-        group(ui, "音源", |ui| {
-            self.audio_src_ui(ui);
+        group(ui, "映像の入力ごとの音声", |ui| {
+            self.audio_routes_ui(ui);
+        });
+        ui.add_space(6.0);
+        group(ui, "音量", |ui| {
             self.volume_ui(ui);
-            self.spdif_ui(ui);
+            ui.add_space(2.0);
+            self.audio_gains_ui(ui);
         });
         ui.add_space(6.0);
         group(ui, "出力", |ui| {
             self.audio_ui(ui);
         });
+    }
+
+    /// 通信: 帯域を決める設定と、いまの通信量。
+    ///
+    /// ★**ネットワークの負荷を下げたいときに見る所を1か所に集める。** 伝送形式は
+    ///   映像の「画の仕上げ」に、間引きと1行おきに送るは同期の調整(上級)の詳細
+    ///   トグルの奥に、ビットレートとロストは診断に散っていて、下げた効果を
+    ///   確かめるのにページを行き来する必要があった。
+    fn net_page(&mut self, ui: &mut egui::Ui) {
+        group(ui, "伝送", |ui| {
+            self.pixfmt_ui(ui);
+            self.thinning_ui(ui);
+            ui.label(egui::RichText::new(
+                "通信量は 伝送形式 × 間引き × 1行おき で決まります。\n\
+                 間引き・1行おきはボードではなくこの Viewer の設定です。")
+                .size(11.0).color(MUTED));
+        });
+        ui.add_space(6.0);
+        group(ui, "いまの通信", |ui| {
+            if self.shared.mode.lock().unwrap().is_none() {
+                ui.label(egui::RichText::new("映像が来ていません").size(11.5).color(MUTED));
+                return;
+            }
+            let s = self.shared.stats.lock().unwrap().clone();
+            theme::kv(ui, "ビットレート", format!("{:.0} Mbps", s.mbps));
+            theme::kv(ui, "パケット", format!("{:.0} /秒", s.pps));
+            let lost = format!("ロスト {}  (直近 {:.0}/秒)", s.lost_packets, s.lost_per_s);
+            if s.lost_per_s > 0.0 {
+                ui.colored_label(theme::AMBER, egui::RichText::new(lost).monospace())
+                    .on_hover_text("届かなかったパケットが増えています。\n\
+                                    間引きや1行おきに送るで通信量を下げてください");
+            } else {
+                ui.monospace(lost);
+            }
+            if s.queue_drops > 0 {
+                ui.monospace(format!("queue drops {}", s.queue_drops))
+                    .on_hover_text("組立が追いつかず、受信スレッドのキューが\n\
+                                    満杯で捨てた数");
+            }
+        });
+    }
+
+    /// ホームの「通信」の行の要約
+    fn net_summary(&self) -> String {
+        let fmt = self.shared.mode.lock().unwrap().as_ref()
+            .map_or_else(|| pixfmt_name(self.tune_pixfmt as u8), |m| pixfmt_name(m.pixfmt));
+        let mut v = vec![fmt.to_string()];
+        if self.frame_skip() > 0 {
+            v.push(format!("間引き 1/{}", self.frame_skip() as u32 + 1));
+        }
+        if self.tune_line_alt {
+            v.push("1行おき".to_string());
+        }
+        let mbps = self.shared.stats.lock().unwrap().mbps;
+        if self.shared.mode.lock().unwrap().is_some() {
+            v.push(format!("{mbps:.0}Mbps"));
+        }
+        v.join(" · ")
     }
 
     fn board_page(&mut self, ui: &mut egui::Ui) {
@@ -999,8 +1064,6 @@ impl Session {
             "映らない・ずれるときの調整です。通常はホームの「簡易スキャン」で合います。")
             .size(11.5).color(MUTED));
         ui.add_space(4.0);
-        self.advanced_toggle(ui);
-        ui.add_space(4.0);
         group(ui, "", |ui| {
             self.tune_ui(ui);
         });
@@ -1023,15 +1086,14 @@ impl Session {
         });
     }
 
-    /// ★**調査用の数値と細かい設定の出し入れ。** 以前はパネル最上部にあり、
-    ///   常用時には意味の無いチェックがいちばん目立つ場所を取っていた。
-    ///   使うのは診断と同期の調整だけなので、その2ページに置く
+    /// ★**調査用の数値の出し入れ。** 以前はパネル最上部にあり、常用時には意味の無い
+    ///   チェックがいちばん目立つ場所を取っていた。いまは診断ページだけに置く。
+    ///   同期の調整は「上級」のページなので、細かい設定を常に出す(トグルしない)
     fn advanced_toggle(&mut self, ui: &mut egui::Ui) {
         let mut adv = self.show_advanced;
-        if ui.checkbox(&mut adv, "調査用の数値と細かい設定を出す")
+        if ui.checkbox(&mut adv, "調査用の数値を出す")
             .on_hover_text(
-                "調査用の数値(present方式・CPU時間・パケット統計など)と、\n\
-                 細かい設定(vbp / hs_offset / pll_div / 間引き / 帯域制限 / 位相)を\n\
+                "調査用の数値(present方式・CPU時間・パケット統計など)を\n\
                  出し入れします。問題を追うときだけ開けば十分です")
             .changed()
         {
@@ -1500,8 +1562,8 @@ impl Session {
         });
     }
 
-    /// 伝送形式・ドット復元・残光
-    fn finish_ui(&mut self, ui: &mut egui::Ui) {
+    /// 伝送形式(RGB888 / RGB555 …)。帯域に直に効くので「通信」ページに置く
+    fn pixfmt_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             // 伝送形式。RGB888 は 3B/px で帯域は 1.5 倍だが、
             // X68000 の 65536色モードのように元が5bitを超える階調を
@@ -1531,6 +1593,10 @@ impl Session {
                 self.send_cfg(protocol::CFG_KEY_PIXFMT, f as u32);
             }
         });
+    }
+
+    /// ドット復元・残光。伝送形式は「通信」ページ(`pixfmt_ui`)
+    fn finish_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             // 狭い画面では右の説明を次の行へ折り返す(縦持ちのスマホで切れていた)
             // ★**ドット復元(1タップ逆フィルタ)。**

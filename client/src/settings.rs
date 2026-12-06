@@ -176,8 +176,14 @@ fn parse_mac_key(k: &str) -> Option<[u8; 6]> {
 pub struct Settings {
     pub volume: f32,
     pub muted: bool,
-    /// 再生する音声source。None は再生しない
-    pub audio_source: Option<u8>,
+    /// 映像の端子ごとに鳴らす系統(bit n = source n)。既定(`default_route`)と
+    /// 違う端子だけ持つ
+    pub audio_routes: BTreeMap<Port, u8>,
+    /// 音声の系統ごとの音量(添字 = source: RGB / MSX / S/PDIF / RCA)
+    pub audio_gains: [f32; crate::audio::N_SOURCES],
+    /// 最後に鳴らしていた系統(bit n = source n)。端子の割り当てから決まる値の控えで、
+    /// 低遅延全画面や headless はこれで開く
+    pub audio_mask: u8,
     /// 出力デバイス名。None はシステム既定
     pub audio_device: Option<String>,
     /// 音声の溜め[ms]。小さいほど低遅延だが途切れやすい
@@ -334,10 +340,6 @@ pub struct Settings {
     /// クリーン出力ウィンドウの内寸。**モード切替では変えない**。
     /// 変えると OBS 側のソースサイズが動いて配信が破綻する。
     pub clean_size: [f32; 2],
-    /// S/PDIF(デジタル音声入力)を主系統へ混ぜるか。
-    pub spdif_mix: bool,
-    /// S/PDIF の音量(主系統とは独立)。
-    pub spdif_volume: f32,
     /// 低遅延全画面で present をリフレッシュに合わせるか(`--vsync`)
     pub fullscreen_vsync: bool,
     /// 低遅延全画面で、1フレームを何本の帯に分けて届いたそばから出すか(0 = 分けない)。
@@ -348,9 +350,6 @@ pub struct Settings {
     /// ボードのLEDの設定。**ボードには残らない**(電源で既定に戻る)ので、
     /// 繋ぐたびに Viewer が送り直す
     pub leds: crate::leds::LedSettings,
-    /// 音声入力を映像ソースに追従させるか。
-    /// 既定は on(入力を切り替えたら音声も付いてくるのが自然なので)。
-    pub audio_auto: bool,
     /// 詳細表示。調査用の数値と細かい設定を出すか。
     /// 既定は off(常用時に見たいものだけにする)。
     pub show_advanced: bool,
@@ -363,12 +362,155 @@ fn default_clean_size() -> [f32; 2] {
     crate::cleanout::DEFAULT_SIZE
 }
 
+/// 端子 `port` で鳴らす系統の既定(bit n = source n)。配線で組になっている1系統
+/// (`Port::audio_src`)。表で言えば斜めのチェック
+pub fn default_route(port: Port) -> u8 {
+    1 << port.audio_src()
+}
+
+/// 設定ファイルでの系統の名前(添字 = source)
+const SOURCE_KEYS: [&str; crate::audio::N_SOURCES] = ["rgb", "msx", "spdif", "rca"];
+
+/// `rgb+spdif` → bit。`off` は 0。`auto` はその端子の既定の系統
+/// (表に「自動」の列があった開発版の書き方。リリースはしていない)
+fn parse_route(port: Port, v: &str) -> Option<u8> {
+    if v == "off" {
+        return Some(0);
+    }
+    let mut m = 0u8;
+    for t in v.split('+') {
+        let t = t.trim();
+        m |= if t == "auto" { default_route(port) } else { parse_sources(t)? };
+    }
+    Some(m)
+}
+
+/// `rgb+spdif` → bit。`off` は 0
+fn parse_sources(v: &str) -> Option<u8> {
+    if v == "off" {
+        return Some(0);
+    }
+    let mut m = 0u8;
+    for t in v.split('+') {
+        m |= 1 << SOURCE_KEYS.iter().position(|k| *k == t.trim())?;
+    }
+    Some(m)
+}
+
+fn format_sources(m: u8) -> String {
+    let v: Vec<&str> = SOURCE_KEYS.iter().enumerate()
+        .filter(|(i, _)| m & (1 << i) != 0).map(|(_, k)| *k).collect();
+    if v.is_empty() { "off".into() } else { v.join("+") }
+}
+
+/// 端子ごとの音声を持つ前の設定(`audio_source` / `audio_auto` / `spdif_mix` / `spdif_volume`)
+#[derive(Default)]
+struct LegacyAudio {
+    /// Some(None) は off
+    source: Option<Option<u8>>,
+    /// None は行が無い(当時の既定は「自動」)
+    auto: Option<bool>,
+    spdif_mix: bool,
+    spdif_volume: Option<f32>,
+}
+
+impl LegacyAudio {
+    /// ★**前と同じ鳴り方で始まるように移す。** 「自動」の人は既定(斜め)のまま、
+    ///   手で選んでいた人はその系統を全部の端子に、S/PDIF を混ぜていた人は全部の
+    ///   端子に S/PDIF を足す(混ぜる設定は端子に依らなかったので)。
+    fn migrate(&self, s: &mut Settings, has_routes: bool, has_mask: bool, has_gains: bool) {
+        let auto = self.auto.unwrap_or(true);
+        let manual = match self.source {
+            Some(Some(n)) if (n as usize) < crate::audio::N_SOURCES => 1u8 << n,
+            _ => 0,
+        };
+        let spdif = if self.spdif_mix { 1u8 << 2 } else { 0 };
+        if !has_routes && (!auto || self.spdif_mix) {
+            for p in Port::ALL {
+                let m = if auto { default_route(p) } else { manual };
+                s.audio_routes.insert(p, m | spdif);
+            }
+        }
+        if !has_mask && self.source.is_some() {
+            s.audio_mask = manual | spdif;
+        }
+        if !has_gains {
+            if let Some(v) = self.spdif_volume {
+                s.audio_gains[2] = v;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod audio_route_tests {
+    use super::*;
+
+    #[test]
+    fn route_parses() {
+        assert_eq!(parse_route(Port::Rgb15, "rgb+spdif"), Some(0b0101));
+        assert_eq!(parse_route(Port::Rgb15, "off"), Some(0));
+        assert_eq!(parse_route(Port::Video, "auto+spdif"), Some(0b1100));
+        assert_eq!(parse_route(Port::Rgb15, "bogus"), None);
+        assert_eq!(format_sources(0b1001), "rgb+rca");
+        assert_eq!(format_sources(0), "off");
+    }
+
+    /// 既定は斜め: ビデオ=RCA、21ピン=MSX、15ピン=RGB、デジタルRGB=RCA
+    #[test]
+    fn default_is_the_wired_source() {
+        assert_eq!(default_route(Port::Video), 1 << 3);
+        assert_eq!(default_route(Port::Rgb21), 1 << 1);
+        assert_eq!(default_route(Port::Rgb15), 1 << 0);
+        assert_eq!(default_route(Port::Digital), 1 << 3);
+    }
+
+    /// 古い設定(S/PDIF を混ぜる)は、全部の端子で「既定 + S/PDIF」になる
+    #[test]
+    fn legacy_spdif_mix_becomes_default_plus_spdif() {
+        let s = Settings::parse("audio_auto = true\naudio_source = 0\nspdif_mix = true\nspdif_volume = 0.5\n");
+        for p in Port::ALL {
+            assert_eq!(s.audio_routes.get(&p), Some(&(default_route(p) | 1 << 2)));
+        }
+        assert_eq!(s.audio_gains[2], 0.5);
+        assert_eq!(s.audio_mask, 0b0101);
+    }
+
+    /// 手で選んでいた系統は全部の端子に写す。「自動」だけの人は何も書かない
+    #[test]
+    fn legacy_manual_source_is_kept() {
+        let s = Settings::parse("audio_auto = false\naudio_source = 3\n");
+        assert_eq!(s.audio_routes.get(&Port::Rgb15), Some(&(1 << 3)));
+        let s = Settings::parse("audio_auto = true\naudio_source = 0\n");
+        assert!(s.audio_routes.is_empty());
+    }
+
+    #[test]
+    fn new_keys_round_trip() {
+        let mut s = Settings::default();
+        s.audio_routes.insert(Port::Rgb15, 1 << 2);
+        s.audio_gains = [1.0, 0.8, 1.2, 0.5];
+        s.audio_mask = 0b0100;
+        let dir = std::env::temp_dir().join(format!("rcx-audio-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("viewer.conf");
+        s.save_to(&path);
+        let r = Settings::parse(&std::fs::read_to_string(&path).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(r.audio_routes, s.audio_routes);
+        assert_eq!(r.audio_gains, s.audio_gains);
+        assert_eq!(r.audio_mask, 0b0100);
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             volume: 1.0,
             muted: false,
-            audio_source: Some(0),
+            audio_routes: BTreeMap::new(),
+            audio_gains: [1.0; crate::audio::N_SOURCES],
+            audio_mask: 0b0001,
             audio_device: None,
             audio_buffer_ms: DEFAULT_AUDIO_BUFFER_MS,
             adj_hue_deg: 0.0,
@@ -415,9 +557,6 @@ impl Default for Settings {
             clean_size: default_clean_size(),
             clean_undecorated: true,
             show_advanced: false,
-            audio_auto: true,
-            spdif_mix: false,
-            spdif_volume: 1.0,
             fullscreen_vsync: false,
             fullscreen_slices: DEFAULT_FULLSCREEN_SLICES,
             led_control: true,
@@ -546,6 +685,11 @@ impl Settings {
         let mut has_port = false;
         let mut legacy_mon: BTreeMap<u32, [f32; 4]> = BTreeMap::new();
         let mut legacy_pll: BTreeMap<u32, [u32; 2]> = BTreeMap::new();
+        // 端子ごとの音声を持つ前の設定(1系統 + S/PDIF を混ぜる)。読み終えてから移す
+        let mut legacy_audio = LegacyAudio::default();
+        let mut has_routes = false;
+        let mut has_mask = false;
+        let mut has_gains = false;
         let text = text.to_string();
         for line in text.lines() {
             let line = line.trim();
@@ -693,8 +837,32 @@ impl Settings {
                 "clean_open" => s.clean_open = v == "true",
                 "clean_undecorated" => s.clean_undecorated = v == "true",
                 "show_advanced" => s.show_advanced = v == "true",
-                "audio_auto" => s.audio_auto = v != "false",
-                "spdif_mix" => s.spdif_mix = v == "true",
+                "audio_auto" => legacy_audio.auto = Some(v != "false"),
+                "spdif_mix" => legacy_audio.spdif_mix = v == "true",
+                "audio_mask" => {
+                    if let Some(m) = parse_sources(v) {
+                        s.audio_mask = m;
+                        has_mask = true;
+                    }
+                }
+                "audio_gains" => {
+                    let a: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if a.len() == crate::audio::N_SOURCES {
+                        for (g, x) in s.audio_gains.iter_mut().zip(a) {
+                            *g = x.clamp(0.0, 2.0);
+                        }
+                        has_gains = true;
+                    }
+                }
+                k if k.starts_with("audio_route.") => {
+                    let p = Port::from_key(&k[12..]);
+                    if let Some((p, m)) = p.and_then(|p| Some((p, parse_route(p, v)?))) {
+                        if m != default_route(p) {
+                            s.audio_routes.insert(p, m);
+                        }
+                        has_routes = true;
+                    }
+                }
                 "fullscreen_vsync" => s.fullscreen_vsync = v == "true",
                 "fullscreen_slices" => {
                     s.fullscreen_slices = v.parse().unwrap_or(DEFAULT_FULLSCREEN_SLICES).min(32)
@@ -711,7 +879,7 @@ impl Settings {
                     if let Some(i) = crate::leds::Idle::from_key(v) { s.leds.idle = i }
                 }
                 "spdif_volume" => {
-                    if let Ok(x) = v.parse::<f32>() { s.spdif_volume = x.clamp(0.0, 1.5) }
+                    if let Ok(x) = v.parse::<f32>() { legacy_audio.spdif_volume = Some(x.clamp(0.0, 1.5)) }
                 }
                 "clean_size" => {
                     let a: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -747,7 +915,7 @@ impl Settings {
                     }
                 }
                 "audio_source" => {
-                    s.audio_source = if v == "off" { None } else { v.parse().ok() };
+                    legacy_audio.source = Some(if v == "off" { None } else { v.parse().ok() });
                 }
                 "audio_device" => {
                     s.audio_device = if v.is_empty() { None } else { Some(v.to_string()) };
@@ -760,6 +928,7 @@ impl Settings {
                 _ => {}
             }
         }
+        legacy_audio.migrate(&mut s, has_routes, has_mask, has_gains);
         // 端子を持たない設定からの移行。選んでいた機種の端子へ置く
         // (「自動」は D-SUB15 の汎用)
         if !has_port {
@@ -842,7 +1011,8 @@ impl Settings {
             "# RetroCast X settings (自動生成。消しても既定値で起動する)\n\
              volume = {:.3}\n\
              muted = {}\n\
-             audio_source = {}\n\
+             audio_mask = {}\n\
+             audio_gains = {}\n\
              audio_device = {}\n\
              audio_buffer_ms = {}\n\
              tune_vbp = {}\n\
@@ -884,9 +1054,6 @@ impl Settings {
              clean_size = {:.0},{:.0}\n\
              clean_undecorated = {}\n\
              show_advanced = {}\n\
-             audio_auto = {}\n\
-             spdif_mix = {}\n\
-             spdif_volume = {:.3}\n\
              fullscreen_vsync = {}\n\
              fullscreen_slices = {}\n\
              led_control = {}\n\
@@ -894,7 +1061,8 @@ impl Settings {
              led_idle = {}\n",
             self.volume,
             self.muted,
-            self.audio_source.map(|v| v.to_string()).unwrap_or_else(|| "off".into()),
+            format_sources(self.audio_mask),
+            self.audio_gains.iter().map(|g| format!("{g:.3}")).collect::<Vec<_>>().join(","),
             self.audio_device.clone().unwrap_or_default(),
             self.audio_buffer_ms,
             self.tune_vbp,
@@ -939,9 +1107,6 @@ impl Settings {
             self.clean_size[0], self.clean_size[1],
             self.clean_undecorated,
             self.show_advanced,
-            self.audio_auto,
-            self.spdif_mix,
-            self.spdif_volume,
             self.fullscreen_vsync,
             self.fullscreen_slices,
             self.led_control,
@@ -952,6 +1117,9 @@ impl Settings {
         body.push_str(&format!("input_port = {}\n", self.input_port.key()));
         for (port, key) in &self.port_profiles {
             body.push_str(&format!("port_profile.{} = {key}\n", port.key()));
+        }
+        for (port, m) in &self.audio_routes {
+            body.push_str(&format!("audio_route.{} = {}\n", port.key(), format_sources(*m)));
         }
         for (mac, bi) in &self.board_inputs {
             let m = mac_key(mac);

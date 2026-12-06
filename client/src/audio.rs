@@ -19,32 +19,78 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-/// 副系統(S/PDIF を混ぜる)の設定。
+/// 音声の系統の数。source 番号(0=RGB端子 / 1=MSX(ミニDIN8) / 2=S/PDIF /
+/// 3=コンポジット(RCA))がそのまま添字になる。
+pub const N_SOURCES: usize = 4;
+
+/// どの系統を混ぜて鳴らすかと、系統ごとの音量。
 ///
-/// ★**AudioStats に置いてはいけない。** AudioStats は AudioPlayer と一緒に
-///   出力デバイスやソースを切り替えるたびに作り直される。「混ぜたい」という
-///   意思はアプリ側の設定であって再生器の状態ではないので、再生器より長生きする
-///   場所に置く。ここを間違えると、再生器が作り直された瞬間に S/PDIF が黙って
-///   落ち、パネルを開くまで戻らない(実際そうなった)。
+/// ★**ボードは4系統を常に全部送ってきている**(audio_enable_mask の既定が 0b1111)。
+///   1系統 1.5Mbps なので映像に比べて無視でき、選ぶのも混ぜるのも再生側の話で
+///   済む。以前は「主系統1つ + S/PDIF」だけを鳴らし、残りを捨てていた。
+///
+/// ★**AudioStats に置いてはいけない。** AudioStats は出力デバイスや溜めを
+///   変えるたびに再生器と一緒に作り直される。どれを鳴らすかはアプリ側の設定で
+///   あって再生器の状態ではないので、再生器より長生きする場所(Shared)に置く。
+///   ここを間違えると、再生器が作り直された瞬間に混ぜ方が黙って戻る(以前の
+///   S/PDIF の「混ぜる」で実際そうなった)。
 #[derive(Debug)]
-pub struct AuxCtl {
-    pub on: AtomicBool,
-    pub gain_bits: AtomicU32,
+pub struct MixCtl {
+    /// 鳴らす系統。bit n = source n
+    pub mask: AtomicU32,
+    /// 系統ごとの音量(f32 のビット列)。全体の音量(`AudioStats::gain_bits`)とは別
+    pub gain_bits: [AtomicU32; N_SOURCES],
 }
 
-impl Default for AuxCtl {
+impl Default for MixCtl {
     fn default() -> Self {
-        Self { on: AtomicBool::new(false), gain_bits: AtomicU32::new(1.0f32.to_bits()) }
+        Self {
+            mask: AtomicU32::new(0),
+            gain_bits: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
+        }
     }
 }
 
-impl AuxCtl {
-    pub fn set(&self, on: bool, gain: f32) {
-        self.on.store(on, Ordering::Relaxed);
-        self.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
+impl MixCtl {
+    pub fn set(&self, mask: u8, gains: [f32; N_SOURCES]) {
+        self.mask.store(mask as u32, Ordering::Relaxed);
+        for (b, g) in self.gain_bits.iter().zip(gains) {
+            b.store(g.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn mask(&self) -> u8 {
+        self.mask.load(Ordering::Relaxed) as u8
+    }
+
+    fn gains(&self) -> [f32; N_SOURCES] {
+        self.gain_bits.each_ref().map(|b| f32::from_bits(b.load(Ordering::Relaxed)))
     }
 }
 
+/// 統計の代表にする系統。鳴らしている中でいちばん番号の小さいもの。
+///
+/// 溜めや枯渇の数値は系統ごとに持つが、「遅延 ≈ …」や枯渇の記録のように
+/// 1つに決めて見せたいものはこれを使う(どの系統も同じ溜めを目標にしている)。
+pub fn lead_source(mask: u8) -> Option<usize> {
+    (mask != 0).then(|| mask.trailing_zeros() as usize)
+}
+
+/// 系統ごとの統計
+#[derive(Debug, Default)]
+pub struct SrcStats {
+    /// 受け取った AUDIO パケット数(鳴らしていない系統も数える。届いているかの手掛かり)
+    pub packets: AtomicU64,
+    /// 送られてきたサンプルレート
+    pub rate: AtomicU64,
+    /// いまの溜め[フレーム]
+    pub buffered: AtomicU64,
+    /// 枯渇した回数
+    pub underruns: AtomicU64,
+}
+
+/// 再生の統計。`buffered` から `last_underrun_gap_us` までは代表の系統
+/// (`lead_source`)の値。系統ごとの値は `src`。
 pub struct AudioStats {
     /// 現在のバッファ長[フレーム]
     pub buffered: AtomicU64,
@@ -56,21 +102,13 @@ pub struct AudioStats {
     pub packets: AtomicU64,
     /// デバイスの実サンプルレート
     pub device_rate: AtomicU64,
-    /// 主系統の**入力**レート。デバイス側とは別物。
-    /// ★S/PDIF を主系統に選んだときも状態を見たいので、副系統と同じように記録する。
-    pub src_rate: AtomicU64,
-    /// 再生中か(プリバッファ完了)
+    /// 系統ごとの統計(添字 = source)
+    pub src: [SrcStats; N_SOURCES],
+    /// 再生中か(どれかの系統がプリバッファを満たして鳴っている)
     pub playing: AtomicBool,
     /// 音量。f32をビットパターンで持つ(コールバックからロックなしで読むため)。
     /// 1.0=原音、0.0=無音。1.0超も許すが、クリップは出力時に飽和させる。
     pub gain_bits: AtomicU32,
-
-    // --- 副系統(S/PDIF を主系統へ混ぜる)の統計 ---
-    pub aux_buffered: AtomicU64,
-    pub aux_underruns: AtomicU64,
-    pub aux_packets: AtomicU64,
-    /// 副系統の実サンプルレート(S/PDIF は 44.1kHz のこともある)
-    pub aux_rate: AtomicU64,
 
     // --- 枯渇の切り分け ---
     // ★**枯渇は回数だけでは原因が分からない。** 溜めは約80msあり、ボードと
@@ -94,8 +132,8 @@ pub struct AudioStats {
     pub out_latency_us: AtomicU64,
     /// 実際に頼んだデバイスのバッファ[フレーム](0=デバイス任せ)
     pub dev_buffer_frames: AtomicU64,
-    /// レベルメーター用: 前回取り出してからの L/R のピーク(振幅)。主系統の音量と
-    /// ミュートを掛ける前、S/PDIF を混ぜた後。正の f32 のビット列は大小の順が数値と同じなので fetch_max で積める
+    /// レベルメーター用: 前回取り出してからの L/R のピーク(振幅)。系統ごとの音量を
+    /// 掛けて混ぜた後、全体の音量とミュートを掛ける前。正の f32 のビット列は大小の順が数値と同じなので fetch_max で積める
     pub peak_bits: [AtomicU32; 2],
 }
 
@@ -124,13 +162,9 @@ impl Default for AudioStats {
             dropped: AtomicU64::new(0),
             packets: AtomicU64::new(0),
             device_rate: AtomicU64::new(0),
-            src_rate: AtomicU64::new(0),
+            src: Default::default(),
             playing: AtomicBool::new(false),
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
-            aux_buffered: AtomicU64::new(0),
-            aux_underruns: AtomicU64::new(0),
-            aux_packets: AtomicU64::new(0),
-            aux_rate: AtomicU64::new(0),
             epoch: std::time::Instant::now(),
             last_push_us: AtomicU64::new(0),
             arrival_gap_max_us: AtomicU64::new(0),
@@ -184,6 +218,29 @@ struct Ring {
 }
 
 impl Ring {
+    fn new(cap: usize) -> Self {
+        Ring {
+            buf: std::collections::VecDeque::with_capacity(cap),
+            started: false,
+            a: (0.0, 0.0),
+            b: (0.0, 0.0),
+            frac: 0.0,
+            ratio: 1.0,
+            base_ratio: 1.0,
+            primed: false,
+            dry: false,
+        }
+    }
+
+    /// 鳴らすのをやめた系統を空にする。**溜めたまま残さない。** 次に選んだとき、
+    /// 何秒も前の音から鳴り始めてしまう
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.started = false;
+        self.primed = false;
+        self.dry = false;
+    }
+
     /// 送られてきたレートに合わせて基準比を決める。
     /// 変化したときだけ動かす(毎パケット書き換えると追従が乱れる)。
     fn set_source_rate(&mut self, src_hz: u32, dev_hz: u32) {
@@ -248,25 +305,20 @@ impl Ring {
 ///   限らないので再生器ごとは渡さず、リングと統計だけを持つこれを渡す。
 #[derive(Clone)]
 pub struct AudioFeed {
-    ring: Arc<Mutex<Ring>>,
-    /// 副系統(S/PDIF)。主系統に混ぜて出す
-    aux_ring: Arc<Mutex<Ring>>,
+    /// 系統ごとのリング(添字 = source)。1つのロックで守る(出力側は毎回全部を読む)
+    rings: Arc<Mutex<[Ring; N_SOURCES]>>,
     pub stats: Arc<AudioStats>,
-    /// 再生するsource(0=RGB端子音声, 1=MSX(ミニDIN8), 2=S/PDIF, 3=コンポジット)
-    pub source: u8,
+    /// どれを鳴らすか。再生器より長生きする(`MixCtl`)
+    mix: Arc<MixCtl>,
     max_frames: usize,
 }
 
 pub struct AudioPlayer {
     /// 積む側。受信スレッドへはこれの複製を渡す
     pub feed: AudioFeed,
-    /// 副系統の設定。再生器より長生きする(作り直しても設定が消えないように)
-    pub aux: Arc<AuxCtl>,
     pub stats: Arc<AudioStats>,
     /// 実際に開いたデバイス名(UI表示用)
     pub device_name: String,
-    /// 再生するsource(0=RGB端子音声, 1=MSX(ミニDIN8), 2=S/PDIF, 3=コンポジット)
-    pub source: u8,
     /// Drop時にストリームを止める。保持するだけでよい。
     _stream: Option<cpal::Stream>,
 }
@@ -313,13 +365,13 @@ fn device_buffer_frames(prebuffer_frames: usize, supported: &cpal::SupportedBuff
 impl AudioPlayer {
     /// 出力デバイスを開いて再生を始める。デバイスが無い/開けない場合も
     /// Err にせず「再生なし」で動作継続できるよう Option を返す。
-    /// device_name=None なら既定デバイス。
+    /// device_name=None なら既定デバイス。どの系統を鳴らすかは `mix` が決める
+    /// (開き直さずに切り替えられる)。
     pub fn new(
-        source: u8,
         prebuffer_ms: u32,
         max_ms: u32,
         device_name: Option<&str>,
-        aux: Arc<AuxCtl>,
+        mix: Arc<MixCtl>,
     ) -> Option<Self> {
         let host = cpal::default_host();
         let device = match device_name {
@@ -343,36 +395,15 @@ impl AudioPlayer {
         let prebuffer_frames = (device_rate as u64 * prebuffer_ms as u64 / 1000) as usize;
         let max_frames = (device_rate as u64 * max_ms as u64 / 1000) as usize;
 
-        let ring = Arc::new(Mutex::new(Ring {
-            buf: std::collections::VecDeque::with_capacity(max_frames * 2 + 4096),
-            started: false,
-            a: (0.0, 0.0),
-            b: (0.0, 0.0),
-            frac: 0.0,
-            ratio: 1.0,
-            base_ratio: 1.0,
-            primed: false,
-            dry: false,
-        }));
-        // 副系統(S/PDIF を混ぜる)。使わなくても確保しておく——ON にした瞬間から
+        // 系統ごとのリング。鳴らさない系統の分も確保しておく——選んだ瞬間から
         // 積めるようにしておかないと、切り替えでデバイスを開き直すことになる。
-        let aux_ring = Arc::new(Mutex::new(Ring {
-            buf: std::collections::VecDeque::with_capacity(max_frames * 2 + 4096),
-            started: false,
-            a: (0.0, 0.0),
-            b: (0.0, 0.0),
-            frac: 0.0,
-            ratio: 1.0,
-            base_ratio: 1.0,
-            primed: false,
-            dry: false,
-        }));
+        let rings = Arc::new(Mutex::new(std::array::from_fn::<_, N_SOURCES, _>(
+            |_| Ring::new(max_frames * 2 + 4096))));
         let stats = Arc::new(AudioStats::default());
         stats.device_rate.store(device_rate as u64, Ordering::Relaxed);
 
-        let ring_cb = ring.clone();
-        let aux_cb = aux_ring.clone();
-        let aux_ctl = aux.clone();
+        let rings_cb = rings.clone();
+        let mix_cb = mix.clone();
         let stats_cb = stats.clone();
         let err_fn = |e| eprintln!("audio stream error: {e}");
 
@@ -396,93 +427,13 @@ impl AudioPlayer {
                     stats_cb.out_latency_us.store(
                         ts.playback.duration_since(ts.callback).as_micros() as u64,
                         Ordering::Relaxed);
-                    let mut m = ring_cb.lock().unwrap();
-                    let mut x = aux_cb.lock().unwrap();
-                    // 音量はコールバックの頭で1回読む(ブロック内で一定にする)
+                    let mut rings = rings_cb.lock().unwrap();
+                    // 音量と混ぜ方はコールバックの頭で1回読む(ブロック内で一定にする)
                     let gain = f32::from_bits(stats_cb.gain_bits.load(Ordering::Relaxed));
-                    let aux_gain = f32::from_bits(aux_ctl.gain_bits.load(Ordering::Relaxed));
-                    let aux_on = aux_ctl.on.load(Ordering::Relaxed);
-                    stats_cb.cb_frames_max
-                        .fetch_max((out.len() / channels.max(1)) as u64, Ordering::Relaxed);
-
-                    // プリバッファに満たない間は無音(頭切れ/断続を防ぐ)。
-                    // ★**系統ごとに独立に待つ。** 副系統(S/PDIF)は繋がっていない
-                    //   ことが普通なので、そちらの充填を待つと主系統まで鳴らなくなる。
-                    if !m.started && m.buf.len() >= prebuffer_frames * 2 {
-                        m.started = true;
-                        stats_cb.playing.store(true, Ordering::Relaxed);
-                    }
-                    if aux_on && !x.started && x.buf.len() >= prebuffer_frames * 2 {
-                        x.started = true;
-                    }
-                    if !m.started && !(aux_on && x.started) {
-                        out.fill(0.0);
-                        stats_cb.buffered.store((m.buf.len() / 2) as u64, Ordering::Relaxed);
-                        return;
-                    }
-
-                    // --- ASRC の追従。**ゆっくり動かす。** 速く動かすと音程が
-                    //     揺れて聞こえる。滞留がプリバッファ量から離れた割合に
-                    //     比例して歩幅を変える比例制御で、12.5ppm を打ち消すのに
-                    //     必要なのは滞留が目標より 1.25% 多い状態(80msなら+1ms)。
-                    let have = (m.buf.len() / 2) as f64;
-                    m.ratio = track_ratio(m.ratio, m.base_ratio, have, prebuffer_frames as f64);
-                    let have_x = (x.buf.len() / 2) as f64;
-                    x.ratio = track_ratio(x.ratio, x.base_ratio, have_x, prebuffer_frames as f64);
-
-                    // ★**枯渇は「回数」で数える。** 以前はサンプルフレームごとに
-                    //   +1 していたので、1回の枯渇でコールバックの残り全部
-                    //   (512フレームなら最大512)が加算され、数として読めなかった。
-                    m.dry = false;
-                    x.dry = false;
-                    let (mut pk_l, mut pk_r) = (0.0f32, 0.0f32);
-                    for f in out.chunks_mut(channels) {
-                        let (mut lf, mut rf) = (0.0f32, 0.0f32);
-                        // メーター用: 主系統の音量(とミュート)を掛ける前の値
-                        let (mut ml, mut mr) = (0.0f32, 0.0f32);
-                        if m.started {
-                            if let Some((a, b)) = m.next_frame() {
-                                lf += a * gain;
-                                rf += b * gain;
-                                ml += a;
-                                mr += b;
-                            }
-                        }
-                        if aux_on && x.started {
-                            if let Some((a, b)) = x.next_frame() {
-                                lf += a * aux_gain;
-                                rf += b * aux_gain;
-                                ml += a * aux_gain;
-                                mr += b * aux_gain;
-                            }
-                        }
-                        // ★**混ぜてから飽和させる。** 系統ごとにクリップすると、
-                        //   片方が歪んでいるのか合計で溢れたのかが分からなくなる。
-                        pk_l = pk_l.max(ml.abs());
-                        pk_r = pk_r.max(mr.abs());
-                        let (lf, rf) = (lf.clamp(-1.0, 1.0), rf.clamp(-1.0, 1.0));
-                        for (i, sm) in f.iter_mut().enumerate() {
-                            // ステレオ以上は L,R を先頭2chへ、残りは0
-                            *sm = match i { 0 => lf, 1 => rf, _ => 0.0 };
-                        }
-                    }
-                    stats_cb.note_peaks(pk_l, pk_r);
-                    if m.dry {
-                        stats_cb.playing.store(false, Ordering::Relaxed);
-                        stats_cb.underruns.fetch_add(1, Ordering::Relaxed);
-                        let now = stats_cb.now_us();
-                        let last = stats_cb.last_push_us.load(Ordering::Relaxed);
-                        stats_cb.last_underrun_gap_us
-                            .store(now.saturating_sub(last), Ordering::Relaxed);
-                        stats_cb.last_underrun_us.store(now.max(1), Ordering::Relaxed);
-                    }
-                    if x.dry {
-                        stats_cb.aux_underruns.fetch_add(1, Ordering::Relaxed);
-                    }
-                    stats_cb.buffered.store((m.buf.len() / 2) as u64, Ordering::Relaxed);
-                    stats_cb
-                        .aux_buffered
-                        .store((x.buf.len() / 2) as u64, Ordering::Relaxed);
+                    let mask = mix_cb.mask();
+                    let gains = mix_cb.gains();
+                    mix_into(out, channels, &mut rings, mask, gains, gain,
+                             prebuffer_frames, &stats_cb);
                 };
         // ★**固定バッファを断られたらデバイス任せで開き直す。** 複数出力装置など、
         //   指定の大きさを受け付けない出力がある。開けないよりは遅延が大きい方がよい。
@@ -499,11 +450,9 @@ impl AudioPlayer {
         stream.play().ok()?;
 
         Some(Self {
-            feed: AudioFeed { ring, aux_ring, stats: stats.clone(), source, max_frames },
-            aux,
+            feed: AudioFeed { rings, stats: stats.clone(), mix, max_frames },
             stats,
             device_name: dev_name,
-            source,
             _stream: Some(stream),
         })
     }
@@ -514,29 +463,150 @@ impl AudioPlayer {
     }
 }
 
+/// 出力コールバック1回分: 鳴らす系統を、系統ごとの音量を掛けて足し、全体の音量を
+/// 掛けて `out` へ書く。デバイスを開かずに試験できるよう、コールバックから切り出してある。
+fn mix_into(
+    out: &mut [f32],
+    channels: usize,
+    rings: &mut [Ring; N_SOURCES],
+    mask: u8,
+    gains: [f32; N_SOURCES],
+    gain: f32,
+    prebuffer_frames: usize,
+    stats: &AudioStats,
+) {
+    let lead = lead_source(mask);
+    let on = |s: usize| mask & (1 << s) != 0;
+    let channels = channels.max(1);
+    stats.cb_frames_max.fetch_max((out.len() / channels) as u64, Ordering::Relaxed);
+
+    // プリバッファに満たない間は無音(頭切れ/断続を防ぐ)。
+    // ★**系統ごとに独立に待つ。** 選んだ系統のどれかが繋がっていない(S/PDIF は
+    //   機器が無いことが普通)とき、そちらの充填を待つと他の系統まで鳴らなくなる。
+    for (s, r) in rings.iter_mut().enumerate() {
+        if !on(s) {
+            if r.started || !r.buf.is_empty() {
+                r.clear();
+            }
+        } else if !r.started && r.buf.len() >= prebuffer_frames * 2 {
+            r.started = true;
+        }
+    }
+    let store_buffered = |rings: &[Ring; N_SOURCES]| {
+        for (s, r) in rings.iter().enumerate() {
+            stats.src[s].buffered.store((r.buf.len() / 2) as u64, Ordering::Relaxed);
+        }
+        if let Some(l) = lead {
+            stats.buffered.store((rings[l].buf.len() / 2) as u64, Ordering::Relaxed);
+        }
+    };
+    if !rings.iter().enumerate().any(|(s, r)| on(s) && r.started) {
+        out.fill(0.0);
+        stats.playing.store(false, Ordering::Relaxed);
+        store_buffered(rings);
+        return;
+    }
+    stats.playing.store(true, Ordering::Relaxed);
+
+    // --- ASRC の追従。**ゆっくり動かす。** 速く動かすと音程が揺れて聞こえる。
+    //     滞留がプリバッファ量から離れた割合に比例して歩幅を変える比例制御で、
+    //     12.5ppm を打ち消すのに必要なのは滞留が目標より 1.25% 多い状態
+    //     (80msなら+1ms)。系統ごとに水晶もレートも違う(S/PDIF は別機材)ので別々に追う。
+    for r in rings.iter_mut() {
+        let have = (r.buf.len() / 2) as f64;
+        r.ratio = track_ratio(r.ratio, r.base_ratio, have, prebuffer_frames as f64);
+        // ★**枯渇は「回数」で数える。** 以前はサンプルフレームごとに +1 していたので、
+        //   1回の枯渇でコールバックの残り全部(512フレームなら最大512)が加算され、
+        //   数として読めなかった。
+        r.dry = false;
+    }
+    let (mut pk_l, mut pk_r) = (0.0f32, 0.0f32);
+    for f in out.chunks_mut(channels) {
+        // 系統ごとの音量を掛けて足す。全体の音量はその後
+        let (mut ml, mut mr) = (0.0f32, 0.0f32);
+        for (s, r) in rings.iter_mut().enumerate() {
+            if on(s) && r.started {
+                if let Some((a, b)) = r.next_frame() {
+                    ml += a * gains[s];
+                    mr += b * gains[s];
+                }
+            }
+        }
+        // メーター用: 全体の音量(とミュート)を掛ける前の値
+        pk_l = pk_l.max(ml.abs());
+        pk_r = pk_r.max(mr.abs());
+        // ★**混ぜてから飽和させる。** 系統ごとにクリップすると、片方が歪んでいるのか
+        //   合計で溢れたのかが分からなくなる。
+        let (lf, rf) = ((ml * gain).clamp(-1.0, 1.0), (mr * gain).clamp(-1.0, 1.0));
+        for (i, sm) in f.iter_mut().enumerate() {
+            // ステレオ以上は L,R を先頭2chへ、残りは0
+            *sm = match i { 0 => lf, 1 => rf, _ => 0.0 };
+        }
+    }
+    stats.note_peaks(pk_l, pk_r);
+    for (s, r) in rings.iter().enumerate() {
+        if !r.dry {
+            continue;
+        }
+        stats.src[s].underruns.fetch_add(1, Ordering::Relaxed);
+        if Some(s) == lead {
+            stats.underruns.fetch_add(1, Ordering::Relaxed);
+            let now = stats.now_us();
+            let last = stats.last_push_us.load(Ordering::Relaxed);
+            stats.last_underrun_gap_us.store(now.saturating_sub(last), Ordering::Relaxed);
+            stats.last_underrun_us.store(now.max(1), Ordering::Relaxed);
+        }
+    }
+    store_buffered(rings);
+}
+
 impl AudioFeed {
-    /// デバイスを開かずに積む口だけ作る(試験用)
+    /// デバイスを開かずに積む口だけ作る(試験用)。`mask` は鳴らす系統
     #[cfg(test)]
-    pub fn for_test(source: u8) -> Self {
-        let ring = || Arc::new(Mutex::new(Ring {
-            buf: Default::default(), started: false,
-            a: (0.0, 0.0), b: (0.0, 0.0), frac: 0.0,
-            ratio: 1.0, base_ratio: 1.0, primed: false, dry: false,
-        }));
+    pub fn for_test(mask: u8) -> Self {
         let stats = Arc::new(AudioStats::default());
         stats.device_rate.store(48_000, Ordering::Relaxed);
-        Self { ring: ring(), aux_ring: ring(), stats, source, max_frames: 48_000 }
+        let mix = Arc::new(MixCtl::default());
+        mix.set(mask, [1.0; N_SOURCES]);
+        Self {
+            rings: Arc::new(Mutex::new(std::array::from_fn(|_| Ring::new(0)))),
+            stats, mix, max_frames: 48_000,
+        }
     }
 
-    /// AUDIOパケットのペイロード(s16le L/R interleaved)を積む。
-    pub fn push(&self, samples: &[u8], rate_hz: u32) {
-        self.stats.src_rate.store(rate_hz as u64, Ordering::Relaxed);
-        let now = self.stats.now_us();
-        let prev = self.stats.last_push_us.swap(now, Ordering::Relaxed);
-        if prev != 0 {
-            self.stats.arrival_gap_max_us.fetch_max(now - prev, Ordering::Relaxed);
+    /// 鳴らしている系統か
+    pub fn wants(&self, source: u8) -> bool {
+        (source as usize) < N_SOURCES && self.mix.mask() & (1 << source) != 0
+    }
+
+    /// 統計の代表の系統(`lead_source`)か
+    pub fn is_lead(&self, source: u8) -> bool {
+        lead_source(self.mix.mask()) == Some(source as usize)
+    }
+
+    /// AUDIOパケットのペイロード(s16le L/R interleaved)を、その系統のリングへ積む。
+    /// 鳴らしていない系統は数えるだけで積まない(届いているかは見えるように)。
+    pub fn push(&self, source: u8, samples: &[u8], rate_hz: u32) {
+        let s = source as usize;
+        if s >= N_SOURCES {
+            return;
         }
-        let mut r = self.ring.lock().unwrap();
+        let st = &self.stats.src[s];
+        st.packets.fetch_add(1, Ordering::Relaxed);
+        st.rate.store(rate_hz as u64, Ordering::Relaxed);
+        if !self.wants(source) {
+            return;
+        }
+        let lead = self.is_lead(source);
+        if lead {
+            let now = self.stats.now_us();
+            let prev = self.stats.last_push_us.swap(now, Ordering::Relaxed);
+            if prev != 0 {
+                self.stats.arrival_gap_max_us.fetch_max(now - prev, Ordering::Relaxed);
+            }
+        }
+        let mut rings = self.rings.lock().unwrap();
+        let r = &mut rings[s];
         r.set_source_rate(rate_hz, self.stats.device_rate.load(Ordering::Relaxed) as u32);
         for c in samples.chunks_exact(2) {
             r.buf.push_back(i16::from_le_bytes([c[0], c[1]]));
@@ -546,37 +616,90 @@ impl AudioFeed {
         if r.buf.len() > max {
             let excess = r.buf.len() - max;
             r.buf.drain(..excess);
-            self.stats
-                .dropped
-                .fetch_add((excess / 2) as u64, Ordering::Relaxed);
+            if lead {
+                self.stats.dropped.fetch_add((excess / 2) as u64, Ordering::Relaxed);
+            }
         }
-        self.stats.packets.fetch_add(1, Ordering::Relaxed);
-        self.stats
-            .buffered
-            .store((r.buf.len() / 2) as u64, Ordering::Relaxed);
-    }
-
-    /// 副系統(S/PDIF)へ積む。主系統とは別のリング・別のレート・別の音量。
-    pub fn push_aux(&self, samples: &[u8], rate_hz: u32) {
-        let mut r = self.aux_ring.lock().unwrap();
-        r.set_source_rate(rate_hz, self.stats.device_rate.load(Ordering::Relaxed) as u32);
-        for c in samples.chunks_exact(2) {
-            r.buf.push_back(i16::from_le_bytes([c[0], c[1]]));
+        let buffered = (r.buf.len() / 2) as u64;
+        st.buffered.store(buffered, Ordering::Relaxed);
+        if lead {
+            self.stats.packets.fetch_add(1, Ordering::Relaxed);
+            self.stats.buffered.store(buffered, Ordering::Relaxed);
         }
-        // 溜まりすぎ(遅延の蓄積)は古い方を捨てて上限内に保つ
-        let max = self.max_frames * 2;
-        if r.buf.len() > max {
-            let excess = r.buf.len() - max;
-            // ★溢れを主系統と混ぜて数えない。どちらが詰まったのか分からなくなる
-            r.buf.drain(..excess);
-        }
-        self.stats.aux_packets.fetch_add(1, Ordering::Relaxed);
-        self.stats
-            .aux_buffered
-            .store((r.buf.len() / 2) as u64, Ordering::Relaxed);
     }
 }
 
+#[cfg(test)]
+mod mix_tests {
+    use super::*;
+
+    fn pcm(l: i16, r: i16, frames: usize) -> Vec<u8> {
+        (0..frames).flat_map(|_| [l.to_le_bytes(), r.to_le_bytes()].concat()).collect()
+    }
+
+    fn take(feed: &AudioFeed) -> std::sync::MutexGuard<'_, [Ring; N_SOURCES]> {
+        feed.rings.lock().unwrap()
+    }
+
+    /// 2系統を選べば、系統ごとの音量を掛けて足した音が出る
+    #[test]
+    fn mixes_selected_sources_with_their_gains() {
+        let feed = AudioFeed::for_test(0b1001); // RGB と RCA
+        for s in 0..N_SOURCES as u8 {
+            feed.push(s, &pcm(8192, -8192, 256), 48_000);
+        }
+        let mut out = vec![0.0f32; 2 * 64];
+        let gains = [1.0, 1.0, 1.0, 0.5];
+        mix_into(&mut out, 2, &mut take(&feed), 0b1001, gains, 1.0, 16, &feed.stats);
+        // 0.25 × 1.0 + 0.25 × 0.5 = 0.375(MSX と S/PDIF は混ざらない)
+        assert!((out[0] - 0.375).abs() < 1e-3, "L {}", out[0]);
+        assert!((out[1] + 0.375).abs() < 1e-3, "R {}", out[1]);
+    }
+
+    /// 選んでいない系統は積まない(数えるだけ)。選び直したとき古い音が鳴らない
+    #[test]
+    fn unselected_sources_are_counted_but_not_buffered() {
+        let feed = AudioFeed::for_test(0b0001);
+        feed.push(2, &pcm(1000, 1000, 240), 44_100);
+        assert_eq!(feed.stats.src[2].packets.load(Ordering::Relaxed), 1);
+        assert_eq!(feed.stats.src[2].rate.load(Ordering::Relaxed), 44_100);
+        assert!(take(&feed)[2].buf.is_empty());
+    }
+
+    /// 選んだ系統の片方が来ていなくても、もう片方は鳴る(S/PDIF の機器が無いのは普通)
+    #[test]
+    fn a_silent_source_does_not_block_the_other() {
+        let feed = AudioFeed::for_test(0b0101); // RGB と S/PDIF、S/PDIF は来ない
+        feed.push(0, &pcm(16384, 16384, 256), 48_000);
+        let mut out = vec![0.0f32; 2 * 32];
+        mix_into(&mut out, 2, &mut take(&feed), 0b0101, [1.0; 4], 1.0, 16, &feed.stats);
+        assert!((out[0] - 0.5).abs() < 1e-3, "{}", out[0]);
+        assert!(feed.stats.playing.load(Ordering::Relaxed));
+    }
+
+    /// 選ぶのをやめた系統は空にする
+    #[test]
+    fn deselected_ring_is_cleared() {
+        let feed = AudioFeed::for_test(0b0011);
+        feed.push(1, &pcm(1, 1, 128), 48_000);
+        assert!(!take(&feed)[1].buf.is_empty());
+        let mut out = vec![0.0f32; 2 * 8];
+        mix_into(&mut out, 2, &mut take(&feed), 0b0001, [1.0; 4], 1.0, 16, &feed.stats);
+        assert!(take(&feed)[1].buf.is_empty());
+    }
+
+    /// メーターは全体の音量(ミュート)を掛ける前を見る
+    #[test]
+    fn meter_ignores_master_gain() {
+        let feed = AudioFeed::for_test(0b0001);
+        feed.push(0, &pcm(16384, 0, 256), 48_000);
+        let mut out = vec![0.0f32; 2 * 32];
+        mix_into(&mut out, 2, &mut take(&feed), 0b0001, [1.0; 4], 0.0, 16, &feed.stats);
+        assert_eq!(out[0], 0.0, "ミュートなのに鳴った");
+        let [l, _] = feed.stats.take_peaks();
+        assert!((l - 0.5).abs() < 1e-3, "{l}");
+    }
+}
 
 #[cfg(test)]
 mod tests {
