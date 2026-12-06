@@ -284,6 +284,7 @@ CONFIG(key 0x0001)で選択する。
 | 0 (board) | 0x0054 | syncdet (TVP reg 14h): 同期検出ステータス。**読み取り専用** |
 | 0 (board) | 0x0055 | lines_per_frame (TVP reg 37h:38h): TVPが測ったライン数/フレーム。**読み取り専用** |
 | 0 (board) | 0x0056 | clocks_per_line (TVP reg 39h:3Ah): TVPが測ったDATACLK数/ライン。**読み取り専用** |
+| 0 (board) | 0x006F | raw_csync: 1 で生HSYNC に来た複合同期から FPGA が V を分離し、生VSYNC の代わりに使う(gw-v1.9.0 以降)。入力3で HSYNC に複合同期を受ける4線(0x0022 = 0x53)用。分離できているかは 0x002D bit6 で読める |
 
 - 0x0054〜0x0056 は **TVP自身の測定値**で、ボードのキャプチャロジックに依存しない。
   SOG(映像レベルC-SYNC)運用では生同期ピンが無信号になり 0x002A〜0x002C が使えないため、
@@ -340,8 +341,10 @@ CONFIG(key 0x0001)で選択する。
   移ったのでゲートウェアは読まなくなったが、`CFG_KEY_INTERLACE` などの名前が
   host/client に残っているので再利用してはいけない。
   現時点で真に空いているのは 0x002F / 0x003D〜0x003F /
-  0x006F 以降の未使用番号(0x0046〜0x004D は個体設定で使用)。
-  0x002E は D(生VSYNC → 行の数え直し、読専)、0x006B は「1行おきに送る」で使用
+  0x0080〜0x008F などの未使用番号(0x0046〜0x004D は個体設定、0x006C〜0x006E と
+  0x007E〜0x007F は MDIO / LED の診断、0x0070〜0x007D はデジタルRGB で使用)。
+  0x002E は D(生VSYNC → 行の数え直し、読専)、0x006B は「1行おきに送る」、
+  0x006F は raw_csync で使用
 
 キーの割り当ては `host/python/retrocastx/protocol.py` の `CFG_KEY_*` を正とし、
 ゲートウェア側は `gateware/retrocastx_stream.py` の `reply_cases` と対応させる。
