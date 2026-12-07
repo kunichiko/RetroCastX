@@ -13,6 +13,7 @@ export PATH="$HOME/opt/oss-cad-suite/bin:$PATH"
 .venv/bin/python sim_eeprom_cfg.py              # 個体設定ページ(EEPROM)の読み書き検証
 .venv/bin/python sim_drgb_capture.py            # デジタルRGB の取り込み(ドット位置・RGBI4 の送出)
 .venv/bin/python sim_latency.py                 # 表示遅延の計測(白黒の差し替えと時間の数え方)
+PYTHON=.venv/bin/python bash tools/run_sims.sh  # CI と同じ一式を並列に回す(JOBS で本数)
 ```
 
 ## 表示遅延の計測(フォトトランジスタ)

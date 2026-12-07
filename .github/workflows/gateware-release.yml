@@ -2,11 +2,16 @@ name: Gateware Release
 
 # gw-vX.Y.Z タグを push すると、ゲートウェアをビルドして配布まで行う。
 #
+#   0. 論理シミュレーション(sim ジョブ。ビルドと同時に別のランナーで回す)
 #   1. 固定した LiteX + oss-cad-suite でビットストリームをビルド
 #   2. タイミングを満たしているか確認(満たしていなければ落とす)
 #   3. WebUSB フラッシャのシミュレータに通す(配布物が実際に焼けるか)
 #   4. GitHub Release を作って .bit を添付
 #   5. 同じ .bit を main の docs/flash/bitstreams/ に commit し manifest.json を更新
+#
+# ★ジョブは3つ。sim と build は並んで走り、publish(4・5)は**両方が通ったときだけ**
+#   走る。以前は1ジョブの中でシミュレーション(22分)→ビルドと順に回していた。
+#   シミュレーションはビルドより先に終わるので、全体はビルドの時間だけになる。
 #
 # ★タグの前置き `gw-` は Viewer と衝突させないため。viewer-release.yml は
 #   `v*.*.*` で走るので、素の v0.9.0 を打つと両方が動いてしまう。
@@ -44,17 +49,32 @@ env:
   LITEX_SHA: '93c8d230e2e7e66fa823fb26d3f7fe5e442c72ee'
 
 jobs:
-  build:
-    name: ビットストリームをビルドして配布する
+  sim:
+    name: 論理をシミュレーションで確認
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0   # タグの注釈メッセージを読むので全履歴が要る
 
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-litex
         with:
-          python-version: '3.12'
+          litex-sha: ${{ env.LITEX_SHA }}
+
+      - name: 論理をシミュレーションで確認
+        run: |
+          # ★**焼く前に回す。** ここで見ているのは配線でもタイミングでもなく
+          #   「論理が仕様どおりか」で、実機に載せてからでは切り分けが高くつく。
+          #   特に EEPROM の設定ページは、壊れた書き方をしても**エラーにならず
+          #   静かに壊れる**(ページ内で折り返す)ので、模擬で潰しておく。
+          # 回す一式と並列の仕方は tools/run_sims.sh を参照
+          bash gateware/tools/run_sims.sh
+
+  build:
+    name: ビットストリームをビルドする
+    runs-on: ubuntu-latest
+    outputs:
+      seed: ${{ steps.timing.outputs.seed }}
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
@@ -79,38 +99,9 @@ jobs:
         run: |
           echo "$HOME/oss-cad-suite/bin" >> "$GITHUB_PATH"
 
-      - name: LiteX を固定版で入れる
-        run: |
-          set -euo pipefail
-          python -m pip install --upgrade pip
-          # numpy は sim_stream.py(下の「論理をシミュレーションで確認」)が使う。
-          # その段は gw-v0.9.3 の後に足され、CI で初めて走ったときにここで落ちた
-          pip install meson ninja numpy
-          mkdir -p gateware/litex-src
-          # litex_setup.py 自体も固定する(gitignore 対象なので毎回取ってくる)
-          curl -fsSL "https://raw.githubusercontent.com/enjoy-digital/litex/${LITEX_SHA}/litex_setup.py" \
-            -o gateware/litex_setup.py
-          # ★--dev が必須。これが無いと litex_setup.py は起動時に自分自身と
-          #   litex_repos.py を upstream の master で上書きするので、sha1 の固定が
-          #   丸ごと消えて再現性が失われる。--dev は GITHUB_ACTIONS=true を見て
-          #   clone URL を SSH に書き換えない作りなので、CI でそのまま使える。
-          cd gateware/litex-src
-          python ../litex_setup.py --dev --init --install --config=standard
-
-      - name: 論理をシミュレーションで確認
-        run: |
-          set -euo pipefail
-          # ★**焼く前に回す。** ここで見ているのは配線でもタイミングでもなく
-          #   「論理が仕様どおりか」で、実機に載せてからでは切り分けが高くつく。
-          #   特に EEPROM の設定ページは、壊れた書き方をしても**エラーにならず
-          #   静かに壊れる**(ページ内で折り返す)ので、模擬で潰しておく。
-          cd gateware
-          for f in sim_stream.py sim_arp.py sim_status.py sim_eeprom_cfg.py sim_drgb_capture.py \
-                   sim_capture_meas.py sim_capture_frameclk.py sim_vtotal_glitch.py \
-                   sim_ethled.py sim_mdio.py sim_dualport.py; do
-            echo "=== $f ==="
-            python "$f"
-          done
+      - uses: ./.github/actions/setup-litex
+        with:
+          litex-sha: ${{ env.LITEX_SHA }}
 
       - name: ビットストリームをビルド(タイミングが閉じるまでシードを振る)
         run: |
@@ -127,6 +118,7 @@ jobs:
           SEEDS: ${{ github.event.inputs.seeds }}
 
       - name: タイミングを満たしているか確認
+        id: timing
         run: |
           set -euo pipefail
           # ★LiteX は nextpnr に --timing-allow-fail を渡すので、**タイミング違反でも
@@ -191,7 +183,7 @@ jobs:
             echo "採用シード: ${seed}"
             echo "" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
             echo "採用シード: \`${seed}\`" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-            echo "SEED=${seed}" >> "${GITHUB_ENV:-/dev/null}"
+            echo "seed=${seed}" >> "${GITHUB_OUTPUT:-/dev/null}"
           fi
 
       - name: WebUSB フラッシャで扱えるか確認
@@ -200,6 +192,32 @@ jobs:
           # 配布するビットストリームが、そのままページから焼ける形かを確認する。
           # .bit のパースと IDCODE 照合、フラッシュ書き込み経路まで通る。
           node docs/flash/simtest.mjs gateware/build/colorlight_i5/gateware/colorlight_i5.bit
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitstream-build
+          path: gateware/build/colorlight_i5/gateware/colorlight_i5.bit
+
+  publish:
+    name: 配布する
+    # ★sim が落ちたら配布しない(build だけ通っても止める)
+    needs: [sim, build]
+    runs-on: ubuntu-latest
+    env:
+      SEED: ${{ needs.build.outputs.seed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # タグの注釈メッセージを読むので全履歴が要る
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bitstream-build
+          path: /tmp/bitstream
 
       - name: バージョンと配布物を決める
         id: ver
@@ -240,7 +258,7 @@ jobs:
           } >> /tmp/note.md
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "publish=${publish}" >> "$GITHUB_OUTPUT"
-          cp gateware/build/colorlight_i5/gateware/colorlight_i5.bit "retrocastx_${version}.bit"
+          cp /tmp/bitstream/colorlight_i5.bit "retrocastx_${version}.bit"
           ls -l "retrocastx_${version}.bit"
         env:
           PUBLISH_INPUT: ${{ github.event.inputs.publish || 'false' }}

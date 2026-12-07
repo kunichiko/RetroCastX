@@ -1,0 +1,33 @@
+name: LiteX を固定版で入れる
+description: gateware-release.yml のシミュレーションとビルドの両ジョブで使う
+inputs:
+  litex-sha:
+    description: litex_setup.py を取ってくる litex のコミット
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: LiteX を固定版で入れる
+      shell: bash
+      env:
+        LITEX_SHA: ${{ inputs.litex-sha }}
+      run: |
+        set -euo pipefail
+        python -m pip install --upgrade pip
+        # numpy は sim_stream.py(シミュレーションの段)が使う。
+        # その段は gw-v0.9.3 の後に足され、CI で初めて走ったときにここで落ちた
+        pip install meson ninja numpy
+        mkdir -p gateware/litex-src
+        # litex_setup.py 自体も固定する(gitignore 対象なので毎回取ってくる)
+        curl -fsSL "https://raw.githubusercontent.com/enjoy-digital/litex/${LITEX_SHA}/litex_setup.py" \
+          -o gateware/litex_setup.py
+        # ★--dev が必須。これが無いと litex_setup.py は起動時に自分自身と
+        #   litex_repos.py を upstream の master で上書きするので、sha1 の固定が
+        #   丸ごと消えて再現性が失われる。--dev は GITHUB_ACTIONS=true を見て
+        #   clone URL を SSH に書き換えない作りなので、CI でそのまま使える。
+        cd gateware/litex-src
+        python ../litex_setup.py --dev --init --install --config=standard
