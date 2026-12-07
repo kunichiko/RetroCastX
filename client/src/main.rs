@@ -66,6 +66,7 @@ mod protocol;
 mod receiver;
 mod settings;
 mod theme;
+mod timing;
 mod toast;
 mod userprof;
 mod panel;
@@ -1676,6 +1677,14 @@ struct Session {
     clean_open: bool,
     clean_size: [f32; 2],
     clean_undecorated: bool,
+    /// タイミングチャートの別ウインドウ(診断ページから開く。timing.rs)
+    timing_open: bool,
+    /// タイミングチャートを白地で描く(資料に貼る用)
+    timing_light: bool,
+    /// 次に同期パルスの測定値を問い合わせる時刻
+    timing_poll_at: Option<std::time::Instant>,
+    /// タイミングチャートで 1 dot を何サンプルとみなすか(オーバーサンプリングの倍率)
+    timing_dot_div: u32,
     /// 調査用の数値と細かい設定を出すか
     show_advanced: bool,
     /// ボードのLEDを Viewer から設定するか(false ならボードの既定のまま)
@@ -1943,6 +1952,10 @@ impl Session {
             clean_open: cfg.clean_open,
             clean_size: cfg.clean_size,
             clean_undecorated: cfg.clean_undecorated,
+            timing_open: false,
+            timing_light: false,
+            timing_poll_at: None,
+            timing_dot_div: 1,
             show_advanced: cfg.show_advanced,
             led_control: cfg.led_control,
             leds: cfg.leds.clone(),
@@ -2173,6 +2186,187 @@ impl Session {
         if !keep {
             self.clean_open = false;
             self.mark_settings_dirty();
+        }
+    }
+
+    /// いまの映像のタイミング(チャートと表の元)。モード未受信なら None
+    fn timing_now(&self) -> Option<timing::Timing> {
+        let m = self.shared.mode.lock().unwrap().clone()?;
+        let il = m.mflags & 0x0001 != 0 || self.shared.stats.lock().unwrap().interlace_measured;
+        // 見出しの大きさは、幅を選んだ分周で割ったドット数にする(H の値と揃える)
+        let div = self.timing_dot_div.max(1);
+        let title = match self.shown_size_est() {
+            Some((w, h, il, est)) => {
+                let i = if il { "i" } else { "" };
+                let wd = w as f32 / div as f32;
+                let ws = if wd.fract() == 0.0 { format!("{wd:.0}") } else { format!("{wd:.1}") };
+                match est {
+                    // 推定のドット数は、割った幅と食い違うときだけ添える
+                    Some(e) if (e as f32 - wd).abs() >= 1.0 => format!("{ws}×{h}{i} (推定{e})"),
+                    _ => format!("{ws}×{h}{i}"),
+                }
+            }
+            None => "測定中".into(),
+        };
+        let mut t = timing::Timing::new(&self.render_params(), &m, il, title)?;
+        t.dot_div = self.timing_dot_div;
+        {
+            let st = self.shared.config_state.lock().unwrap();
+            t.sync = timing::decode_sync(self.timing_sync_src(), |k| st.get(&k).copied(), t.htotal);
+        }
+        // コンポジット/S端子(生8bit)ならバーストを描く。復調器が信号から測った場所が
+        // あればそれを、無ければ復調器の窓を同期の始まりに置く
+        if protocol::is_raw8(m.pixfmt) {
+            let (bx, brows) = {
+                let st = self.shared.stats.lock().unwrap();
+                (st.ntsc_burst_x, st.ntsc_burst_rows)
+            };
+            let sps_us = (t.htotal as f64 * t.fh_hz / 1e6) as f32;
+            let mut b = match bx {
+                Some(x) => timing::Burst { x, x_measured: true, lines: None },
+                // 復調器はラインの頭(サンプル 0)から窓を数えている
+                None => timing::Burst::window(ntsc::BURST_US, 0.0, sps_us),
+            };
+            // 行(フレームバッファ)→ ライン。有効映像と同じ対応(vbp を足して slot_k で割る)
+            let p = self.render_params();
+            let k = geometry::slot_k(Some(&m)) as f32;
+            b.lines = brows.map(|(r0, r1)| ((p.vbp + r0) as f32 / k, (p.vbp + r1 + 1) as f32 / k));
+            t.burst = Some(b);
+        }
+        Some(t)
+    }
+
+    /// 同期パルスをどこで測っているか。入力1・2 は SOG(複合同期)、入力3 は生の
+    /// HSYNC/VSYNC(HSYNC に複合同期を受ける設定なら V は測れない)、入力4 はデジタルRGB
+    fn timing_sync_src(&self) -> timing::SyncSrc {
+        match self.input_port {
+            profiles::Port::Video | profiles::Port::Rgb21 => timing::SyncSrc::Sog,
+            profiles::Port::Rgb15 if self.tune_raw_csync != 0 => timing::SyncSrc::RawCsync,
+            profiles::Port::Rgb15 => timing::SyncSrc::Raw,
+            profiles::Port::Digital => timing::SyncSrc::Digital,
+        }
+    }
+
+    /// 同期パルスの測定値をボードに問い合わせる(チャートを開いている間、1秒おき)。
+    /// 答えは config_state に入り、`timing_now` が読む
+    fn poll_timing_sync(&mut self) {
+        let now = std::time::Instant::now();
+        if self.timing_poll_at.is_some_and(|t| now < t) {
+            return;
+        }
+        self.timing_poll_at = Some(now + std::time::Duration::from_secs(1));
+        self.shared.config_get_queue.lock().unwrap()
+            .extend(timing::sync_keys(self.timing_sync_src()).iter().copied());
+    }
+
+    /// タイミングチャートの別ウインドウを1フレーム描く(診断ページのボタンで開く)。
+    ///
+    /// ★**大きさは自由。** 絵はウインドウの大きさに合わせて描き直し、保存する
+    ///   SVG/PNG もいま見えている大きさで作る(見たままが保存される)。
+    /// モバイルは別ウインドウを持てないので、egui が窓の中の小窓にする
+    fn timing_window(&mut self, ctx: &egui::Context) {
+        if !self.timing_open {
+            return;
+        }
+        self.poll_timing_sync();
+        let t = self.timing_now();
+        let mut light = self.timing_light;
+        let mut div = self.timing_dot_div;
+        let mut close = false;
+        let mut save: Option<&'static str> = None;
+        let builder = egui::ViewportBuilder::default()
+            .with_title("タイミングチャート")
+            .with_inner_size([1240.0, 700.0])
+            .with_min_inner_size([640.0, 420.0]);
+        let id = egui::ViewportId::from_hash_of(("retrocastx-timing", self.slot_id));
+        let mut size = egui::Vec2::ZERO;
+        ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+            egui::Panel::top("timing_bar").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut light, "白地(資料に貼る用)");
+                    ui.separator();
+                    // ★**ボードは機種のドットクロックの 2〜4 倍で取っていることがある**
+                    //   (pll_divide が機種のドット数の整数倍)。H の値を機種のドットで
+                    //   読みたいときに、1ドットを何サンプルとみなすかを選ぶ
+                    ui.label("ドット");
+                    egui::ComboBox::from_id_salt("timing_dot_div")
+                        .width(64.0)
+                        .selected_text(format!("1/{div}"))
+                        .show_ui(ui, |ui| {
+                            for n in [1u32, 2, 3, 4, 5, 6, 8] {
+                                ui.selectable_value(&mut div, n, format!("1/{n}"));
+                            }
+                        })
+                        .response
+                        .on_hover_text("1ドットを何サンプルとみなすか。ボードが機種のドットクロックの\n\
+                                        2〜4 倍で取っているときに、H の値とドットクロックを\n\
+                                        機種のドットに直して読めます(時間は変わりません)。\n\
+                                        割り切れずに小数が出るなら、その倍率ではありません");
+                    if !MOBILE {
+                        ui.separator();
+                        ui.add_enabled_ui(t.is_some(), |ui| {
+                            if ui.button("SVG で保存…").clicked() {
+                                save = Some("svg");
+                            }
+                            if ui.button("PNG で保存…")
+                                .on_hover_text("いまの大きさの2倍の画素で保存します")
+                                .clicked()
+                            {
+                                save = Some("png");
+                            }
+                        });
+                    }
+                });
+            });
+            let pal = if light { &timing::LIGHT } else { &timing::DARK };
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(pal.bg[0], pal.bg[1], pal.bg[2])))
+                .show(ui, |ui| {
+                    let r = ui.available_rect_before_wrap();
+                    size = r.size();
+                    match &t {
+                        Some(t) => {
+                            let prims = timing::layout(t, r.width(), r.height(), pal);
+                            timing::paint(ui.painter(), r.min, &prims);
+                        }
+                        None => {
+                            ui.centered_and_justified(|ui| ui.weak("映像のモードをまだ受けていません"));
+                        }
+                    }
+                });
+        });
+        self.timing_light = light;
+        self.timing_dot_div = div;
+        if close {
+            self.timing_open = false;
+        }
+        if let (Some(ext), Some(t)) = (save, t.as_ref()) {
+            self.save_timing(t, ext, size);
+        }
+    }
+
+    /// タイミングチャートを SVG / PNG で保存する。いま見えている大きさで作る
+    fn save_timing(&mut self, t: &timing::Timing, ext: &str, size: egui::Vec2) {
+        let pal = if self.timing_light { &timing::LIGHT } else { &timing::DARK };
+        let (w, h) = (size.x.max(640.0), size.y.max(380.0));
+        let svg = timing::to_svg(&timing::layout(t, w, h, pal), w, h);
+        let name = format!("timing-{}", t.title.replace(['/', ' ', '(', ')', '~'], ""));
+        let filter = if ext == "svg" { "SVG 画像" } else { "PNG 画像" };
+        let Some(path) = userprof::pick_save_path_as("タイミングチャートを保存", &name, filter, ext)
+        else {
+            return;
+        };
+        let bytes = if ext == "svg" { Some(svg.into_bytes()) } else { timing::svg_to_png(&svg, w, h, 2.0) };
+        let res = match bytes {
+            Some(b) => std::fs::write(&path, b),
+            None => Err(std::io::Error::other("PNG に変換できませんでした")),
+        };
+        match res {
+            Ok(()) => self.toasts.info(format!("保存しました: {}", path.display())),
+            Err(e) => self.toasts.notice(format!("保存できませんでした: {e}")),
         }
     }
 
@@ -7805,6 +7999,7 @@ impl Session {
         self.netcheck_modal(&ctx);
         self.netcheck_restart_modal(&ctx);
         self.clean_output(&ctx);
+        self.timing_window(&ctx);
 
         // ★**映像が来ている間は連続で描画する。**
         //
