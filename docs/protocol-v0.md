@@ -285,6 +285,14 @@ CONFIG(key 0x0001)で選択する。
 | 0 (board) | 0x0055 | lines_per_frame (TVP reg 37h:38h): TVPが測ったライン数/フレーム。**読み取り専用** |
 | 0 (board) | 0x0056 | clocks_per_line (TVP reg 39h:3Ah): TVPが測ったDATACLK数/ライン。**読み取り専用** |
 | 0 (board) | 0x006F | raw_csync: 1 で生HSYNC に来た複合同期から FPGA が V を分離し、生VSYNC の代わりに使う(gw-v1.9.0 以降)。入力3で HSYNC に複合同期を受ける4線(0x0022 = 0x53)用。分離できているかは 0x002D bit6 で読める |
+| 0 (board) | 0x0080 / 0x0081 | raw_hs_len / raw_hs_pos: 入力3 の生HSYNC。len は [15:0]=Low [31:16]=High の長さ、pos は [15:0]=立ち下がり [31:16]=立ち上がり の HSOUT からの位置(16bit 符号付き)。単位は pix クロック(= dot)。VSOUT から 64 ライン目で測る。**読み取り専用** |
+| 0 (board) | 0x0082 / 0x0083 | raw_vs_lo / raw_vs_hi: 入力3 の生VSYNC の Low / High の長さ [pix クロック]。**読み取り専用** |
+| 0 (board) | 0x0084 / 0x0085 | sog_hs_len / sog_hs_pos: 入力1・2 の SOGOUT(複合同期のスライサ出力)。形は 0x0080 / 0x0081 と同じ。**読み取り専用** |
+| 0 (board) | 0x0086 | sog_vsw: SOGOUT の垂直同期の幅(最初のブロードパルスの始まりから最後の終わりまで)[pix クロック]。**読み取り専用** |
+| 0 (board) | 0x0087 / 0x0088 | drgb_hsw / drgb_vsw: 入力4(デジタルRGB)の HS / VS のアクティブの長さ [sys クロック]。0x0073(1ラインの sys クロック数)との比で dot / ラインに直す。**読み取り専用** |
+
+- 0x0080〜0x0088 は Viewer のタイミングチャート用(同期パルスの幅と位置)。極性は決めて
+  おらず、**Low と High の短い方が同期**。対応していないゲートウェアは 0 を返す
 
 - 0x0054〜0x0056 は **TVP自身の測定値**で、ボードのキャプチャロジックに依存しない。
   SOG(映像レベルC-SYNC)運用では生同期ピンが無信号になり 0x002A〜0x002C が使えないため、

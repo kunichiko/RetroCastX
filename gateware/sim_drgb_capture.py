@@ -221,7 +221,7 @@ def run_capture(phase=16, frames=5):
                 yield
         for k in ("meas_vtotal", "meas_vtotal_stable", "meas_frame_lines",
                   "meas_frame_clocks", "meas_hfreq", "out_vactive", "stat_hsum",
-                  "stat_pol"):
+                  "stat_pol", "stat_hsw", "stat_vsw"):
             res[k] = (yield getattr(cap, k))
 
     run_simulation(dut, reader(), clocks={"sys": SYS_PERIOD, "aud": AUD_PERIOD})
@@ -375,6 +375,13 @@ def main():
     exact = 2 * G["vtotal"] * G["htotal"] * AUD_PERIOD / SYS_PERIOD
     assert abs(fc - exact) <= 2, f"2フレームのクロック数 {fc}(期待 {exact:.1f})"
     assert res["out_vactive"] == 2 * G["vtotal"], res
+    # 同期パルスの幅(タイミングチャート)。sys クロックで数える
+    k = AUD_PERIOD / SYS_PERIOD
+    hsw_exp = G["hs_width"] * k
+    vsw_exp = G["vs_width"] * G["htotal"] * k
+    assert abs(res["stat_hsw"] - hsw_exp) <= 1.5, f"HS 幅 {res['stat_hsw']}(期待 {hsw_exp:.1f})"
+    assert abs(res["stat_vsw"] - vsw_exp) <= 1.5, f"VS 幅 {res['stat_vsw']}(期待 {vsw_exp:.1f})"
+    print(f"同期の幅: HS {res['stat_hsw']}(期待 {hsw_exp:.1f}) / VS {res['stat_vsw']}(期待 {vsw_exp:.1f}) クロック")
     hs_exp = round(G["htotal"] * AUD_PERIOD / SYS_PERIOD * (1 << AVG_LOG2))
     assert abs(res["stat_hsum"] - hs_exp) <= (1 << AVG_LOG2), (res["stat_hsum"], hs_exp)
     print(f"測定: vtotal {res['meas_vtotal_stable']} / 2フレーム {fc} クロック "

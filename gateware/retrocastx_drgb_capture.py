@@ -172,6 +172,22 @@ class DigitalRgbCapture(Module):
         self.sync += [hs_d.eq(hs_act), vs_d.eq(vs_act)]
         self.comb += [hs_edge.eq(hs_act & ~hs_d), vs_edge.eq(vs_act & ~vs_d)]
 
+        # --- 同期パルスの幅(Viewer のタイミングチャート。0x87 / 0x88)---
+        # アクティブの間の sys クロック数を、終わったところで出す。ラインの頭
+        # (ドット0)は HS のアクティブ開始なので、位置は測らなくてよい。
+        # Viewer は stat_hlen(1ラインの sys クロック数)との比でドット・ラインに直す。
+        # sys は余裕が小さいので、飽和の比較は付けない(VS の 24bit は 45MHz で
+        # 0.37 秒、HS の 16bit は 1.4ms。どちらも1周期より十分長い)
+        self.stat_hsw = Signal(16)
+        self.stat_vsw = Signal(24)
+        hs_run = Signal(16); vs_run = Signal(24)
+        self.sync += [
+            If(hs_act, hs_run.eq(hs_run + 1)).Else(hs_run.eq(0)),
+            If(hs_d & ~hs_act, self.stat_hsw.eq(hs_run)),
+            If(vs_act, vs_run.eq(vs_run + 1)).Else(vs_run.eq(0)),
+            If(vs_d & ~vs_act, self.stat_vsw.eq(vs_run)),
+        ]
+
         # --- 1ラインの長さ(256ライン平均) ---
         #
         # ★**外れたラインは足さない。** VSYNC 期間に等化パルスや切り込みを持つ機種
