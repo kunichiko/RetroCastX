@@ -667,7 +667,14 @@ class DualPortMACCore(LiteXModule):
         ]
 
         tx_pad = padding.LiteEthMACPaddingInserter(dw, eth_min_frame_length - eth_fcs_length)
-        tx_crc = BufferizeEndpoints({"sink": DIR_SINK})(
+        # ★**送信も ready をレジスタで受ける(pipe_ready)。** 受信と同じ形で、
+        #   出口のポート選択(port_fifo → cur → out.ready)から プリアンブル →
+        #   CRC → パディング → MAC packetizer → crossbar → IP → ICMP まで ready が
+        #   組合せで一続きになり、sys のクリティカルパスだった(gw-v1.9.0 相当、
+        #   手元 seed 4 で 46.75MHz、21.4ns のうち配線 16.6ns)。
+        #   ここで切っても、2語目を valid で読む上の仕組みは変わらない(入口の段が
+        #   2語ぶん持てるようになるだけ)。
+        tx_crc = BufferizeEndpoints({"sink": DIR_SINK}, pipe_ready=True)(
             crc.LiteEthMACCRC32Inserter(eth_phy_description(dw)))
         tx_pre = preamble.LiteEthMACPreambleInserter(dw)
         self.tx_pad, self.tx_crc, self.tx_pre = tx_pad, tx_crc, tx_pre
