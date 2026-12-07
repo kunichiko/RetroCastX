@@ -41,6 +41,57 @@ def _meta_layout(nface_bits, row_bits, entry_bits):
 MEAS_FRAME_VSYNCS = 2
 
 
+class SyncPulseMeter(Module):
+    """同期パルスの幅と位置を測る(pix ドメイン)。タイミングチャート用。
+
+    `s` は2段FFで受けた同期、`s_p` はその1クロック前。`arm` は HSOUT の
+    アクティブ開始(hs_edge)と同じクロックに立てる「この次のラインで測る」印。
+    印の付いたラインの終わり(次の hs_edge)で、それまでに見た最後の Low/High の
+    長さと、最後の立ち下がり/立ち上がりがそのラインの頭(HSOUT)から何クロック
+    後だったかをラッチする。
+
+    ★**極性は決めない。** 同期パルスは周期の半分より短いので、Low と High の
+    短い方が同期。どちらのエッジが始まりかも受信側がそれで決める
+    (生同期の極性は機種で違う)。
+    ★**垂直区間から離れたラインで測る。** 複合同期では垂直区間に等化パルス
+    (H 同期の約半分の幅)やセレーションが混ざる。`arm` は VSOUT から数十ライン
+    後の1本に立てる。
+
+    出力(0 は未測定):
+      len_ = [15:0] 最後の Low の長さ / [31:16] 最後の High の長さ [pix クロック]
+      pos  = [15:0] 立ち下がり / [31:16] 立ち上がりの、ラインの頭からの位置。
+             16bit の差なので、ラインの頭より前のエッジは負(2の補数)で読む
+    """
+    def __init__(self, s, s_p, hs_edge, arm):
+        self.len_ = Signal(32)
+        self.pos = Signal(32)
+        fall = Signal(); rise = Signal()
+        self.comb += [fall.eq(s_p & ~s), rise.eq(~s_p & s)]
+        t = Signal(16)                 # 自走カウンタ(差だけを使うので折り返してよい)
+        run = Signal(16)
+        lo_last = Signal(16); hi_last = Signal(16)
+        t_fall = Signal(16); t_rise = Signal(16); t_hs = Signal(16)
+        armed = Signal()
+        # 差は 16bit に切る(Migen の引き算は1ビット広がり、そのまま Cat すると
+        # 上の半分がずれる)
+        d_fall = Signal(16); d_rise = Signal(16)
+        self.comb += [d_fall.eq(t_fall - t_hs), d_rise.eq(t_rise - t_hs)]
+        self.sync.pix += [
+            t.eq(t + 1),
+            If(fall | rise, run.eq(1)).Elif(run != 0xFFFF, run.eq(run + 1)),
+            If(fall, hi_last.eq(run), t_fall.eq(t)),
+            If(rise, lo_last.eq(run), t_rise.eq(t)),
+            If(hs_edge,
+                If(armed,
+                    armed.eq(0),
+                    self.len_.eq(Cat(lo_last, hi_last)),
+                    self.pos.eq(Cat(d_fall, d_rise)),
+                ),
+                If(arm, armed.eq(1), t_hs.eq(t)),
+            ),
+        ]
+
+
 class TvpCapture(Module):
     """pads: r(8) g(8) b(8) hs vs [fid] を持つ Record。dataclk は呼び出し側で
     cd_pix に接続済みであること。width は偶数(2px/entry)。"""
@@ -358,6 +409,25 @@ class TvpCapture(Module):
             If(hs_edge, If(vrow_m != 0x1FFF, vrow_m.eq(vrow_m + 1))),
             If(vs_meas, vrow_m.eq(0)),
         ]
+        # --- 同期パルスの幅と位置(タイミングチャート用。SyncPulseMeter)---
+        # 測るのは取り込みの行 64。どの機種でも垂直区間(等化パルス・セレーション)を
+        # 抜けていて、普通の H 同期だけが来ている。
+        # ★**VSOUT から数えない。** 最初は VSOUT からの行数(vrow_m)で測っていたが、
+        #   PC-8801(入力3、HSYNC に複合同期)では TVP が VSOUT を出さず、vrow_m が
+        #   張り付いて測定が止まった。前の機種の値が残り、Viewer は1ラインの長さと
+        #   合わないので「未測定」と出した(2026-12-08 実機)。row は VSOUT が無くても
+        #   自走で回り、絵の縦位置もこれで決まっている
+        pm_arm = Signal()
+        self.comb += pm_arm.eq(row == 63)
+        # 入力3: 生HSYNC / 生VSYNC(0x80〜0x83)
+        self.stat_raw_hs_len = Signal(32)
+        self.stat_raw_hs_pos = Signal(32)
+        self.stat_raw_vs_lo = Signal(24)    # 生VSYNC の最後の Low の長さ [pix クロック]
+        self.stat_raw_vs_hi = Signal(24)    # 同じく High
+        # 入力1・2: SOGOUT(複合同期のスライサ出力。0x84〜0x86)
+        self.stat_sog_hs_len = Signal(32)
+        self.stat_sog_hs_pos = Signal(32)
+        self.stat_sog_vsw = Signal(16)      # ブロードパルスの区間 [pix クロック]
 
         # --- vtotal のフレーム単位フィルタ(pixドメイン) ---
         # VSYNCごとに「前回と同じ値か」を見て、VT_HOLD+1 フレーム連続して同じ
@@ -527,6 +597,25 @@ class TvpCapture(Module):
             # 位相が周期の端に張り付くので実機で判別できる。
             hr_edge = Signal(); vr_edge = Signal()
             self.comb += [hr_edge.eq(hr_p & ~hr), vr_edge.eq(vr_p & ~vr)]
+
+            # 同期パルスの幅と位置(タイミングチャート用)
+            self.submodules.raw_hs_meter = rm = SyncPulseMeter(hr, hr_p, hs_edge, pm_arm)
+            # 生VSYNC は Low と High の長さをそのまま出す(短い方が同期)。
+            # RC 遅延の後だが、両エッジがほぼ同じだけ遅れるので幅は保たれる
+            # 飽和の比較は付けない(24bit は 65MHz でも 0.25 秒で、1フレームより
+            # 十分長い。比較を足すと pix の経路が延びる)
+            vr_run = Signal(24); vr_lo = Signal(24); vr_hi = Signal(24)
+            self.sync.pix += [
+                If(vr_p != vr, vr_run.eq(1)).Else(vr_run.eq(vr_run + 1)),
+                If(vr_p & ~vr, vr_hi.eq(vr_run)),
+                If(~vr_p & vr, vr_lo.eq(vr_run)),
+            ]
+            self.specials += [
+                MultiReg(rm.len_, self.stat_raw_hs_len, "sys"),
+                MultiReg(rm.pos, self.stat_raw_hs_pos, "sys"),
+                MultiReg(vr_lo, self.stat_raw_vs_lo, "sys"),
+                MultiReg(vr_hi, self.stat_raw_vs_hi, "sys"),
+            ]
 
             # --- 生HSYNC の複合同期から V を分離する(cfg_raw_csync=1 のとき) ---
             #
@@ -766,6 +855,12 @@ class TvpCapture(Module):
             self.sync.pix += [sg0.eq(pads.sogout), sg.eq(sg0), sg_p.eq(sg)]
             sg_fall = Signal(); sg_rise = Signal()
             self.comb += [sg_fall.eq(sg_p & ~sg), sg_rise.eq(~sg_p & sg)]
+            # 同期パルスの幅と位置(タイミングチャート用)
+            self.submodules.sog_hs_meter = sm = SyncPulseMeter(sg, sg_p, hs_edge, pm_arm)
+            self.specials += [
+                MultiReg(sm.len_, self.stat_sog_hs_len, "sys"),
+                MultiReg(sm.pos, self.stat_sog_hs_pos, "sys"),
+            ]
 
             xs   = Signal(16)     # SOGOUTの直前の立下りからの経過(診断用)
             low  = Signal(16)     # 現在のLow期間の長さ
@@ -791,6 +886,18 @@ class TvpCapture(Module):
                                        x + self.cfg_hs_total - low))
             q_s = Signal(16)
             self.comb += q_s.eq(self.cfg_hs_total[2:])       # 公称周期/4
+            # 垂直同期の幅(タイミングチャート用): 最初のブロードパルスの始まりから
+            # 最後のブロードパルスの終わりまで。等化パルスは cfg_sog_vth より短い
+            # ので入らない。検出(下の大きなブロック)で vclk を数え始め、v_seen を
+            # 戻すところで外へ出す。★**この増分は検出より前に置く**(後に書いた
+            # 代入が勝つので、検出の vclk=vth が増分に潰されないように)
+            vclk = Signal(16); vend = Signal(16)
+            self.sync.pix += [
+                If(vclk != 0xFFFF, vclk.eq(vclk + 1)),
+                If(sg_rise & (low >= self.cfg_sog_vth), vend.eq(vclk)),
+            ]
+            vsw_out = Signal(16)
+            self.specials += MultiReg(vsw_out, self.stat_sog_vsw, "sys")
             # ライン格子の基準は **HSOUT** を使う。
             #
             # 当初はSOGOUT自身の立下りから格子を作ったが、垂直区間の構造(等化パルスや
@@ -819,7 +926,8 @@ class TvpCapture(Module):
                     # ★`vcnt == 32` ではなく `>= 32`。等号だと、何かの拍子に
                     #   32 を飛び越えたとき v_seen が二度と戻らず、垂直検出が
                     #   永久に止まる(下の「検出を後ろに置く」の注記)。
-                    If(v_seen & (vcnt[5:] != 0), v_seen.eq(0), is_v.eq(0)),
+                    If(v_seen & (vcnt[5:] != 0), v_seen.eq(0), is_v.eq(0),
+                       vsw_out.eq(vend)),
                     # 固定窓で lowmax を作り直す。垂直検出が来なくなっても
                     # ここは回るので、**壊れた状態から自力で復帰できる**。
                     win.eq(win + 1),
@@ -845,6 +953,8 @@ class TvpCapture(Module):
                 # ブロードパルスは low クロック前に始まっているのでその分戻す。
                 If(~sg & (low == self.cfg_sog_vth) & ~v_seen,
                     is_v.eq(1), v_seen.eq(1),
+                    # 垂直同期の幅を数え始める。検出は始まりから vth 後
+                    vclk.eq(self.cfg_sog_vth), vend.eq(0),
                     vphase.eq(ph_now),
                     vlines.eq(vcnt), vcnt.eq(0),
                     # 位相がライン中央付近にあるフィールドは半ライン分あとから

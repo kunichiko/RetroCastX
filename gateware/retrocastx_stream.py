@@ -1123,6 +1123,16 @@ class RetroCastXStreamer(LiteXModule):
                 0x61: reply_mux.eq(capture.stat_sog_lowmax),  # 最長Low期間
                 0x62: reply_mux.eq(capture.stat_sog_vphase),  # ★半ライン位相
                 0x63: reply_mux.eq(capture.stat_sog_vlines),  # 垂直間隔[水平エッジ数]
+                # 同期パルスの幅と位置(Viewer のタイミングチャート。SyncPulseMeter)。
+                # 単位は pix クロック(= dot)。len は [15:0]=Low [31:16]=High の長さ、
+                # pos は [15:0]=立ち下がり [31:16]=立ち上がり の HSOUT からの位置(符号付き)
+                0x80: reply_mux.eq(capture.stat_raw_hs_len),  # 入力3 生HSYNC
+                0x81: reply_mux.eq(capture.stat_raw_hs_pos),
+                0x82: reply_mux.eq(capture.stat_raw_vs_lo),   # 入力3 生VSYNC の Low の長さ
+                0x83: reply_mux.eq(capture.stat_raw_vs_hi),   # 同じく High
+                0x84: reply_mux.eq(capture.stat_sog_hs_len),  # 入力1・2 SOGOUT
+                0x85: reply_mux.eq(capture.stat_sog_hs_pos),
+                0x86: reply_mux.eq(capture.stat_sog_vsw),     # ブロードパルスの区間
                 # 指定行の範囲(push時点、pixドメインの生値)と捨てた数
                 0x31: reply_mux.eq(capture.cfg_span_probe_row),
                 0x32: reply_mux.eq(capture.stat_span_probe),
@@ -2529,6 +2539,9 @@ class RetroCastXStream(SoCMini):
                     0x73: self.drgb_cap.stat_hlen,
                     0x74: self.drgb_cap.stat_level,
                     0x75: self.drgb_cap.stat_pol,
+                    # 同期パルスの幅 [sys クロック](タイミングチャート)
+                    0x87: self.drgb_cap.stat_hsw,
+                    0x88: self.drgb_cap.stat_vsw,
                     0x3B: self.drgb_cap.stat_hsum,
                     0x3C: self.drgb_cap.stat_drops} if capture else {}),
                 # MagJack LED の診断。光らないときに何が0なのかを引く
