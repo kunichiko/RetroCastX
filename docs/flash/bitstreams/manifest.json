@@ -1,6 +1,12 @@
 {
   "bitstreams": [
     {
+      "name": "v1.11.0",
+      "file": "retrocastx_v1.11.0.bit",
+      "date": "2026-12-07",
+      "note": "gw-v1.11.0: 同期パルスの幅と位置を測る\n\n- 同期パルスの幅と位置を測って、Viewer から読めるようにした。Viewer 1.0.0 の\n  タイミングチャートが、これで Sync と Back Porch を分けて出す(#115)\n  - 入力1・2: SOGOUT(複合同期)の H の幅と位置、垂直のブロードパルスの区間\n  - 入力3: 生 HSYNC の幅と位置、生 VSYNC の幅\n  - 入力4: デジタルRGB の HS / VS の幅\n- TVP が VSOUT を出さないときも測れるよう、取り込みの行で測る\n\n★Viewer は 1.0.0 と組んでください。古い Viewer でもそのまま動きます\n  (新しい測定値を読まないだけ)。\n\n\n---\nビルド: seed 9 / oss-cad-suite 2026-09-03 / litex 93c8d230e"
+    },
+    {
       "name": "v1.10.0",
       "file": "retrocastx_v1.10.0.bit",
       "date": "2026-12-07",
