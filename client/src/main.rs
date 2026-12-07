@@ -2263,9 +2263,10 @@ impl Session {
     ///
     /// ★**大きさは自由。** 絵はウインドウの大きさに合わせて描き直し、保存する
     ///   SVG/PNG もいま見えている大きさで作る(見たままが保存される)。
-    /// モバイルは別ウインドウを持てないので、egui が窓の中の小窓にする
+    /// デスクトップだけ。モバイルは別ウインドウを持てず、egui の小窓では画面に収まらない
     fn timing_window(&mut self, ctx: &egui::Context) {
-        if !self.timing_open {
+        // モバイルでは開かない(診断ページにボタンを出していない。panel.rs の diag_page)
+        if MOBILE || !self.timing_open {
             return;
         }
         self.poll_timing_sync();
