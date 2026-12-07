@@ -50,8 +50,14 @@ env:
 
 jobs:
   sim:
-    name: 論理をシミュレーションで確認
+    name: 論理をシミュレーションで確認 (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
+    # ★3台に分ける。1台で全部を並列に回すと1本ずつが倍近く遅くなり、
+    #   シミュレーションの方がビルドより長くなった(18分、tools/run_sims.sh の SHARD)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -66,7 +72,7 @@ jobs:
           #   特に EEPROM の設定ページは、壊れた書き方をしても**エラーにならず
           #   静かに壊れる**(ページ内で折り返す)ので、模擬で潰しておく。
           # 回す一式と並列の仕方は tools/run_sims.sh を参照
-          bash gateware/tools/run_sims.sh
+          SHARD=${{ matrix.shard }}/3 bash gateware/tools/run_sims.sh
 
   build:
     name: ビットストリームをビルドする

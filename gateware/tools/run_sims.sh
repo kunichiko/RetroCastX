@@ -29,6 +29,22 @@ else
           sim_capture_meas.py sim_arp.py sim_ethled.py sim_mdio.py"
 fi
 
+# SHARD=k/n なら、並べた順に n 個ずつ配ったうちの k 番目(1始まり)だけを回す。
+# ★CI は3台のランナーに分けている。1台(4 vCPU)で12本を並列に回すと1本ずつが
+#   倍近く遅くなり、シミュレーションの方がビルドより長くなった(18分)。一覧を
+#   ワークフローに書き写さずに分けるためのもの。長い順に並べてあるので、
+#   順に配ると重さがおおむね揃う
+if [ -n "${SHARD:-}" ]; then
+    k=${SHARD%/*}; n=${SHARD#*/}
+    i=0; picked=""
+    for f in $SIMS; do
+        [ $(( i % n + 1 )) -eq "$k" ] && picked="$picked $f"
+        i=$(( i + 1 ))
+    done
+    SIMS="$picked"
+    echo "シャード ${SHARD}:${SIMS}"
+fi
+
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/run_sims.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 export PYTHON OUT
