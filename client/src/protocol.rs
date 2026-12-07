@@ -497,6 +497,9 @@ pub const CFG_KEY_LPF_MSBS: u16 = 0x0057;
 ///   bit3 il_frame     TVPのvtotalが2フィールドを覆っているか
 /// ```
 pub const CFG_KEY_STAT_IL: u16 = 0x002D;
+/// 生VSYNC(4線なら複合同期から分離した V)から、取り込みの行 0 までの時間 D
+/// [pix クロック]。読み出し専用。インターレースでは2つの値を交互に取る
+pub const CFG_KEY_VS_D: u16 = 0x002E;
 
 /// SOGOUTの水平周期[pixクロック]。読み出し専用
 pub const CFG_KEY_SOG_HLEN: u16 = 0x0060;
@@ -537,6 +540,28 @@ pub const CFG_KEY_FH_RAW: u16 = 0x002A;
 /// デジタルRGB の水平同期の実測[Hz]。読み出し専用(gateware/retrocastx_drgb_capture.py)。
 /// TVP を通らないので、どの端子を選んでいても読める。対応していないゲートウェアは 0
 pub const CFG_KEY_DRGB_FH: u16 = 0x0070;
+/// デジタルRGB の1ラインの sys クロック数(256ライン平均)。読み出し専用
+pub const CFG_KEY_DRGB_HLEN: u16 = 0x0073;
+
+/// 同期パルスの幅と位置(タイミングチャート。読み出し専用、古いゲートウェアは 0)。
+/// gateware/retrocastx_capture.py の SyncPulseMeter。単位は pix クロック(= dot)。
+/// `*_HS_LEN` は [15:0]=Low [31:16]=High の長さ、`*_HS_POS` は [15:0]=立ち下がり
+/// [31:16]=立ち上がり の HSOUT からの位置(16bit の符号付き)。測るのは VSOUT から
+/// 64 ライン目(垂直区間の等化パルスを避ける)。極性は決めておらず、短い方が同期
+/// 入力3: 生HSYNC
+pub const CFG_KEY_RAW_HS_LEN: u16 = 0x0080;
+pub const CFG_KEY_RAW_HS_POS: u16 = 0x0081;
+/// 入力3: 生VSYNC の Low / High の長さ [pix クロック]
+pub const CFG_KEY_RAW_VS_LO: u16 = 0x0082;
+pub const CFG_KEY_RAW_VS_HI: u16 = 0x0083;
+/// 入力1・2: SOGOUT(複合同期のスライサ出力)
+pub const CFG_KEY_SOG_HS_LEN: u16 = 0x0084;
+pub const CFG_KEY_SOG_HS_POS: u16 = 0x0085;
+/// 入力1・2: 垂直のブロードパルスの区間 [pix クロック]
+pub const CFG_KEY_SOG_VSW: u16 = 0x0086;
+/// 入力4(デジタルRGB): HS / VS のアクティブの長さ [sys クロック]
+pub const CFG_KEY_DRGB_HSW: u16 = 0x0087;
+pub const CFG_KEY_DRGB_VSW: u16 = 0x0088;
 
 /// 小亀基板のアナログスイッチの選択。0=コンポジット/コンポーネント(既定) / 1=S端子。
 ///

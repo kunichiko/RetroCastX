@@ -1074,6 +1074,15 @@ impl Session {
         ui.add_space(4.0);
         group(ui, "映像", |ui| {
             self.diag_mode_ui(ui);
+            ui.add_space(4.0);
+            let has_mode = self.shared.mode.lock().unwrap().is_some();
+            let text = if self.timing_open { "タイミングチャートを閉じる" } else { "タイミングチャートを開く" };
+            let r = ui.add_enabled(has_mode, egui::Button::new(text))
+                .on_hover_text("いまの映像の同期と有効映像の範囲、仮想CRTの管面を\n\
+                                図と表で出します(別ウインドウ。SVG / PNG で保存できます)");
+            if r.clicked() {
+                self.timing_open = !self.timing_open;
+            }
         });
         ui.add_space(6.0);
         group(ui, "受信と表示", |ui| {

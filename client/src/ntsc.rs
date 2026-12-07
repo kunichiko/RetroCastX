@@ -24,7 +24,7 @@
 //! 決め打ちにすると設定が変わった瞬間に色が消える(コムが同位相の行を引く)。
 
 /// バースト区間 [µs]。同期立ち下がりを0とする
-const BURST_US: (f32, f32) = (5.4, 7.7);
+pub(crate) const BURST_US: (f32, f32) = (5.4, 7.7);
 /// 同期チップとバックポーチ(レベル校正に使う。絵の内容に依存しない)
 const TIP_US: (f32, f32) = (0.7, 4.2);
 const PORCH_US: (f32, f32) = (7.9, 9.3);
@@ -132,6 +132,12 @@ pub struct Info {
     /// これがフレームコムの消し残し(= フレームごとに反転するドットクロール)を
     /// 決める。残留は C·sin(ε/2)。
     pub phase_drift_deg: f32,
+    /// バーストが実際に乗っている区間 [サンプル、ラインの頭から](タイミングチャート)。
+    /// 窓(`BURST_US`)ではなく信号から測ったもの。測れなければ None
+    pub burst_x: Option<(f32, f32)>,
+    /// バーストが乗っている行の範囲 [最初, 最後](フレームバッファの行)。
+    /// 垂直区間の行にはバーストが無い
+    pub burst_rows: Option<(u32, u32)>,
 }
 
 fn win(us: (f32, f32), sps: f32, w: usize) -> (usize, usize) {
@@ -534,7 +540,8 @@ pub fn decode_field(
     if sps <= 0.0 || bb <= ba + 8 || w < 16 {
         return Info { lines_locked: 0, comb_step: 0, phase_delta_deg: 0.0,
                       code_per_ire: 0.0, lines_3d: 0, motion_frac: 0.0,
-                      svideo: false, mono: false, tbc_rms: 0.0, phase_drift_deg: 0.0 };
+                      svideo: false, mono: false, tbc_rms: 0.0, phase_drift_deg: 0.0,
+                      burst_x: None, burst_rows: None };
     }
 
     // --- 1. ラインごとのバースト位相 ---
@@ -564,6 +571,13 @@ pub fn decode_field(
         cosp[y] = ci / m;
         sinp[y] = si / m;
     }
+
+    // バーストが実際に乗っている所(タイミングチャート用。復調には使わない)
+    let burst_x = burst_extent(raw, w, h, filled, &mag, cch, sps);
+    let burst_rows = {
+        let mut ys = (0..h).filter(|&y| filled.get(y).copied().unwrap_or(false) && mag[y] > BURST_MIN);
+        ys.next().map(|a| (a as u32, ys.last().unwrap_or(a) as u32))
+    };
 
     // --- 2. コムのペアを測って決める ---
     //
@@ -599,7 +613,8 @@ pub fn decode_field(
         //   (ntsc.py も全ラインで校正している)。
         let none = Info { lines_locked: 0, comb_step: 0, phase_delta_deg: 0.0,
                           code_per_ire: 0.0, lines_3d: 0, motion_frac: 0.0,
-                          svideo: false, mono: false, tbc_rms: 0.0, phase_drift_deg: 0.0 };
+                          svideo: false, mono: false, tbc_rms: 0.0, phase_drift_deg: 0.0,
+                      burst_x: None, burst_rows: None };
         let Some((tip, porch)) =
             levels(|y, n| raw[(y * w + n) * 2] as f32, w, h, filled, sps, |_| true) else {
             return none;
@@ -1098,7 +1113,63 @@ pub fn decode_field(
         mono: false,
         tbc_rms,
         phase_drift_deg,
+        burst_x,
+        burst_rows,
     }
+}
+
+/// バーストが実際に乗っている横の区間 [サンプル]。
+///
+/// バーストのある行を最大 16 本選び、副搬送波1周期(8fsc なので 8 サンプル)の窓を
+/// ずらしながら振幅を足し合わせる。振幅が最大の半分を超える区間をバーストとする。
+/// 窓 [x, x+8) の振幅は、窓がバーストに半分かかった所(始まりの 4 サンプル前)で
+/// 最大の半分になるので、その分を足して端に直す。
+///
+/// 探すのは同期の後から有効映像の手前まで(2〜9.5µs)。その先は絵のクロマが乗る
+fn burst_extent(raw: &[u8], w: usize, h: usize, filled: &[bool], mag: &[f32], ch: usize,
+                sps: f32) -> Option<(f32, f32)> {
+    let rows: Vec<usize> = (0..h)
+        .filter(|&y| filled.get(y).copied().unwrap_or(false) && mag[y] > BURST_MIN)
+        .collect();
+    if rows.len() < 4 {
+        return None;
+    }
+    let n = rows.len().min(16);
+    let (xs, xe) = win((2.0, 9.5), sps, w);
+    if xe < xs + 16 {
+        return None;
+    }
+    let mut amp = vec![0.0f32; xe - xs - 8];
+    for i in 0..n {
+        let y = rows[i * rows.len() / n];
+        let row = &raw[y * w * 2..(y + 1) * w * 2];
+        for (j, a) in amp.iter_mut().enumerate() {
+            let x = xs + j;
+            let mean = (x..x + 8).map(|k| row[k * 2 + ch] as f32).sum::<f32>() / 8.0;
+            let (mut ci, mut si) = (0.0f32, 0.0f32);
+            for k in 0..8 {
+                let v = row[(x + k) * 2 + ch] as f32 - mean;
+                ci += v * COS8[k];
+                si += v * SIN8[k];
+            }
+            *a += (ci * ci + si * si).sqrt();
+        }
+    }
+    let (imax, &max) = amp.iter().enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))?;
+    if max <= 0.0 {
+        return None;
+    }
+    let thr = max * 0.5;
+    let mut lo = imax;
+    while lo > 0 && amp[lo - 1] >= thr {
+        lo -= 1;
+    }
+    let mut hi = imax;
+    while hi + 1 < amp.len() && amp[hi + 1] >= thr {
+        hi += 1;
+    }
+    Some(((xs + lo) as f32 + 4.0, (xs + hi) as f32 + 4.0 + 1.0))
 }
 
 #[inline]
@@ -2384,5 +2455,36 @@ mod tests {
         }
         assert!(best > 20.0,
                 "符号が逆でも回転で合ってしまう(最良で最大誤差 {best:.1}°)= 試験が無意味");
+    }
+}
+
+#[cfg(test)]
+mod burst_extent_tests {
+    use super::*;
+
+    /// 合成した行で、バーストの区間を端から 1 サンプル以内で当てること。
+    /// 8fsc(28.636MHz)・1820 サンプル、バーストは 160〜232 サンプル(9 周期)、
+    /// その後ろの絵には別の振幅のクロマを載せない(有効映像は探さない範囲)
+    #[test]
+    fn finds_burst_edges() {
+        let (w, h) = (1820usize, 32usize);
+        let sps = 28_636_363.0f32;
+        let (b0, b1) = (160usize, 232usize);
+        let mut raw = vec![0u8; w * h * 2];
+        for y in 0..h {
+            for n in 0..w {
+                let base = 60.0f32;
+                let v = if (b0..b1).contains(&n) {
+                    base + 20.0 * (std::f32::consts::TAU * n as f32 / 8.0 + y as f32).cos()
+                } else {
+                    base
+                };
+                raw[(y * w + n) * 2] = v as u8;
+            }
+        }
+        let filled = vec![true; h];
+        let mag = vec![BURST_MIN + 1.0; h];
+        let (a, b) = burst_extent(&raw, w, h, &filled, &mag, 0, sps).expect("測れない");
+        assert!((a - b0 as f32).abs() <= 1.0 && (b - b1 as f32).abs() <= 1.0, "{a}..{b}");
     }
 }

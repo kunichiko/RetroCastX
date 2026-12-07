@@ -234,10 +234,16 @@ pub fn read_file(path: &Path) -> Option<UserProfile> {
 /// 保存のダイアログ。Mac / Windows だけ(rfd)。他は None
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn pick_save_path(default_name: &str) -> Option<PathBuf> {
+    pick_save_path_as("プロファイルを書き出す", default_name, "RetroCastX プロファイル", "txt")
+}
+
+/// 保存のダイアログ(拡張子と表題を選べる版。タイミングチャートの SVG/PNG にも使う)
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub fn pick_save_path_as(title: &str, default_name: &str, filter: &str, ext: &str) -> Option<PathBuf> {
     let mut d = rfd::FileDialog::new()
-        .set_title("プロファイルを書き出す")
-        .set_file_name(format!("{default_name}.txt"))
-        .add_filter("RetroCastX プロファイル", &["txt"]);
+        .set_title(title)
+        .set_file_name(format!("{default_name}.{ext}"))
+        .add_filter(filter, &[ext]);
     if let Some(docs) = documents_dir() {
         d = d.set_directory(docs);
     }
@@ -267,14 +273,19 @@ fn documents_dir() -> Option<PathBuf> {
 /// 同じ名前があれば `-2` … を付ける。iOS / Android はボタンを出さないので呼ばれない
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn pick_save_path(default_name: &str) -> Option<PathBuf> {
+    pick_save_path_as("", default_name, "", "txt")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn pick_save_path_as(_title: &str, default_name: &str, _filter: &str, ext: &str) -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let docs = home.join("Documents");
     let dir = if docs.is_dir() { docs } else { home };
     let base = sanitize(default_name);
-    let mut path = dir.join(format!("{base}.txt"));
+    let mut path = dir.join(format!("{base}.{ext}"));
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("{base}-{n}.txt"));
+        path = dir.join(format!("{base}-{n}.{ext}"));
         n += 1;
     }
     Some(path)
