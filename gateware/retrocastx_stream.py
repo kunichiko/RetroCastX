@@ -2083,6 +2083,12 @@ class RetroCastXStream(SoCMini):
             clk_freq    = sys_clk_freq,
             udp_port_nr = UDP_PORT,
             dw          = 32,
+            # ★**ICMP(ping への応答)は載せない**(2026-12-07)。接続の確認は Viewer
+            #   (DISCOVER/CONFIG)で足りていて、ping を使う場面が無かった。Viewer が
+            #   繋がらないのに ping だけ通る、という切り分けも役に立たない。
+            #   LUT 使用率が 88% で配線が収束しないシードが増えていたので外した。
+            #   自IP宛の ICMP は IP 層で受けて捨てる(相手の MAC の学習には使われる)
+            with_icmp   = False,
             # 幅変換・CRC等をsysドメインで実行(eth_rx/txドメインは8bit@125MHzの軽い経路のみ
             # にする。これ無しだとeth_rxの125MHzタイミングが閉じない: 実測93MHz)
             with_sys_datapath = True,
