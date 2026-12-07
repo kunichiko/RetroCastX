@@ -535,7 +535,16 @@ class RetroCastXStreamer(LiteXModule):
 
         # --- RX: SUBSCRIBE(16B=4ワード) / CONFIG(24B=6ワード)。いずれも
         #     w2/w3に宛先MACを含み、自MACかFF×6(ワイルドカード)のみ受理する ---
-        rx = udp_port.source
+        # ★**UDP から受けたところで1段レジスタに通す**(pipe_valid)。無いと
+        #   MAC 受信の振り分け → ARP/ICMP/UDP の depacketizer → UDP の振り分け →
+        #   ここの受信判定 → 送出の要求(mode_pending など)が1クロックに繋がり、
+        #   送信側の ready を切った後の sys のクリティカルパスだった
+        #   (手元 seed 8 で 18.6ns、うち配線 15.2ns)。ready は常に1なので、
+        #   遅れが1クロック増えるだけ
+        self.submodules.rx_buf = rx_buf = stream.Buffer(
+            udp_port.source.description, pipe_valid=True)
+        self.comb += udp_port.source.connect(rx_buf.sink)
+        rx = rx_buf.source
         rx_first = Signal(reset=1)
         self.comb += rx.ready.eq(1)
         self.sync += If(rx.valid, rx_first.eq(rx.last))
