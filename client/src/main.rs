@@ -1749,9 +1749,9 @@ struct Session {
     /// 自動で管面を合わせる予定(この時刻以降、絵が測れたら一度だけ)。
     /// 合わせた値も初期値も無いモードに入ったときに立つ(`autofit_tick`)
     mon_autofit: Option<std::time::Instant>,
-    /// パネルに出す有効画素の、いまのモードでの最大(モードのキー, 幅, 高さ)。
-    /// `shown_size` が描画のたびに更新する
-    shown_max: std::cell::Cell<(u64, u32, u32)>,
+    /// パネルに出す有効画素の、いまのモードでの最大(モードのキー, 幅, 高さ,
+    /// そのキーになった時刻)。`shown_size` が描画のたびに更新する
+    shown_max: std::cell::Cell<(u64, u32, u32, std::time::Instant)>,
     auto: Option<AutoTune>,
     /// 自動調整の結果表示(完了後に残す)
     auto_done: Option<String>,
@@ -1977,7 +1977,7 @@ impl Session {
             pll_key: 0,
             mon_loaded: [1.0, 0.0, 1.0, 0.0],
             mon_autofit: None,
-            shown_max: std::cell::Cell::new((0, 0, 0)),
+            shown_max: std::cell::Cell::new((0, 0, 0, std::time::Instant::now())),
             pll_loaded: [0, 0],
             mon_key: 0,
             geo_prof: String::new(),
@@ -4588,9 +4588,23 @@ impl Session {
              fit(st.span_h, fh).max(fit(st.active_h, fh)))
         };
         let key = key | (il as u64) << 63;
-        let (k0, w0, h0) = self.shown_max.get();
-        let (w, h) = if k0 == key { (w.max(w0), h.max(h0)) } else { (w, h) };
-        self.shown_max.set((key, w, h));
+        // ★**モードが変わってしばらくは、最大に採らない。** 測定と統計は少し遅れて
+        //   追いつくので、変わった直後の値は前のモードのものが混じる。分周だけ
+        //   変わる(簡易スキャン)とフレームの大きさが同じで、測定器の捨てる処理
+        //   (forget_if_resized)もすり抜ける。X68000 の 384x512 で、スキャン前の
+        //   分周 736 で測った 512 が最大に残った(2026-12-08)。統計は 0.5 秒ごと
+        //   なので、待つのはその3倍。待つ間は、いまの値をそのまま出す
+        const SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
+        let (k0, w0, h0, t0) = self.shown_max.get();
+        let t0 = if k0 == key { t0 } else { std::time::Instant::now() };
+        let (w, h) = if t0.elapsed() < SETTLE {
+            self.shown_max.set((key, 0, 0, t0));
+            (w, h)
+        } else {
+            let (w, h) = (w.max(w0), h.max(h0));
+            self.shown_max.set((key, w, h, t0));
+            (w, h)
+        };
         if w == 0 || h == 0 {
             return None;
         }
