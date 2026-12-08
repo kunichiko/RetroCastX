@@ -209,6 +209,23 @@ pub struct StatsSnapshot {
     pub interlace_measured: bool,
 }
 
+/// 外接矩形の左右の端から、なまりの裾の列を最大 1 サンプルずつ落とす。
+///
+/// ★**絵の端はアナログの立ち上がりでなまり、外側の 1 サンプルもしきい値を超える。**
+///   外接矩形は本来より広く測れ、1:1 の 640 ドットが 641、XGA が 1025 と出ていた。
+///   端の列の強さ(`prof`)が、すぐ内側の列の半分に届かなければ裾とみなして落とす。
+///   比べる相手は隣の列なので、縁ごと薄暗い絵(どの列も同じくらい暗い)は削らない。
+///   落とすのは片側 1 サンプルまでで、細い薄い線が端にあっても大きくは縮まない
+fn trim_soft_edges(prof: &[f32], l: usize, r: usize) -> (usize, usize) {
+    if r <= l + 2 || r >= prof.len() {
+        return (l, r);
+    }
+    let soft = |edge: f32, inner: f32| edge < 0.5 * inner;
+    let l2 = if soft(prof[l], prof[l + 1]) { l + 1 } else { l };
+    let r2 = if soft(prof[r], prof[r - 1]) { r - 1 } else { r };
+    (l2, r2)
+}
+
 /// pll_divide と位相を自動で決めるための測定器。
 ///
 /// 有効映像の中だけを見て、水平方向の鋭さとスペクトル占有率を出す。
@@ -305,11 +322,15 @@ impl TuneMeter {
         };
         let (mut x0, mut x1) = (usize::MAX, 0usize);
         let (mut y0, mut y1) = (usize::MAX, 0usize);
+        // 列ごとの最も明るい画素。端の裾を落とすのに使う(trim_soft_edges)
+        let mut colmax = vec![0.0f32; width];
         for y in (0..height).step_by(2) {
             let row = &rgba[y * width * 4..(y + 1) * width * 4];
             let mut any = false;
             for x in 0..width {
-                if lum(row, x) > TH {
+                let v = lum(row, x);
+                if v > colmax[x] { colmax[x] = v }
+                if v > TH {
                     if x < x0 { x0 = x }
                     if x > x1 { x1 = x }
                     any = true;
@@ -323,6 +344,7 @@ impl TuneMeter {
         if x0 == usize::MAX || y0 == usize::MAX || x1 <= x0 + 64 || y1 <= y0 + 8 {
             return None;
         }
+        let (x0, x1) = trim_soft_edges(&colmax, x0, x1);
         Some((x0, y0, x1 - x0 + 1, y1 - y0 + 1))
     }
 
@@ -434,6 +456,8 @@ struct ActiveBox {
     pub w: u16,
     pub h: u16,
     col: Vec<u16>,
+    /// 列ごとの明るさの合計(RGB の最大の和)。端の裾を落とすのに使う
+    col_sum: Vec<f32>,
     /// 測ったフレームの大きさ。変わったら測定値を捨てる(`TuneMeter` と同じ理由)
     frame: (usize, usize),
 }
@@ -457,11 +481,14 @@ impl ActiveBox {
         let row_min = (width / 20).max(4) as u16;   // 行: 全幅の5%
         self.col.clear();
         self.col.resize(width, 0);
+        self.col_sum.clear();
+        self.col_sum.resize(width, 0.0);
         let (mut top, mut bot) = (u16::MAX, 0u16);
         for y in 0..height {
             let row = &rgba[y * width * 4..(y + 1) * width * 4];
             let mut n = 0u16;
             for (x, px) in row.chunks_exact(4).enumerate() {
+                self.col_sum[x] += px[0].max(px[1]).max(px[2]) as f32;
                 if px[0] > TH || px[1] > TH || px[2] > TH {
                     n += 1;
                     self.col[x] = self.col[x].saturating_add(1);
@@ -480,6 +507,7 @@ impl ActiveBox {
         let left = self.col.iter().position(|&c| c >= col_min);
         let right = self.col.iter().rposition(|&c| c >= col_min);
         if let (Some(l), Some(r)) = (left, right) {
+            let (l, r) = trim_soft_edges(&self.col_sum, l, r);
             self.x = l as u16;
             self.w = (r - l + 1) as u16;
         }
@@ -1962,6 +1990,37 @@ fn tick_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 1行が「左の裾 60、本体 640 列(200)、右の裾 60」の絵。裾だけが落ちて 640 になる。
+    /// 縁ごと暗い絵(本体が 50 一色)は削らない
+    #[test]
+    fn soft_edge_tail_is_trimmed() {
+        let (w, h) = (800usize, 64usize);
+        let make = |body: u8, tail: u8| {
+            let mut v = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 99..=740 {
+                    let c = if x == 99 || x == 740 { tail } else { body };
+                    let i = (y * w + x) * 4;
+                    v[i..i + 3].fill(c);
+                }
+            }
+            v
+        };
+        let f = make(200, 60);
+        let b = TuneMeter::bounds(&f, w, h).unwrap();
+        assert_eq!((b.0, b.2), (100, 640));
+        let mut a = ActiveBox::default();
+        for _ in 0..8 { a.feed(&f, w, h); }
+        assert_eq!((a.x, a.w), (100, 640));
+        // 暗い絵: 端の列も本体と同じ明るさ(裾ではない)なので 642 のまま
+        let d = make(50, 50);
+        let b = TuneMeter::bounds(&d, w, h).unwrap();
+        assert_eq!((b.0, b.2), (99, 642));
+        let mut a = ActiveBox::default();
+        for _ in 0..8 { a.feed(&d, w, h); }
+        assert_eq!((a.x, a.w), (99, 642));
+    }
 
     /// フレームの大きさが変わったら、前のモードで測った矩形を出し続けない
     #[test]
