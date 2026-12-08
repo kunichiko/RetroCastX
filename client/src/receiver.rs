@@ -228,9 +228,24 @@ struct TuneMeter {
     pub by: u16,
     pub bw: u16,
     pub bh: u16,
+    /// 測ったフレームの大きさ。変わったら測定値を捨てる(`forget_if_resized`)
+    frame: (usize, usize),
 }
 
 impl TuneMeter {
+    /// フレームの大きさが変わったら(モードが変わったら)前の測定値を捨てる。
+    ///
+    /// ★**捨てないと前の機種の値が残る。** 測り直すまでの間、統計は前のモードの
+    ///   外接矩形を出し続ける。H Total 848 の PC-9801 で、前の機種の幅 1057 が
+    ///   解像度表示に残った(2026-12-08)。大きさは間引きの前に見るので、新しい
+    ///   フレームの最初の1回で消える
+    fn forget_if_resized(&mut self, width: usize, height: usize) {
+        if self.frame != (width, height) {
+            self.frame = (width, height);
+            (self.bx, self.by, self.bw, self.bh) = (0, 0, 0, 0);
+        }
+    }
+
     /// その場でビット反転並べ替え + バタフライの radix-2 FFT。
     /// 依存を増やしたくないので自前。長さは2の冪であること。
     fn fft(re: &mut [f32], im: &mut [f32]) {
@@ -312,6 +327,7 @@ impl TuneMeter {
     }
 
     fn feed(&mut self, rgba: &[u8], width: usize, height: usize) {
+        self.forget_if_resized(width, height);
         self.nth += 1;
         if self.nth % 4 != 0 {
             return;             // 毎フレームやる必要はない(CPUを食うだけ)
@@ -418,10 +434,16 @@ struct ActiveBox {
     pub w: u16,
     pub h: u16,
     col: Vec<u16>,
+    /// 測ったフレームの大きさ。変わったら測定値を捨てる(`TuneMeter` と同じ理由)
+    frame: (usize, usize),
 }
 
 impl ActiveBox {
     fn feed(&mut self, rgba: &[u8], width: usize, height: usize) {
+        if self.frame != (width, height) {
+            self.frame = (width, height);
+            (self.x, self.y, self.w, self.h) = (0, 0, 0, 0);
+        }
         self.nth = self.nth.wrapping_add(1);
         if self.nth % 8 != 0 || width == 0 || height == 0 {
             return;
@@ -1940,6 +1962,30 @@ fn tick_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// フレームの大きさが変わったら、前のモードで測った矩形を出し続けない
+    #[test]
+    fn meters_forget_previous_mode_on_resize() {
+        let frame = |w: usize, h: usize, lit: bool| {
+            let mut v = vec![0u8; w * h * 4];
+            if lit {
+                v.iter_mut().for_each(|b| *b = 200);
+            }
+            v
+        };
+        let (mut tune, mut abox) = (TuneMeter::default(), ActiveBox::default());
+        let big = frame(1057, 64, true);
+        for _ in 0..8 {
+            tune.feed(&big, 1057, 64);
+            abox.feed(&big, 1057, 64);
+        }
+        assert_eq!((tune.bw, abox.w), (1057, 1057));
+        // 新しいモードの最初のフレーム(真っ暗で、まだ測れない)
+        let small = frame(848, 32, false);
+        tune.feed(&small, 848, 32);
+        abox.feed(&small, 848, 32);
+        assert_eq!((tune.bw, tune.bh, abox.w, abox.h), (0, 0, 0, 0));
+    }
 
     /// ★**指定したボードが見えないうちは「探しています」。** 別のボードが先に
     ///   見えても、それを「使用中」と言わない(実機で誤表示した)

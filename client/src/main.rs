@@ -2193,22 +2193,30 @@ impl Session {
     fn timing_now(&self) -> Option<timing::Timing> {
         let m = self.shared.mode.lock().unwrap().clone()?;
         let il = m.mflags & 0x0001 != 0 || self.shared.stats.lock().unwrap().interlace_measured;
-        // 見出しの大きさは、幅を選んだ分周で割ったドット数にする(H の値と揃える)
-        let div = self.timing_dot_div.max(1);
-        let title = match self.shown_size_est() {
-            Some((w, h, il, est)) => {
+        let mut t = timing::Timing::new(&self.render_params(), &m, il, String::new())?;
+        // ★**見出しの大きさは、図と表と同じ有効映像の範囲から出す。** 以前はパネルの
+        //   解像度表示(shown_size_est、モード中の最大)を使っていて、前のモードの値が
+        //   残ると図は 640×400 なのに見出しだけ 1057×512 と出た(PC-9801、2026-12-08)。
+        //   幅は選んだ分周で割ったドット数にする(H の値と揃える)
+        let div = self.timing_dot_div.max(1) as f32;
+        t.title = match t.act {
+            Some([x0, x1, ..]) => {
                 let i = if il { "i" } else { "" };
-                let wd = w as f32 / div as f32;
+                let wd = (x1 - x0) / div;
                 let ws = if wd.fract() == 0.0 { format!("{wd:.0}") } else { format!("{wd:.1}") };
+                // 縦はパネルの解像度表示と同じ数え方にする: フレームバッファの行数で、
+                // プログレッシブは2行で1ライン、インターレースは両フィールドの行数
+                let rows = self.render_params().act_h;
+                let h = if il { rows } else { rows / 2 };
+                // 機種のドット数の推定は、割った幅と食い違うときだけ添える
+                let est = self.shown_size_est().and_then(|(.., e)| e);
                 match est {
-                    // 推定のドット数は、割った幅と食い違うときだけ添える
                     Some(e) if (e as f32 - wd).abs() >= 1.0 => format!("{ws}×{h}{i} (推定{e})"),
                     _ => format!("{ws}×{h}{i}"),
                 }
             }
             None => "測定中".into(),
         };
-        let mut t = timing::Timing::new(&self.render_params(), &m, il, title)?;
         t.dot_div = self.timing_dot_div;
         {
             let st = self.shared.config_state.lock().unwrap();
@@ -4572,7 +4580,12 @@ impl Session {
         let (il, w, h) = {
             let st = self.shared.stats.lock().unwrap();
             let il = il || st.interlace_measured;
-            (il, st.span_w.max(st.active_w) as u32, st.span_h.max(st.active_h) as u32)
+            // フレームより大きい値は前のモードの残り。測り直すまで採らない
+            // (TuneMeter/ActiveBox の forget_if_resized と二重の守り)
+            let (fw, fh) = self.frame_size;
+            let fit = |v: u16, lim: u32| if lim > 0 && v as u32 > lim { 0 } else { v as u32 };
+            (il, fit(st.span_w, fw).max(fit(st.active_w, fw)),
+             fit(st.span_h, fh).max(fit(st.active_h, fh)))
         };
         let key = key | (il as u64) << 63;
         let (k0, w0, h0) = self.shown_max.get();
