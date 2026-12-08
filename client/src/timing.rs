@@ -231,6 +231,17 @@ pub struct Timing {
 impl Timing {
     /// `p` は描画に使っている Params(render_params)、`m` は MODE。
     /// 測れていない(モード未受信)なら None
+    /// ライン数の表記。織り込まないインターレースはラインがフィールドの数なので、
+    /// フレームの行数を「375(750i) ライン」のように添える(見出しやパネルの 750i と
+    /// 同じ数が図にも出るように)
+    pub fn field_lines(&self, n: f32) -> String {
+        if self.interlace && !self.woven {
+            format!("{}({}i) ライン", num(n), num(n * 2.0))
+        } else {
+            format!("{} ライン", num(n))
+        }
+    }
+
     pub fn new(p: &render::Params, m: &Mode, interlace: bool, title: String) -> Option<Timing> {
         if p.htotal == 0 || p.vtotal <= 0.0 || m.hfreq_mhz_x1000 == 0 {
             return None;
@@ -601,7 +612,7 @@ pub fn layout(t: &Timing, w: f32, h: f32, pal: &Palette) -> Vec<Prim> {
         let cx = (dx(x0) + dx(x1)) * 0.5;
         let cy = (ly(y0) + ly(y1)) * 0.5;
         c.text([cx, cy - 9.0], "有効映像", 14.0, pal.ink, 0, 0);
-        c.text([cx, cy + 10.0], format!("{} dot × {} ライン", t.dot(x1 - x0), num(y1 - y0)),
+        c.text([cx, cy + 10.0], format!("{} dot × {}", t.dot(x1 - x0), t.field_lines(y1 - y0)),
                11.5, pal.muted, 0, 0);
     } else {
         c.text([(px0 + px1) * 0.5, (py0 + py1) * 0.5], "有効映像が測れていません(絵が暗い・無信号)",
@@ -750,7 +761,7 @@ pub fn layout(t: &Timing, w: f32, h: f32, pal: &Palette) -> Vec<Prim> {
             None => c.dim([c2, ly(vs0)], [c2, ly(y0)], false, &["同期+BP".into(), num(y0 - vs0)], pal.ink),
         }
         c.dim([c2, ly(y0)], [c2, ly(y1)], false,
-              &["V Active".into(), format!("{} ライン", num(y1 - y0))], pal.ink);
+              &["V Active".into(), t.field_lines(y1 - y0)], pal.ink);
         let next = t.lines + vs0;
         c.dim_side([c2, ly(y1)], [c2, ly(next)], false, &["FP".into(), num(next - y1)], pal.ink, 1);
     }
@@ -999,6 +1010,16 @@ mod tests {
                                 lines: Some((9.0, 262.0)) }),
             dot_div: 1,
         }
+    }
+
+    /// 織り込まないインターレースは、フィールドのライン数にフレームの行数を添える
+    #[test]
+    fn interlace_lines_show_frame_rows() {
+        assert_eq!(composite().field_lines(375.0), "375(750i) ライン");
+        assert_eq!(sample().field_lines(400.0), "400 ライン");
+        let mut w = composite();
+        w.woven = true;
+        assert_eq!(w.field_lines(480.0), "480 ライン");
     }
 
     /// 同期を測れた見本(HSOUT の 8 dot 前から 96 dot、V は 4 ライン)
