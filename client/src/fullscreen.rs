@@ -443,7 +443,7 @@ impl ApplicationHandler for App {
                     && event.state.is_pressed() && !event.repeat
                     && !self.remote_mods.command && self.session.auto.is_none()
                 {
-                    eprintln!("簡易スキャンを始めます");
+                    eprintln!("スキャンを始めます");
                     self.session.auto_start_quick();
                     return;
                 }

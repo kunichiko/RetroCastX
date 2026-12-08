@@ -1143,6 +1143,10 @@ enum AutoPhase {
 enum AutoMode {
     /// 簡易: プロファイルの水晶/分周が許すモードだけを見る。
     Quick {
+        /// 網羅的に測るか。1 回目は「サクッと」(位相 4 点、はっきり 1:1 の候補で
+        /// 止める、位相の詰めは 2 刻み)。同じモードで続けて押されたら網羅
+        /// (全候補を位相 8 点、詰めは 1 刻み)。`THOROUGH_WITHIN`
+        thorough: bool,
         /// 測る順番。htotal の**降順**で、設定値(pll_divide)の重複は除いてある。
         /// 設定値が同じ点は測っても区別できないので1回で済ませる
         ladder: Vec<profiles::ScanPoint>,
@@ -1190,6 +1194,30 @@ struct AutoTune {
 /// 0.85 はフルスキャン側で実機から決めた値(15kHz帯で 0.95 = ほぼ変わらない、が
 /// 過剰サンプルの実測)。簡易スキャンが1段降りるかどうかもこの1つの数字で決まる。
 const PHASE_SENSITIVE: f32 = 0.85;
+
+/// 設定を送ってから、何回目の測定から採るか。
+///
+/// ★**実測(2026-12-08、X68000 31kHz、測定は約 70ms ごと):** 位相も PLL も、
+///   送ってから 2〜3 回目の測定で新しい値に変わり、その後は ±1% で動かない。
+///   1 回目は前の絵、2 回目は前の絵か混ざった絵のことがある(位相 20 を送った
+///   あと 2 回目まで位相 16 の値だった)。4 回目なら必ず新しい絵。以前は時間で
+///   0.6 秒待っていたが、実際に効くのは 0.15〜0.2 秒だった
+const AUTO_SKIP_MEAS: u64 = 4;
+
+/// 簡易スキャンで、ここまで位相が効けば 1:1 とみなして下の候補を測らずに止める
+/// (最悪の位相 ÷ 最良の位相)。
+///
+/// 候補は htotal の大きい順に測るので、それより上の候補は過剰サンプル(位相が
+/// 効かない)と確かめてある。下の候補はドットを飛ばす側なので、測らなくてよい。
+/// 判定(`PHASE_SENSITIVE` 0.85)より厳しくして、はっきり効いたときだけ止める。
+/// 実測(31.5kHz 512x512): 1104→87% / 736→51% / 552→84%
+const QUICK_STOP: f32 = 0.65;
+
+/// 同じモードで続けてスキャンを押したら、網羅的に測る(前回の結果が
+/// 気に入らなかったとみなす)。前回の簡易スキャンが終わってからこの時間内なら
+/// 「続けて」。長いと、しばらく後に別の画面で合わせ直したいだけのときも網羅に
+/// なってしまう
+const THOROUGH_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 信号の有無を測る間隔。ボードは fH を1秒ごとに測り直すので、それより長くして
 /// 2回の読みが必ず別の測定窓になるようにする(`watch_signal`)
@@ -1753,6 +1781,11 @@ struct Session {
     /// そのキーになった時刻)。`shown_size` が描画のたびに更新する
     shown_max: std::cell::Cell<(u64, u32, u32, std::time::Instant)>,
     auto: Option<AutoTune>,
+    /// 最後に「サクッと」の簡易スキャンを終えたモード(`scan_key`)と時刻。
+    /// 同じモードでもう一度押されたら網羅的に測る
+    quick_last: Option<(u64, std::time::Instant)>,
+    /// 機種を選び直した時刻。信号が落ち着いたらスキャンを1回かける(`scan_after_switch`)
+    scan_after_pick: Option<std::time::Instant>,
     /// 自動調整の結果表示(完了後に残す)
     auto_done: Option<String>,
     /// モードごとの切り出し・回転。キーは fH_vtotal_htotal
@@ -1988,6 +2021,8 @@ impl Session {
             mode_log_lines: 0,
             mode_log_prev: (false, None),
             auto: None,
+            quick_last: None,
+            scan_after_pick: None,
             auto_done: None,
             modes: cfg.modes.clone(),
             mode_key: String::new(),
@@ -2561,7 +2596,7 @@ impl Session {
                 .size(11.0).color(theme::AMBER))
                 .on_hover_text("ドットクロックや画面モードの値は、資料や OUTLAW などの信号\n\
                                 発生器で確かめたもので、元の機種の実機では確かめていません。\n\
-                                合わない場合は簡易スキャンで合わせてください");
+                                合わない場合はスキャンで合わせてください");
         }
         // デジタルRGB は4本目の線の意味が機種で違うので、色の方式を選べるようにする。
         // 選んだものは機種ごとに覚え、プロファイルの既定より優先する
@@ -2602,6 +2637,7 @@ impl Session {
         self.import_pending_ui(ui);
         if let Some((port, key)) = pick {
             send.extend(self.select_input(port, key));
+            self.scan_after_pick = Some(std::time::Instant::now());
         }
 
         self.estimate_ui(ui, &mut send);
@@ -2893,6 +2929,7 @@ impl Session {
         ui.add(egui::Label::new(egui::RichText::new(msg).color(theme::OK)).wrap());
         if ui.small_button(format!("{} にする", guess.label)).clicked() {
             send.extend(self.select_input(port, guess.key.to_string()));
+            self.scan_after_pick = Some(std::time::Instant::now());
         }
     }
 
@@ -4977,7 +5014,7 @@ impl Session {
             mode: AutoMode::Full,
             phase: AutoPhase::Oversample,
             wait_until: std::time::Instant::now() + std::time::Duration::from_millis(1800),
-            base_n: self.shared.stats.lock().unwrap().tune_n,
+            base_n: self.tune_live().0,
             note: "過剰サンプル中...".into(),
             worst: 0.0,
             attempt: 0,
@@ -5021,6 +5058,55 @@ impl Session {
         self.shared.mode.lock().unwrap().as_ref().map_or(0, |m| m.vtotal as u32)
     }
 
+    /// 「同じモードで続けて押した」かを見るためのキー。分周はスキャンで変わるので
+    /// 含めない(fH を 0.1kHz 単位に丸めたものとライン数)
+    fn scan_key(&self) -> u64 {
+        self.shared.mode.lock().unwrap().as_ref().map_or(0, |m| {
+            ((m.hfreq_mhz_x1000 as u64 + 50_000) / 100_000) << 32 | m.vtotal as u64
+        })
+    }
+
+    /// いまスキャンを押すと追加スキャン(全部測る)になるか。ボタンの名前に使う
+    fn thorough_armed(&self) -> bool {
+        self.quick_last
+            .is_some_and(|(k, t)| t.elapsed() < THOROUGH_WITHIN && k == self.scan_key())
+    }
+
+    /// 機種を選び直したら、信号が落ち着くのを待ってスキャンを1回かける。
+    ///
+    /// ★**機種を変えると PLL の候補が変わるので、選んだだけでは合っていない。**
+    ///   スキャンが数秒で終わるようになったので、毎回かける(2026-12-08)。
+    ///   入力設定を書いてから MODE と帯域の追従が落ち着くまで 2 秒待つ。
+    ///   15 秒たっても始められなければ(無信号など)やめる
+    fn scan_after_switch(&mut self) {
+        let Some(t) = self.scan_after_pick else { return };
+        let el = t.elapsed();
+        if el > std::time::Duration::from_secs(15) {
+            self.scan_after_pick = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        if el < std::time::Duration::from_secs(2)
+            || self.auto.is_some()
+            || self.band_hold_until.is_some_and(|u| now < u)
+            || self.standby()
+            || self.no_signal()
+            || self.shared.mode.lock().unwrap().is_none()
+        {
+            return;
+        }
+        self.scan_after_pick = None;
+        // PLL を動かせない入力(デジタルRGB、コンポジット/S端子)はかけない
+        if !self.input_port.uses_tvp() || self.pll_locked_by_format() {
+            return;
+        }
+        if !self.phase_only_scan() && self.scan_candidates().is_empty() {
+            return;
+        }
+        self.auto_done = None;
+        self.auto_start_quick();
+    }
+
     /// 簡易スキャンを開始する。
     ///
     /// **htotal のいちばん大きい候補から始めて、下へしか動かない。** これが安全側:
@@ -5055,16 +5141,23 @@ impl Session {
         }
         let first = ladder[0].clone();
         let n = ladder.len();
+        // 同じモードで続けて押されたら、前回が気に入らなかったとみなして網羅的に測る
+        let key = self.scan_key();
+        let thorough = self.quick_last.take()
+            .is_some_and(|(k, t)| k == key && t.elapsed() < THOROUGH_WITHIN);
         self.send_cfg(protocol::CFG_KEY_PLL_DIVIDE, first.pll_divide);
         self.tune_pll_divide = first.pll_divide as i32;
         self.send_cfg(protocol::CFG_KEY_PHASE, 0);
         self.tune_phase = 0;
         self.auto = Some(AutoTune {
-            mode: AutoMode::Quick { ladder, probes: Vec::new() },
+            mode: AutoMode::Quick { thorough, ladder, probes: Vec::new() },
             phase: AutoPhase::QuickProbe { i: 0, k: 0, best: (0, 0.0), worst: f32::MAX },
-            wait_until: std::time::Instant::now() + std::time::Duration::from_millis(1800),
-            base_n: self.shared.stats.lock().unwrap().tune_n,
-            note: if n > 1 {
+            // 待つのは主に測定の回数(AUTO_SKIP_MEAS)。時間は PLL の掛け替えの分だけ
+            wait_until: std::time::Instant::now() + std::time::Duration::from_millis(300),
+            base_n: self.tune_live().0,
+            note: if thorough {
+                format!("追加スキャン: 候補 {n}通りを全部測ります。pll {} から...", first.pll_divide)
+            } else if n > 1 {
                 format!("候補 {n}通り。pll {} から位相を振ります...", first.pll_divide)
             } else {
                 format!("候補は pll {} だけ。位相を振ります...", first.pll_divide)
@@ -5093,8 +5186,8 @@ impl Session {
         self.auto = Some(AutoTune {
             mode: AutoMode::PhaseOnly,
             phase: AutoPhase::PhaseCoarse { i: 0, best: (0, 0.0), all: Vec::new() },
-            wait_until: std::time::Instant::now() + std::time::Duration::from_millis(900),
-            base_n: self.shared.stats.lock().unwrap().tune_n,
+            wait_until: std::time::Instant::now() + std::time::Duration::from_millis(300),
+            base_n: self.tune_live().0,
             note: "pll_divide は規格値。位相 1/16".into(),
             worst: 0.0,
             attempt: 0,
@@ -5103,16 +5196,21 @@ impl Session {
         });
     }
 
-    /// 位相を1刻みで詰める段へ入る。`ph` を中心に±2
-    fn auto_enter_phase_fine(&mut self, ph: u8, sharp: f32, note: String) {
-        let list: Vec<u8> = (0..5)
-            .map(|k| ((ph as i32 + k - 2).rem_euclid(32)) as u8)
+    /// 位相を詰める段へ入る。`ph`(測ってある最良点)から `offs` だけずらした点を測る
+    fn auto_enter_phase_fine(&mut self, ph: u8, sharp: f32, offs: &[i32], note: String) {
+        let list: Vec<u8> = offs.iter()
+            .map(|d| ((ph as i32 + d).rem_euclid(32)) as u8)
             .collect();
         let head = list[0];
         if let Some(a) = self.auto.as_mut() {
             a.phase = AutoPhase::PhaseFine { list, i: 0, best: (ph, sharp) };
         }
-        self.auto_next(protocol::CFG_KEY_PHASE, head as u32, note, 600);
+        self.auto_next(protocol::CFG_KEY_PHASE, head as u32, note, 0);
+    }
+
+    /// 最新の測定 (測定回数, 鋭さ, 占有率)
+    fn tune_live(&self) -> (u64, f32, f32) {
+        *self.shared.tune_live.lock().unwrap()
     }
 
     /// 新しい測定が来ていれば (鋭さ, 占有率) を返す。まだなら None
@@ -5121,12 +5219,11 @@ impl Session {
         if std::time::Instant::now() < a.wait_until {
             return None;
         }
-        let st = self.shared.stats.lock().unwrap();
-        // 待ち終了後の測定を2回以上見てから採る(境界の1枚は前の設定の絵かもしれない)
-        if st.tune_n < a.base_n + 2 || st.sharp_h <= 0.0 {
+        let (n, sharp, occ) = self.tune_live();
+        if n < a.base_n + AUTO_SKIP_MEAS || sharp <= 0.0 {
             return None;
         }
-        Some((st.sharp_h, st.occ_h))
+        Some((sharp, occ))
     }
 
     /// 次の測定点へ進む
@@ -5137,7 +5234,7 @@ impl Session {
             protocol::CFG_KEY_PHASE => self.tune_phase = val as u8,
             _ => {}
         }
-        let base = self.shared.stats.lock().unwrap().tune_n;
+        let base = self.tune_live().0;
         if let Some(a) = self.auto.as_mut() {
             a.wait_until = std::time::Instant::now()
                 + std::time::Duration::from_millis(settle_ms);
@@ -5161,7 +5258,7 @@ impl Session {
             a.phase = AutoPhase::Sweep { cands, i: 0, best: (first, 0.0), med: Vec::new() };
         }
         self.auto_next(protocol::CFG_KEY_PLL_DIVIDE, first,
-                       format!("{note} 局所探索 1/{n}"), 700);
+                       format!("{note} 局所探索 1/{n}"), 250);
     }
 
     fn auto_step(&mut self) {
@@ -5180,12 +5277,17 @@ impl Session {
             // 以上離れているので、推定に -3% のバイアスと ±0.5% のばらつきが
             // あっても取り違えようがない。
             AutoPhase::QuickProbe { i, k, mut best, mut worst } => {
+                let thorough = matches!(self.auto.as_ref().map(|a| &a.mode),
+                                        Some(AutoMode::Quick { thorough: true, .. }));
+                // 位相は32段。感度の有無を見るだけなら 4 点(1/4 ドット刻み)で足りる。
+                // 網羅では 8 点(1/8 ドット刻み)
+                let np: u8 = if thorough { 8 } else { 4 };
+                let step = 32 / np;
                 if sharp > best.1 {
-                    best = (k * 4, sharp);
+                    best = (k * step, sharp);
                 }
                 worst = worst.min(sharp);
-                // 位相は32段。粗く8点(4刻み)見れば感度の有無は分かる
-                if k + 1 < 8 {
+                if k + 1 < np {
                     let n = match self.auto.as_ref().map(|a| &a.mode) {
                         Some(AutoMode::Quick { ladder, .. }) => ladder.len(),
                         _ => 1,
@@ -5194,10 +5296,10 @@ impl Session {
                         a.phase = AutoPhase::QuickProbe { i, k: k + 1, best, worst };
                     }
                     let pll = self.tune_pll_divide;
-                    self.auto_next(protocol::CFG_KEY_PHASE, ((k + 1) * 4) as u32,
-                                   format!("候補{}/{n} pll {pll}: 位相 {}/8",
+                    self.auto_next(protocol::CFG_KEY_PHASE, ((k + 1) * step) as u32,
+                                   format!("候補{}/{n} pll {pll}: 位相 {}/{np}",
                                            i + 1, k + 2),
-                                   600);
+                                   0);
                     return;
                 }
                 let ladder = match self.auto.as_ref().map(|a| &a.mode) {
@@ -5227,7 +5329,12 @@ impl Session {
                 //   実測(31.5kHz 512x512): 1104→98% / 736→53% / 552→87%。
                 //   正解の 736 が突出するので、取り違えようがない。
                 let next = i + 1;
-                if next < ladder.len() {
+                // ★**はっきり効いたら、下の候補は測らずに止める(サクッと)。** 上の
+                //   候補は位相が効かない(過剰サンプル)と確かめてあり、下はドットを
+                //   飛ばす側なので測る必要がない。網羅では全部測ってから選ぶ
+                let rel_i = if best.1 > 0.0 { worst / best.1 } else { 1.0 };
+                let early = !thorough && rel_i <= QUICK_STOP;
+                if next < ladder.len() && !early {
                     let c = ladder[next].clone();
                     let n = ladder.len();
                     if let Some(a) = self.auto.as_mut() {
@@ -5238,9 +5345,9 @@ impl Session {
                     self.send_cfg(protocol::CFG_KEY_PLL_DIVIDE, c.pll_divide);
                     self.tune_pll_divide = c.pll_divide as i32;
                     self.auto_next(protocol::CFG_KEY_PHASE, 0,
-                                   format!("候補{}/{n} pll {}: 位相 1/8",
+                                   format!("候補{}/{n} pll {}: 位相 1/{np}",
                                            next + 1, c.pll_divide),
-                                   900);
+                                   300);
                     return;
                 }
                 // --- 全候補を測り終えた。位相感度がいちばん強い点を採る ---
@@ -5248,15 +5355,19 @@ impl Session {
                     Some(AutoMode::Quick { probes, .. }) => probes.clone(),
                     _ => return,
                 };
-                let (j, min_rel) = quick_pick(&probes);
+                let (j, min_rel) = if early { (i, rel_i) } else { quick_pick(&probes) };
                 let rel_of = |p: &(u8, f32, f32)| if p.1 > 0.0 { p.2 / p.1 } else { 1.0 };
                 // 判定の内訳を残す。**これが無くて原因の切り分けに手間をかけた。**
-                let report = ladder
+                let mut report = ladder
                     .iter()
                     .zip(probes.iter())
                     .map(|(c, p)| format!("{}→{:.0}%", c.pll_divide, rel_of(p) * 100.0))
                     .collect::<Vec<_>>()
                     .join(" ");
+                if probes.len() < ladder.len() {
+                    report += &format!("(はっきり効いたので以下 {} 通りは省略)",
+                                       ladder.len() - probes.len());
+                }
                 let c = ladder[j].clone();
                 let p = probes[j];
                 if let Some(a) = self.auto.as_mut() {
@@ -5268,8 +5379,11 @@ impl Session {
                     self.send_cfg(protocol::CFG_KEY_PLL_DIVIDE, c.pll_divide);
                     self.tune_pll_divide = c.pll_divide as i32;
                 }
+                // 詰め方: サクッとは 4 点の最良の±4 を 2 刻み(1/16 ドット)、網羅は
+                // 8 点の最良の±2 を 1 刻み
+                let offs: &[i32] = if thorough { &[-2, -1, 1, 2] } else { &[-4, -2, 2, 4] };
                 self.auto_enter_phase_fine(
-                    p.0, p.1,
+                    p.0, p.1, offs,
                     format!("pll {} を採用(位相感度 {:.0}%)→ 位相を詰めています",
                             c.pll_divide, min_rel * 100.0));
             }
@@ -5318,7 +5432,7 @@ impl Session {
                         a.phase = AutoPhase::Sweep { cands, i: next, best, med };
                     }
                     self.auto_next(protocol::CFG_KEY_PLL_DIVIDE, pll,
-                                   format!("局所探索 {}/{n}", next + 1), 700);
+                                   format!("局所探索 {}/{n}", next + 1), 250);
                 } else {
                     // 突出度(中央値との比)が低いときは測定が信用できない
                     med.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -5347,7 +5461,7 @@ impl Session {
                         a.phase = AutoPhase::PhaseCoarse { i: i + 1, best, all };
                     }
                     self.auto_next(protocol::CFG_KEY_PHASE, nxt as u32,
-                                   format!("位相 {}/16", i + 2), 600);
+                                   format!("位相 {}/16", i + 2), 0);
                 } else {
                     let worst = all.iter().cloned().fold(f32::MAX, f32::min);
                     // 粗い最良点の周辺を1刻みで詰める
@@ -5360,7 +5474,7 @@ impl Session {
                         a.phase = AutoPhase::PhaseFine { list, i: 0, best };
                     }
                     self.auto_next(protocol::CFG_KEY_PHASE, first as u32,
-                                   "位相を詰めています".into(), 600);
+                                   "位相を詰めています".into(), 0);
                 }
             }
             AutoPhase::PhaseFine { list, i, mut best } => {
@@ -5374,7 +5488,7 @@ impl Session {
                         a.phase = AutoPhase::PhaseFine { list, i: next, best };
                     }
                     self.auto_next(protocol::CFG_KEY_PHASE, ph as u32,
-                                   "位相を詰めています".into(), 600);
+                                   "位相を詰めています".into(), 0);
                 } else {
                     let worst = self.auto.as_ref().map_or(0.0, |a| a.worst);
                     let rel = if best.1 > 0.0 { worst / best.1 } else { 1.0 };
@@ -5402,6 +5516,8 @@ impl Session {
                     );
                     let over = self.auto.as_ref().map_or(1, |a| a.over);
                     let report = self.auto.as_ref().map_or(String::new(), |a| a.report.clone());
+                    let thorough = matches!(self.auto.as_ref().map(|a| &a.mode),
+                                            Some(AutoMode::Quick { thorough: true, .. }));
                     // ★**位相だけのスキャンは pll_divide に触らない。** 下の「半分にして
                     //   測り直す」は 480p(31.5kHz)だと 858/2 が TVP の下限を超えるので
                     //   通ってしまい、規格値の pll_divide を壊す
@@ -5449,7 +5565,15 @@ impl Session {
                     } else {
                         "要確認".to_string()
                     };
-                    let how = if quick { "簡易" } else { "フル" };
+                    // サクッと終えたら覚えておき、同じモードでもう一度押されたら網羅にする
+                    if quick && !thorough {
+                        self.quick_last = Some((self.scan_key(), std::time::Instant::now()));
+                    }
+                    let how = match (quick, thorough) {
+                        (true, false) => "スキャン",
+                        (true, true) => "追加スキャン",
+                        _ => "フルスキャン",
+                    };
                     // ★**判定の内訳を必ず出す。** 「pll_div 1104 / 位相 0 で完了
                     //   (要確認: 最悪の位相は 98%)」だけでは、候補を1つしか測って
                     //   いないのか全部測って選べなかったのかが分からず、実機で
@@ -5459,8 +5583,13 @@ impl Session {
                     } else {
                         format!("  候補の位相感度: {report}")
                     };
+                    let again = if quick && !thorough {
+                        "  気に入らなければ 10 秒以内にもう一度押すと追加スキャン(候補を全部測る)"
+                    } else {
+                        ""
+                    };
                     self.auto_done = Some(format!(
-                        "{how}: pll_div {} / 位相 {} で完了({judge}: 最悪の位相は {:.0}%){detail}",
+                        "{how}: pll_div {} / 位相 {} で完了({judge}: 最悪の位相は {:.0}%){detail}{again}",
                         pll, best.0, rel * 100.0));
                 }
             }
@@ -6191,12 +6320,14 @@ impl Session {
                         })
                         .collect::<Vec<_>>()
                         .join("\n         ");
-                    let btn = ui.add_enabled(n > 0, egui::Button::new("簡易スキャン"));
+                    let label = if self.thorough_armed() { "追加スキャン" } else { "スキャン" };
+                    let btn = ui.add_enabled(n > 0, egui::Button::new(label));
                     let btn = if n > 0 {
                         btn.on_hover_text(format!(
-                            "プロファイルの水晶/分周と fH から出る候補**全部**の位相感度を\n\
-                             測って、いちばん感度が強い点を採ります\n\
-                             (候補1つにつき8秒ほど。位相もそのまま最適値に合わせます)。\n\
+                            "プロファイルの水晶/分周と fH から出る候補を htotal の大きい方から\n\
+                             測り、位相がはっきり効いた点(1:1)で止めて位相を合わせます。\n\
+                             終わってから 10 秒以内に押すと追加スキャン: 候補を全部測って\n\
+                             いちばん効く点を採り、位相も1刻みで詰めます。\n\
                              候補 {n}点:\n\
                              {list}\n\
                              **まずこちらを試す。**\n\
@@ -6217,7 +6348,7 @@ impl Session {
                     }
                     if ui.button("フルスキャン")
                         .on_hover_text("候補を前提にせず pll_divide を総当たりで探し、\n\
-                                        そのあと位相(0〜31)も振って決めます(40秒ほど)。\n\
+                                        そのあと位相(0〜31)も振って決めます。\n\
                                         プロファイルに無いモードや未知の機種向け。\n\
                                         文字など細かい模様が出ている画面で実行してください")
                         .clicked()
@@ -7726,6 +7857,7 @@ impl Session {
         //   横長、シェーダは 4:3 で、iOS で絵が中央に小さく出た)。帯域ごとの
         //   PLL/位相の復元も、S キーで始めた簡易スキャンの進行も止まっていた
         self.auto_step();
+        self.scan_after_switch();
         self.follow_band();
         self.autofit_tick();
         self.follow_mode();
