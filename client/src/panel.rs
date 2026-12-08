@@ -559,7 +559,8 @@ impl Session {
         let gap = ui.spacing().item_spacing.x;
         let w = ((ui.available_width() - 2.0 * gap) / 3.0).max(60.0);
         ui.horizontal(|ui| {
-            // 簡易スキャン。モードが変わるたびに押すもの(S キーでも)
+            // スキャン。モードが変わるたびに押すもの(S キーでも)。終わってから
+            // 10 秒は「追加スキャン」(候補を全部測る)になる
             if self.auto.is_some() {
                 if tile_button(ui, w, "スキャン中… 中止", true, true).clicked() {
                     self.auto = None;
@@ -567,9 +568,15 @@ impl Session {
                 }
             } else {
                 let n = self.scan_candidates().len();
-                let r = tile_button(ui, w, "簡易スキャン", false, n > 0).on_hover_text(if n > 0 {
-                    format!("候補 {n} 点の位相感度を測って、いちばん感度が強い点を採ります\n\
-                             (候補1つにつき8秒ほど。位相も最適値に合わせます)。S キーでも実行できます")
+                let more = self.thorough_armed();
+                let label = if more { "追加スキャン" } else { "スキャン" };
+                let r = tile_button(ui, w, label, false, n > 0).on_hover_text(if n > 0 && more {
+                    format!("さっきの結果が気に入らなければ、候補 {n} 点を全部測り、\n\
+                             位相も細かく詰め直します。S キーでも実行できます")
+                } else if n > 0 {
+                    format!("候補 {n} 点を大きい方から測り、1ドット=1サンプルになる点で\n\
+                             止めて位相を合わせます。S キーでも実行できます。\n\
+                             終わってから 10 秒以内に押すと追加スキャン(全部測る)")
                 } else {
                     "この fH を説明できる候補がありません\n\
                      (MODE未受信か、機種に無いドットクロック)".to_string()
@@ -1061,7 +1068,7 @@ impl Session {
 
     fn sync_page(&mut self, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new(
-            "映らない・ずれるときの調整です。通常はホームの「簡易スキャン」で合います。")
+            "映らない・ずれるときの調整です。通常はホームの「スキャン」で合います。")
             .size(11.5).color(MUTED));
         ui.add_space(4.0);
         group(ui, "", |ui| {

@@ -712,6 +712,13 @@ pub struct Shared {
     /// 届いた MODE の帯域と、同じ帯域が何回続いたか(modeswitch.rs が使う)
     pub mode_band: Mutex<ModeBand>,
     pub stats: Mutex<StatsSnapshot>,
+    /// 位相・PLL を決めるための最新の測定 (測定回数, 鋭さ, 占有率)。
+    ///
+    /// ★**統計(0.5 秒ごと)を通さず、測るたびに出す。** 簡易スキャンは統計の
+    ///   tune_n で新しい測定を待っていたが、統計は 0.5 秒前の写しのことがあり、
+    ///   設定を変える前の絵の値を変えた後の値として採っていた(位相 20 の点に
+    ///   位相 16 の 331 が入った、実測 2026-12-08)。測定は 4 フレームに1回(約 70ms)
+    pub tune_live: Mutex<(u64, f32, f32)>,
     /// 見つかっているボード。**キーはMAC。**
     ///
     /// ★**IPで索いてはいけない。** 以前は送信元アドレスをキーにしていたので、
@@ -1843,7 +1850,11 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 if meter_tick % METER_EVERY == 0 {
                     noise.feed(&old.rgba);
                     abox.feed(&old.rgba, old.width, old.height);
+                    let n0 = tune.n;
                     tune.feed(&old.rgba, old.width, old.height);
+                    if tune.n != n0 {
+                        *shared.tune_live.lock().unwrap() = (tune.n, tune.sharp, tune.occ);
+                    }
                     weave.feed(&old.rgba, old.width, old.height);
                 }
                 asm.recycle(old.rgba);
