@@ -1016,6 +1016,9 @@ fn rx_thread(
 ///   確認済み。同じL2にいればL2ブロードキャストで届き、返りはボード側の
 ///   `retrocastx_net.py`(受信パケットから相手のMACを学習する層)が処理する。
 ///
+/// ★**Windows で 169.254 の NIC が列挙されるのは if-addrs の `link-local` のおかげ。**
+///   外すと直結のボードが見つからなくなる(Cargo.toml のコメント)。
+///
 /// `bind` に具体的なアドレスが指定されていれば、そのNICだけに絞る(明示指定を尊重)。
 /// 候補が1つも作れないときだけ、最後の手段として限定ブロードキャストを返す。
 pub(crate) fn broadcast_targets(bind: &str) -> Vec<crate::nic::Target> {
@@ -1023,166 +1026,22 @@ pub(crate) fn broadcast_targets(bind: &str) -> Vec<crate::nic::Target> {
         .parse::<std::net::Ipv4Addr>()
         .ok()
         .filter(|a| !a.is_unspecified());
-    #[cfg(windows)]
-    let nics = win_nics();
-    #[cfg(not(windows))]
-    let nics: Vec<Nic> = {
-        let wifi = crate::nic::wifi_names();
-        if_addrs::get_if_addrs()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|i| match i.addr {
-                if_addrs::IfAddr::V4(v4) => Some(Nic {
-                    wifi: wifi.contains(&i.name),
-                    name: i.name,
-                    index: i.index,
-                    ip: v4.ip,
-                    netmask: v4.netmask,
-                    bcast: v4.broadcast,
-                }),
-                _ => None,
-            })
-            .collect()
-    };
-    pick_targets(nics.into_iter(), pinned)
-}
-
-/// Windows のアドレスの状態(`NL_DAD_STATE`)のうち、宛先選びで見分けるもの
-#[cfg_attr(not(windows), allow(dead_code))] // 使うのは Windows(と試験)だけ
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AddrState {
-    Preferred,
-    /// 重複検査(DAD)が済んでいない。**自動構成の 169.254 はこれのまま残る**
-    Tentative,
-    Deprecated,
-    /// Duplicate / Invalid など。そのアドレスでは送れない
-    Unusable,
-}
-
-/// Windows のアドレス1つを宛先の候補にするか。
-///
-/// ★**`Preferred` だけに絞ってはいけない。** if-addrs(0.15)は Windows で
-///   `Preferred` 以外を捨てる。ところが自動構成(APIPA)の 169.254 は `Tentative`
-///   と出る(`Get-NetIPAddress` の実測、2026-12-10)。そのため ボードと直結して
-///   DHCP の無い Ethernet が 169.254 を持っても宛先に入らず、Hyper-V の
-///   vEthernet 宛だけを送り続けてボードが見つからなかった。
-///
-///   リンクの無いアダプタ(Bluetooth、Wi-Fi Direct の仮想アダプタ)も 169.254 を
-///   `Tentative` で持っているので、`Preferred` 以外は**リンクが上がっている
-///   アダプタに限る**。
-#[cfg_attr(not(windows), allow(dead_code))] // 使うのは Windows(と試験)だけ
-fn keep_win_addr(state: AddrState, link_up: bool) -> bool {
-    match state {
-        AddrState::Preferred => true,
-        AddrState::Tentative | AddrState::Deprecated => link_up,
-        AddrState::Unusable => false,
-    }
-}
-
-/// プレフィックス長からネットマスクとサブネット宛ブロードキャストを作る。
-///
-/// if-addrs はアダプタのプレフィックス一覧と突き合わせてブロードキャストを
-/// 求めていて、合うものが無いと None(= point-to-point 扱いで捨てられる)に
-/// なる。ここはアドレス自身の `OnLinkPrefixLength` だけから決める。
-/// /31・/32 はブロードキャストを持たない。
-#[cfg_attr(not(windows), allow(dead_code))] // 使うのは Windows(と試験)だけ
-fn subnet_of(ip: std::net::Ipv4Addr, prefix: u8) -> (std::net::Ipv4Addr, Option<std::net::Ipv4Addr>) {
-    let prefix = prefix.min(32) as u32;
-    let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
-    let bcast = (prefix < 31).then(|| std::net::Ipv4Addr::from(u32::from(ip) | !mask));
-    (std::net::Ipv4Addr::from(mask), bcast)
-}
-
-/// Windows の IPv4 アドレスを列挙する(`keep_win_addr` と `subnet_of` の理由で
-/// if-addrs を使わない)。
-#[cfg(windows)]
-fn win_nics() -> Vec<Nic> {
-    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-        GetAdaptersAddresses, IF_TYPE_PPP, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
-    };
-    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-    use windows_sys::Win32::Networking::WinSock::{
-        AF_INET, IpDadStateDeprecated, IpDadStatePreferred, IpDadStateTentative, SOCKADDR_IN,
-    };
-
-    // 足りなければ要る大きさが返るので、それで取り直す(NIC が増える競合に備えて数回)
-    let mut size: u32 = 16 * 1024;
-    let mut buf: Vec<u64> = Vec::new(); // 8 バイト境界に揃える
-    let mut ok = false;
-    for _ in 0..4 {
-        buf = vec![0u64; (size as usize).div_ceil(8)];
-        let rc = unsafe {
-            GetAdaptersAddresses(
-                AF_INET as u32,
-                GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
-                std::ptr::null(),
-                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
-                &mut size,
-            )
-        };
-        if rc == ERROR_SUCCESS {
-            ok = true;
-            break;
-        }
-        if rc != ERROR_BUFFER_OVERFLOW {
-            break;
-        }
-    }
-    let mut out = Vec::new();
-    if !ok {
-        return out;
-    }
-    let mut ad = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
-    while !ad.is_null() {
-        let a = unsafe { &*ad };
-        ad = a.Next;
-        let name = unsafe {
-            let p = a.FriendlyName;
-            if p.is_null() {
-                String::new()
-            } else {
-                let len = (0..).take_while(|&i| *p.add(i) != 0).count();
-                String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
-            }
-        };
-        let index = Some(unsafe { a.Anonymous1.Anonymous.IfIndex }).filter(|&i| i != 0);
-        let link_up = a.OperStatus == IfOperStatusUp;
-        let p2p = a.IfType == IF_TYPE_PPP || a.IfType == IF_TYPE_TUNNEL;
-        let mut ua = a.FirstUnicastAddress;
-        while !ua.is_null() {
-            let u = unsafe { &*ua };
-            ua = u.Next;
-            let state = match u.DadState {
-                s if s == IpDadStatePreferred => AddrState::Preferred,
-                s if s == IpDadStateTentative => AddrState::Tentative,
-                s if s == IpDadStateDeprecated => AddrState::Deprecated,
-                _ => AddrState::Unusable,
-            };
-            if !keep_win_addr(state, link_up) {
-                continue;
-            }
-            let sa = u.Address.lpSockaddr;
-            if sa.is_null() || unsafe { (*sa).sa_family } != AF_INET {
-                continue;
-            }
-            let sin = unsafe { &*(sa as *const SOCKADDR_IN) };
-            // S_addr はネットワークバイト順のまま入っている
-            let ip = std::net::Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes());
-            let (netmask, bcast) = subnet_of(ip, u.OnLinkPrefixLength);
-            out.push(Nic {
-                name: name.clone(),
-                index,
-                ip,
-                netmask,
-                // point-to-point(VPN トンネル)は他の OS と同じく宛先にしない
-                bcast: if p2p { None } else { bcast },
-                wifi: false,
-            });
-        }
-    }
-    out
+    let ifs = if_addrs::get_if_addrs().unwrap_or_default();
+    let wifi = crate::nic::wifi_names();
+    pick_targets(
+        ifs.into_iter().filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v4) => Some(Nic {
+                wifi: wifi.contains(&i.name),
+                name: i.name,
+                index: i.index,
+                ip: v4.ip,
+                netmask: v4.netmask,
+                bcast: v4.broadcast,
+            }),
+            _ => None,
+        }),
+        pinned,
+    )
 }
 
 /// NIC の列挙結果1つ(IPv4 のアドレス1つぶん)
@@ -2317,35 +2176,6 @@ mod tests {
         let got = pick_targets(ifs.into_iter(), None);
         assert_eq!(got[1].ifindex, Some(2), "NIC を指定して送れること");
         assert_eq!(dests(got), vec!["192.168.11.255", "10.0.0.255"]);
-    }
-
-    /// ★**Windows の自動構成アドレス(Tentative)も、リンクが上がっていれば宛先にする。**
-    ///   `Preferred` だけに絞ると、直結した Ethernet の 169.254 が落ちて
-    ///   ボードが見つからない(2026-12-10、Windows で vEthernet 宛だけを送り続けた)
-    #[test]
-    fn windows_keeps_tentative_on_live_link() {
-        assert!(keep_win_addr(AddrState::Tentative, true));
-        assert!(keep_win_addr(AddrState::Deprecated, true));
-        // リンクの無いアダプタ(Bluetooth など)の 169.254 は出さない
-        assert!(!keep_win_addr(AddrState::Tentative, false));
-        assert!(!keep_win_addr(AddrState::Deprecated, false));
-        // Preferred は従来どおり(if-addrs はリンクを見ていなかった)
-        assert!(keep_win_addr(AddrState::Preferred, false));
-        assert!(!keep_win_addr(AddrState::Unusable, true));
-    }
-
-    /// ブロードキャストはアドレスとプレフィックス長だけから決まる
-    #[test]
-    fn subnet_from_prefix_length() {
-        assert_eq!(subnet_of(ip("169.254.246.230"), 16),
-                   (ip("255.255.0.0"), Some(ip("169.254.255.255"))));
-        assert_eq!(subnet_of(ip("172.24.80.1"), 20),
-                   (ip("255.255.240.0"), Some(ip("172.24.95.255"))));
-        assert_eq!(subnet_of(ip("192.168.1.7"), 24),
-                   (ip("255.255.255.0"), Some(ip("192.168.1.255"))));
-        assert_eq!(subnet_of(ip("10.0.0.1"), 32).1, None);
-        assert_eq!(subnet_of(ip("10.0.0.1"), 31).1, None);
-        assert_eq!(subnet_of(ip("10.0.0.1"), 0).0, ip("0.0.0.0"));
     }
 
     /// 同じNICの同じサブネットに複数アドレスが付いていても宛先は1つにまとめる
