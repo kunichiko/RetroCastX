@@ -64,6 +64,11 @@ impl Target {
     }
 }
 
+/// `Target::label` の表示から宛先を取り出す(`169.254.255.255(en7)` → `169.254.255.255`)
+pub fn dest_of_label(label: &str) -> &str {
+    label.split('(').next().unwrap_or(label)
+}
+
 /// 宛先を並べて表示する
 pub fn labels(targets: &[Target]) -> String {
     targets.iter().map(Target::label).collect::<Vec<_>>().join(" ")
@@ -397,6 +402,14 @@ pub fn only_via(targets: &[Target], via: Option<u32>) -> Vec<Target> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// 表示から宛先へ戻せる(NIC 名あり・なしの両方)
+    #[test]
+    fn dest_of_label_inverts_label() {
+        let t = nic("en1", 5, "192.168.11.2", "255.255.255.0", "192.168.11.255", false);
+        assert_eq!(dest_of_label(&t.label()), "192.168.11.255");
+        assert_eq!(dest_of_label(&Target::plain("10.0.0.42").label()), "10.0.0.42");
+    }
 
     fn nic(name: &str, idx: u32, ip: &str, mask: &str, bcast: &str, wifi: bool) -> Target {
         Target {

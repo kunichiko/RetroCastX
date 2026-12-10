@@ -243,9 +243,12 @@ struct Applied {
 struct Link {
     sock: UdpSocket,
     port: u16,
-    targets: Vec<String>,
+    /// 掴んでいるボードの IP(ANNOUNCE の送信元)
+    dest: String,
     mac: [u8; 6],
     seq: u16,
+    /// 最後の送信の失敗(経路が無いなど)。応答が無いときの説明に添える
+    send_err: Option<String>,
 }
 
 impl Link {
@@ -255,9 +258,11 @@ impl Link {
         for _ in 0..5 {
             self.seq = self.seq.wrapping_add(1);
             let pkt = proto::pack_config(self.seq, 0, op, key, value, &self.mac);
-            for t in &self.targets {
-                let _ = self.sock.send_to(&pkt, (t.as_str(), self.port));
-            }
+            self.send_err = self
+                .sock
+                .send_to(&pkt, (self.dest.as_str(), self.port))
+                .err()
+                .map(|e| format!("{} へ送れません: {e}", self.dest));
             let t0 = Instant::now();
             while t0.elapsed() < Duration::from_millis(40) {
                 let Ok((n, _)) = self.sock.recv_from(&mut buf) else { continue };
@@ -282,7 +287,12 @@ impl Link {
     fn set(&mut self, key: u16, value: u32) -> Result<(), String> {
         self.xfer(proto::CFG_OP_SET, key, value)
             .map(|_| ())
-            .ok_or_else(|| format!("キー 0x{key:04x} の応答がありません"))
+            .ok_or_else(|| self.no_reply(&format!("キー 0x{key:04x} の応答がありません")))
+    }
+
+    /// 応答が無かったときの文言。送れてもいなかったならそちらを言う
+    fn no_reply(&self, msg: &str) -> String {
+        self.send_err.clone().unwrap_or_else(|| msg.to_string())
     }
 
     fn get(&mut self, key: u16) -> Option<u32> {
@@ -306,7 +316,7 @@ fn upload(link: &mut Link, s: &LedSettings) -> Result<(), String> {
 /// ★**LED の欄だけを焼く(0x004C に 2)。** 1 だと名前・IP の「適用したが
 ///   まだ焼いていない」試しまで一緒に焼いてしまう。
 fn sync_idle(link: &mut Link, idle: Idle) -> Result<bool, String> {
-    let cur = link.get(KEY_KLED_IDLE).ok_or("ボードが応答しません")?;
+    let cur = link.get(KEY_KLED_IDLE).ok_or_else(|| link.no_reply("ボードが応答しません"))?;
     if cur == idle.code() {
         return Ok(false);
     }
@@ -351,17 +361,23 @@ pub fn spawn(shared: Arc<Shared>, port: u16, req: Arc<Mutex<LedRequest>>) {
             };
             let idle = want.idle;
             let Some(mac) = *shared.claimed.lock().unwrap() else { continue };
-            let targets: Vec<String> = shared
-                .sub_dest
-                .lock()
-                .unwrap()
-                .split_whitespace()
-                .map(str::to_string)
-                .collect();
-            if targets.is_empty() {
+            // ★**宛先は掴んでいるボードの IP。** `sub_dest` は表示用の文字列で、
+            //   ブロードキャストのときは `192.168.11.255(en1) …` のように NIC 名が
+            //   付く。以前はこれを宛先に使っていて、名前が引けずに1つも送れていなかった
+            //   (5e08a5d で NIC 名が付いてから。2026-12-10)。ユニキャストなら、
+            //   Wi-Fi と Ethernet の両方があっても経路の NIC から1つだけ出る
+            let Some(dest) = shared.boards.lock().unwrap().get(&mac).map(|b| b.addr.clone())
+            else {
                 continue;
-            }
-            let mut link = Link { sock: sock.try_clone().unwrap(), port, targets, mac, seq };
+            };
+            let mut link = Link {
+                sock: sock.try_clone().unwrap(),
+                port,
+                dest,
+                mac,
+                seq,
+                send_err: None,
+            };
             // 切断中の動作は表と別に合わせる(下の sync_idle)ので、比べるときは除く
             let same = applied.as_ref().is_some_and(|a| {
                 a.mac == mac && LedSettings { idle: a.settings.idle, ..want.clone() } == a.settings
@@ -468,5 +484,63 @@ mod tests {
         for e in Effect::ALL {
             assert_eq!(Effect::from_key(e.key()), Some(e));
         }
+    }
+
+    /// 送信スレッドを実際の呼ばれ方で動かす。ボードの代わりに 127.0.0.1 で応答する。
+    /// ★**`sub_dest` は表示用の `…(en1)` にしておく。** 以前はこれを宛先に使っていて、
+    ///   効果も切断中の動作も1つも送れず、2つの失敗が交互に出ていた(2026-12-10)
+    #[test]
+    fn sends_to_claimed_board_not_display_label() {
+        let board = UdpSocket::bind("127.0.0.1:0").unwrap();
+        board.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let port = board.local_addr().unwrap().port();
+        let mac = [0x02, 0, 0, 0, 0, 0x99];
+        let shared = Arc::new(Shared::default());
+        *shared.claimed.lock().unwrap() = Some(mac);
+        *shared.sub_dest.lock().unwrap() = "192.168.11.255(en1) 192.168.11.255(en0)".into();
+        shared.boards.lock().unwrap().insert(
+            mac,
+            crate::receiver::BoardInfo {
+                addr: "127.0.0.1".into(),
+                name: "test".into(),
+                mac,
+                fw_version: 0,
+                caps: proto::CAP_LED_IDLE,
+                last_seen: Instant::now(),
+            },
+        );
+        let req = Arc::new(Mutex::new(LedRequest {
+            want: Some(LedSettings { idle: Idle::Off, ..Default::default() }),
+            status: String::new(),
+        }));
+        spawn(shared.clone(), port, req.clone());
+
+        // CONFIG を覚えて返すだけのボード。焼く(0x004C)は即「成功」にする
+        let mut regs = std::collections::HashMap::<u16, u32>::new();
+        let mut buf = [0u8; 64];
+        let t0 = Instant::now();
+        let mut status = String::new();
+        while t0.elapsed() < Duration::from_secs(5) {
+            if let Ok((n, from)) = board.recv_from(&mut buf) {
+                assert!(n >= 24);
+                let key = u16::from_le_bytes([buf[18], buf[19]]);
+                if buf[17] == proto::CFG_OP_SET {
+                    let v = u32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]);
+                    regs.insert(key, if key == proto::CFG_KEY_IDENT_SAVE { 2 } else { v });
+                }
+                let v = regs.get(&key).copied().unwrap_or(0);
+                buf[3] |= proto::CFG_FLAG_REPLY;
+                buf[20..24].copy_from_slice(&v.to_le_bytes());
+                board.send_to(&buf[..n], from).unwrap();
+            }
+            status = req.lock().unwrap().status.clone();
+            if status.contains("保存しました") {
+                break;
+            }
+        }
+        shared.stop.store(true, Ordering::Relaxed);
+        assert!(status.contains("保存しました"), "状態: {status}");
+        assert_eq!(regs.get(&KEY_KLED_EFFECT), Some(&Effect::Rainbow.code()));
+        assert_eq!(regs.get(&KEY_KLED_IDLE), Some(&Idle::Off.code()));
     }
 }

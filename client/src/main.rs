@@ -6916,21 +6916,22 @@ impl Session {
     /// ★**全アダプタを見てはいけない。** 知りたいのは「実際に受信に使われる NIC」。
     ///   Wi-Fi と有線が両方生きている機械で誤判定する。
     fn board_addr_for_netcheck(&self) -> Option<String> {
-        let addr = self
-            .shared
-            .boards
-            .lock()
-            .unwrap()
-            .values()
-            .next()
+        // 掴んでいるボード → 見えているどれか → 購読の宛先、の順。
+        // ボードが2枚あるとき、映していない方の経路で調べないように掴んだ方を先にする
+        let claimed = *self.shared.claimed.lock().unwrap();
+        let boards = self.shared.boards.lock().unwrap();
+        let addr = claimed
+            .and_then(|m| boards.get(&m))
+            .or_else(|| boards.values().next())
             .map(|b| b.addr.clone())
             .or_else(|| {
+                // ★**sub_dest は表示用。** ブロードキャストのときは
+                //   `192.168.11.255(en1) 192.168.11.255(en0)` の形なので、先頭の宛先だけ取り出す
                 let d = self.shared.sub_dest.lock().unwrap().clone();
-                (!d.is_empty()).then_some(d)
+                d.split_whitespace().next().map(|l| crate::nic::dest_of_label(l).to_string())
             })?;
-        // ポート番号や、複数NIC時の空白区切りが付くことがあるので落とす
-        let first = addr.split_whitespace().next().unwrap_or(&addr);
-        Some(first.split(':').next().unwrap_or(first).to_string())
+        // ポート番号が付くことがあるので落とす
+        Some(addr.split(':').next().unwrap_or(&addr).to_string())
     }
 
     fn netcheck_ui(&mut self, ui: &mut egui::Ui, s: &receiver::StatsSnapshot) {
