@@ -53,6 +53,9 @@ mod link;
 #[cfg(target_os = "macos")]
 mod metal_present;
 mod netcheck;
+mod firewall;
+#[cfg(target_os = "windows")]
+mod winreg;
 mod nic;
 mod ntsc;
 mod palette;
@@ -253,8 +256,16 @@ fn main() -> eframe::Result {
                 if let Some(e) = d.net_error.lock().unwrap().as_ref() {
                     println!("{e}");
                 }
-                for b in d.list() {
+                let list = d.list();
+                for b in &list {
                     println!("{}  {:<16}  {}", claim::mac_string(&b.mac), b.name, b.addr);
+                }
+                // 見つからないときは、ファイアウォールが返事を遮っていないかも出す
+                // (直結では許可が無くても通るので、LAN でだけ見つからない。firewall.rs)
+                if list.is_empty() {
+                    if let Some(m) = firewall::check().message() {
+                        println!("{m}");
+                    }
                 }
                 std::process::exit(0);
             }

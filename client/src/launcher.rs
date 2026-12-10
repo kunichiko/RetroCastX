@@ -62,6 +62,72 @@ pub struct Launcher {
     devsim_msg: Option<String>,
     /// 「このアプリについて」を開いている(src/about.rs)。None なら一覧
     about: Option<crate::about::About>,
+    /// ファイアウォールの許可(src/firewall.rs)。**見つからないあいだだけ**調べる
+    fw: FwCheck,
+    /// 一覧が空になった時刻(起動直後も空から始まる)
+    empty_since: Option<Instant>,
+}
+
+/// ボードが見つからないとき、ファイアウォールが返事を遮っていないか調べる。
+///
+/// ★**見つかっているあいだは出さない。** 直結では許可が無くても通るので、
+///   見つかっている人に「許可されていません」と言っても混乱させるだけ。
+///   見つからないときの原因の候補として出す。
+#[derive(Default)]
+struct FwCheck {
+    status: Option<crate::firewall::Status>,
+    checked: Option<Instant>,
+    /// 一度でも警告を出したか(許可されたら「許可しました」と言うため)
+    warned: bool,
+    /// 「許可する」を押した結果など
+    msg: Option<String>,
+}
+
+/// 探し始めてからこれだけ見つからなければ調べる。探索は2秒ごとなので、
+/// 何度か送って返事が無いことを確かめてから
+const FW_AFTER: Duration = Duration::from_secs(6);
+/// 調べ直す間隔。外で許可したり、UAC で承諾したりしたのを拾う
+/// (レジストリを読むだけなので軽い)
+const FW_EVERY: Duration = Duration::from_secs(2);
+
+impl FwCheck {
+    fn poll(&mut self, searching_since: Instant) {
+        if searching_since.elapsed() < FW_AFTER
+            || self.checked.is_some_and(|t| t.elapsed() < FW_EVERY)
+        {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        let st = crate::firewall::check();
+        if st.should_warn() {
+            self.warned = true;
+        } else if self.warned && st == crate::firewall::Status::Allowed {
+            self.warned = false;
+            self.msg = Some("許可しました。ボードを探し直しています…".into());
+        }
+        self.status = Some(st);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(m) = self.status.as_ref().and_then(|s| s.message()) {
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new(m).size(11.5).color(theme::AMBER));
+            ui.add_space(6.0);
+            let r = ui.button("ファイアウォールで許可する")
+                .on_hover_text("RetroCast X の受信を、プライベートとパブリックの\n\
+                                ネットワークで許可します(管理者の確認が出ます)");
+            if r.clicked() {
+                self.msg = Some(match crate::firewall::apply_fix() {
+                    Ok(()) => "管理者の確認で「はい」を押すと許可されます…".into(),
+                    Err(e) => e,
+                });
+            }
+        }
+        if let Some(m) = &self.msg {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(m).size(11.5).color(MUTED));
+        }
+    }
 }
 
 /// ランチャーで起きたこと
@@ -78,7 +144,8 @@ pub struct Out {
 impl Launcher {
     pub fn new(disc: Arc<Discovery>, board_ip: String) -> Self {
         Self { disc, board_ip, hints: HashMap::new(), busy: HashSet::new(), peeked: None,
-               devsim_msg: None, about: about_at_start() }
+               devsim_msg: None, about: about_at_start(), fw: FwCheck::default(),
+               empty_since: None }
     }
 
     /// 前に選んでいた入力と、他の Viewer の使用状況を覗き直す
@@ -117,6 +184,14 @@ impl Launcher {
         }
         let list = self.disc.list();
         self.peek(&list, here);
+        if list.is_empty() {
+            let since = *self.empty_since.get_or_insert_with(Instant::now);
+            self.fw.poll(since);
+            ui.ctx().request_repaint_after(FW_EVERY);
+        } else {
+            self.empty_since = None;
+            self.fw = FwCheck::default();
+        }
         // 一覧は ANNOUNCE が来たときに描き直されるが、使用状況はファイルなので
         // 時々は見に行く
         ui.ctx().request_repaint_after(PEEK_EVERY);
@@ -182,7 +257,7 @@ impl Launcher {
 
     /// 見つからないあいだ。**黙って空にしない** ─ 探している最中なのか、送れて
     /// いないのかを分ける
-    fn empty_ui(&self, ui: &mut egui::Ui) {
+    fn empty_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
             ui.add(egui::Spinner::new().size(22.0).color(theme::ACCENT));
@@ -195,6 +270,7 @@ impl Launcher {
                      見つかると、ここに並びます")
                     .size(11.5).color(MUTED));
             }
+            self.fw.ui(ui);
         });
     }
 
