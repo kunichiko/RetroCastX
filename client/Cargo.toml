@@ -113,4 +113,9 @@ resvg = { version = "0.48.1", default-features = false, features = ["text", "sys
 socket2 = "0.6.5"
 libc = "0.2"
 winit = "0.30.13"
-if-addrs = "0.15.0"
+# ★**link-local を外さない。** 無いと if-addrs は Windows で 169.254.x.x を
+#   **黙って捨てる**(src/sockaddr.rs)。ボードと直結して DHCP の無い Ethernet は
+#   169.254 しか持たないので、宛先に 169.254.255.255 が入らず、ボードが見つから
+#   なかった(2026-12-10、TS-P330 で再現・確認)。他の OS では IPv6 の fe80:: を
+#   捨てるかどうかだけが変わる(Viewer は IPv4 しか使わない)
+if-addrs = { version = "0.15.0", features = ["link-local"] }
