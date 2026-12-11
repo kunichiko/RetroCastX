@@ -3544,20 +3544,27 @@ impl Session {
             let sel = format!("{:.0}x{:.0}", self.clean_size[0], self.clean_size[1]);
             egui::ComboBox::from_id_salt("clean_size")
                 .width(110.0)
+                // 見出し込みで全部が一度に見える高さにする(既定だと縦長が切れる)
+                .height(f32::INFINITY)
                 .selected_text(sel)
                 .show_ui(ui, |ui| {
-                    let mut prev_portrait = false;
-                    for (label, size) in cleanout::PRESETS {
-                        // 横長と縦長の境目に区切りを入れる
-                        let portrait = cleanout::is_portrait(*size);
-                        if portrait && !prev_portrait {
-                            ui.separator();
-                        }
-                        prev_portrait = portrait;
-                        let cur = self.clean_size == *size;
-                        if ui.selectable_label(cur, *label).clicked() && !cur {
-                            self.clean_size = *size;
-                            self.mark_settings_dirty();
+                    for (group, items) in cleanout::PRESET_GROUPS {
+                        // 「── 4:3 横長 ──────」の形の見出し
+                        ui.horizontal(|ui| {
+                            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+                            let (r, _) = ui.allocate_exact_size(
+                                egui::vec2(8.0, ui.text_style_height(&egui::TextStyle::Small)),
+                                egui::Sense::hover());
+                            ui.painter().hline(r.x_range(), r.center().y, stroke);
+                            ui.label(egui::RichText::new(*group).small().weak());
+                            ui.add(egui::Separator::default().horizontal());
+                        });
+                        for (label, size) in *items {
+                            let cur = self.clean_size == *size;
+                            if ui.selectable_label(cur, *label).clicked() && !cur {
+                                self.clean_size = *size;
+                                self.mark_settings_dirty();
+                            }
                         }
                     }
                 })
@@ -3566,7 +3573,7 @@ impl Session {
                     "ウィンドウの内寸。**映像の解像度が変わっても変えません**。\n\
                      変えると OBS 側のソースサイズが動いて配信が崩れるためです。\n\
                      中の映像はアスペクトを保って収め、余りは黒で埋めます。\n\
-                     縦画面のゲームを回転して映すときは、下の縦長のサイズを選んでください。");
+                     縦画面のゲームを回転して映すときは「4:3 縦長」から選んでください。");
         });
     }
 
