@@ -94,6 +94,26 @@ impl Key {
         out
     }
 
+    /// 値の名前を全部(列挙型の advanced property は、選べる値が名前になっている)
+    pub fn value_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for i in 0.. {
+            let mut name = [0u16; 512];
+            let mut name_len = name.len() as u32;
+            let rc = unsafe {
+                RegEnumValueW(
+                    self.0, i, name.as_mut_ptr(), &mut name_len, std::ptr::null(),
+                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
+                )
+            };
+            if rc != ERROR_SUCCESS {
+                break;
+            }
+            out.push(from_wide(&name[..name_len as usize]));
+        }
+        out
+    }
+
     fn query(&self, name: &str) -> Option<(u32, Vec<u8>)> {
         let wide = to_wide(name);
         let mut ty: u32 = 0;

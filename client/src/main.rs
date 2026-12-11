@@ -228,12 +228,19 @@ fn main() -> eframe::Result {
                 let b = netcheck::probe(&ip);
                 println!("board {ip} への経路の NIC: {b:?}");
                 match &b {
-                    netcheck::Buffers::Known { adapter, value } => {
+                    netcheck::Buffers::Known { adapter, value, max } => {
                         println!("  アダプタ      : {adapter}");
-                        println!("  ReceiveBuffers: {value} (推奨 {})", netcheck::RECOMMENDED);
+                        println!("  ReceiveBuffers: {value} (推奨 {}、この NIC の上限 {})",
+                                 netcheck::RECOMMENDED,
+                                 max.map_or("不明".to_string(), |m| m.to_string()));
                         if b.should_warn() {
-                            println!("  → 小さすぎます:");
-                            println!("     {}", netcheck::fix_command(Some(adapter)));
+                            println!("  → {}", b.headline());
+                            if b.can_fix() {
+                                println!("     {}", b.fix_command());
+                            }
+                            if b.nic_limited() {
+                                println!("     {}", netcheck::NIC_ADVICE.replace('\n', ""));
+                            }
                         } else {
                             println!("  → 足りています");
                         }
@@ -6894,8 +6901,8 @@ impl Session {
     }
 
     /// 受信バッファーの修正を実行する。パネルとダイアログの両方から呼ぶ。
-    fn start_netcheck_fix(&mut self, adapter: Option<&str>) {
-        self.netcheck_fix = Some(match netcheck::apply_fix(adapter) {
+    fn start_netcheck_fix(&mut self, b: &netcheck::Buffers) {
+        self.netcheck_fix = Some(match netcheck::apply_fix(b) {
             Ok(()) => "実行しました。反映を確認しています…".to_string(),
             Err(e) => format!("直せませんでした: {e}"),
         });
@@ -6967,12 +6974,19 @@ impl Session {
                 self.netcheck_recheck_at = None;
                 if let Some(addr) = self.board_addr_for_netcheck() {
                     let b = netcheck::probe(&addr);
-                    if b.should_warn() {
+                    // ★**「警告が消えたか」ではなく「上げられるだけ上げたか」で見る。**
+                    //   上限 512 の NIC は上げても警告が残るので、警告で判定すると
+                    //   上がったのに「まだ」と言ってしまう
+                    if b.can_fix() {
                         self.netcheck_fix = Some(format!(
                             "まだ {} のままです(管理者で拒否した可能性)",
                             b.value().unwrap_or(0)));
                     } else {
-                        self.netcheck_fix = Some("直りました".to_string());
+                        self.netcheck_fix = Some(if b.nic_limited() {
+                            format!("この NIC の上限の {} にしました", b.value().unwrap_or(0))
+                        } else {
+                            "直りました".to_string()
+                        });
                         self.netcheck_restart_ask = true;
                     }
                     self.netcheck_modal = false;
@@ -6993,14 +7007,7 @@ impl Session {
             return;
         }
         if cfg.should_warn() {
-            ui.colored_label(
-                warn,
-                format!(
-                    "受信バッファーが {} です(推奨 {})",
-                    cfg.value().unwrap_or(0),
-                    netcheck::RECOMMENDED
-                ),
-            )
+            ui.colored_label(warn, cfg.headline())
             .on_hover_text(
                 "NICドライバの受信リングが小さいと、ソケットに届く前に\n                 パケットが捨てられます。映像に穴が開き音が途切れます",
             );
@@ -7022,7 +7029,14 @@ impl Session {
         // ★**押したら直る**ようにする。管理者権限が要るのでこのプロセスは
         //   昇格させず、ShellExecuteW の runas でこの1コマンドだけ昇格させる。
         //   コピーの方も残す ─ UACを使えない環境や、内容を確認したい人のため。
-        let cmd = netcheck::fix_command(cfg.adapter());
+        if cfg.nic_limited() {
+            ui.weak(egui::RichText::new(netcheck::NIC_ADVICE).size(11.0));
+        }
+        // すでに上限なら、押しても何も変わらないので直し方は出さない
+        if cfg.should_warn() && !cfg.can_fix() {
+            return;
+        }
+        let cmd = cfg.fix_command();
         let mut fix_now = false;
         ui.horizontal(|ui| {
             if cfg!(windows) {
@@ -7041,7 +7055,7 @@ impl Session {
             }
         });
         if fix_now {
-            self.start_netcheck_fix(cfg.adapter());
+            self.start_netcheck_fix(&cfg);
         }
         if let Some(msg) = &self.netcheck_fix {
             ui.weak(egui::RichText::new(msg).size(11.0));
@@ -7072,12 +7086,16 @@ impl Session {
             ui.set_max_width(460.0);
             ui.heading("受信バッファーを広げました");
             ui.add_space(6.0);
+            let now = self.netcheck.as_ref().and_then(|b| b.value()).unwrap_or(0);
             ui.label(format!(
-                "アダプタの受信バッファーが {} になりました。\n\
+                "アダプタの受信バッファーが {now} になりました。\n\
                  ★**アプリを再起動してください。** アダプタがリセットされたので\n\
-                 　購読が切れており、取りこぼしの記録も残ったままです。",
-                netcheck::RECOMMENDED
+                 　購読が切れており、取りこぼしの記録も残ったままです。"
             ));
+            if self.netcheck.as_ref().is_some_and(|b| b.nic_limited()) {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(netcheck::NIC_ADVICE).color(theme::AMBER));
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.button("いま再起動する").clicked() {
@@ -7101,7 +7119,8 @@ impl Session {
             return;
         }
         let cfg = self.netcheck.clone().unwrap_or(netcheck::Buffers::Unknown);
-        let cmd = netcheck::fix_command(cfg.adapter());
+        let cmd = cfg.fix_command();
+        let can_fix = cfg.can_fix();
         let mut close = false;
         let mut mute = false;
         let mut fix_now = false;
@@ -7111,26 +7130,32 @@ impl Session {
             ui.add_space(6.0);
             ui.label(format!(
                 "このまま使うとパケットを取りこぼし、映像に穴が開いて音が途切れます。\n\
-                 アダプタ「{}」の受信バッファーが {} です(推奨 {})。",
+                 アダプタ「{}」: {}。",
                 cfg.adapter().unwrap_or("(不明)"),
-                cfg.value().unwrap_or(0),
-                netcheck::RECOMMENDED,
+                cfg.headline(),
             ));
+            if cfg.nic_limited() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(netcheck::NIC_ADVICE).color(theme::AMBER));
+            }
             ui.add_space(6.0);
             // ★**ここにも「直す」を置く。** 右パネルにしか無かったので、
             //   ダイアログを見た人は手作業に誘導されていた ─ 気付かせるための
             //   ダイアログが、いちばん簡単な直し方を隠していた。
-            ui.label(if cfg!(windows) {
-                "「直す(管理者)」を押すと、次を管理者権限で実行します:"
-            } else {
-                "管理者の PowerShell で次を実行してください:"
-            });
-            ui.add(
-                egui::Label::new(egui::RichText::new(&cmd).monospace().size(11.0)).wrap(),
-            );
+            if can_fix {
+                ui.label(match (cfg!(windows), cfg.nic_limited()) {
+                    (true, true) => "上限まで広げるだけでも減ります。\
+                                     「直す(管理者)」を押すと、次を管理者権限で実行します:",
+                    (true, false) => "「直す(管理者)」を押すと、次を管理者権限で実行します:",
+                    _ => "管理者の PowerShell で次を実行してください:",
+                });
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&cmd).monospace().size(11.0)).wrap(),
+                );
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if cfg!(windows) {
+                if cfg!(windows) && can_fix {
                     let b = ui.button("直す(管理者)").on_hover_text(
                         "★実行するとNICが数秒切れます\n\
                          (ドライバがアダプタをリセットするため)。映像も一度止まります",
@@ -7140,7 +7165,7 @@ impl Session {
                         close = true;
                     }
                 }
-                if ui.button("コマンドをコピー").clicked() {
+                if can_fix && ui.button("コマンドをコピー").clicked() {
                     ui.ctx().copy_text(cmd.clone());
                 }
                 if ui.button("あとで").clicked() {
@@ -7157,7 +7182,7 @@ impl Session {
             });
         });
         if fix_now {
-            self.start_netcheck_fix(cfg.adapter());
+            self.start_netcheck_fix(&cfg);
         }
         if mute {
             self.netcheck_muted = true;
