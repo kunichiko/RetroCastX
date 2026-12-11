@@ -32,6 +32,15 @@
 //! `*ReceiveBuffers` は NDIS の advanced property で、**ドライバが公開していなければ
 //! 存在しない**(Realtek や Wi-Fi では無いことがある)。無い場合は `Unsupported` を
 //! 返して黙る。ここを間違えると、問題の無い機械で嘘の警告を出すことになる。
+//!
+//! ## 上限が足りない NIC がある
+//!
+//! ★**2048 にできるとは限らない。** Realtek PCIe GbE Family Controller は上限が
+//!   512 で、上限まで広げても取りこぼしが多く、別の NIC に替えてもらうしかなかった
+//!   (2026-12-11、利用者の報告)。上限は `Ndi\Params\*ReceiveBuffers` にドライバが
+//!   書いている(int なら `max`、列挙なら `enum` の値の名前)ので、それを読んで、
+//!   「直せる」のか「NIC を替えるしかない」のかを出し分ける。直せないのに
+//!   「2048 にします」と言うと、押しても何も変わらず、何が悪いのかも伝わらない。
 
 /// 推奨値。実測で lost が 1.7% → 0.0013% になった値
 pub const RECOMMENDED: u32 = 2048;
@@ -46,7 +55,13 @@ pub const WARN_BELOW: u32 = 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Buffers {
     /// 読めた。`adapter` は表示用の名前(「イーサネット」など)
-    Known { adapter: String, value: u32 },
+    Known {
+        adapter: String,
+        value: u32,
+        /// ドライバが受け付ける上限。読めなければ None(そのときは推奨値まで
+        /// 上げられるものとして扱う ─ 従来どおり)
+        max: Option<u32>,
+    },
     /// このアダプタは `*ReceiveBuffers` を公開していない。
     /// **「小さい」ではない**ので警告しない
     Unsupported,
@@ -74,6 +89,63 @@ impl Buffers {
             _ => None,
         }
     }
+
+    pub fn max(&self) -> Option<u32> {
+        match self {
+            Self::Known { max, .. } => *max,
+            _ => None,
+        }
+    }
+
+    /// 直すときに設定する値。推奨値か、NIC の上限か、小さい方
+    pub fn target(&self) -> u32 {
+        self.max().map_or(RECOMMENDED, |m| m.min(RECOMMENDED))
+    }
+
+    /// 上げる余地があるか(「直す」を出すか)。すでに上限なら押しても変わらない
+    pub fn can_fix(&self) -> bool {
+        self.value().is_some_and(|v| v < self.target())
+    }
+
+    /// **上限まで上げても警告の閾値に届かない NIC**か。別の NIC を勧める
+    pub fn nic_limited(&self) -> bool {
+        self.max().is_some_and(|m| m < WARN_BELOW)
+    }
+
+    /// 直し方のコマンド(`target` まで上げる)
+    pub fn fix_command(&self) -> String {
+        fix_command(self.adapter(), self.target())
+    }
+}
+
+impl Buffers {
+    /// 警告の1行目。上限が足りない NIC では「2048 にできる」と言わない
+    pub fn headline(&self) -> String {
+        let v = self.value().unwrap_or(0);
+        match self.max() {
+            Some(m) if self.nic_limited() => format!(
+                "受信バッファーが {v} です。この NIC は {m} までしか広げられず、足りません"),
+            _ => format!("受信バッファーが {v} です(推奨 {})", self.target()),
+        }
+    }
+}
+
+/// 上限が足りない NIC のときに勧めること。
+/// I219 は TS-P330 で 2048 にでき、取りこぼしが消えることを測ってある
+pub const NIC_ADVICE: &str =
+    "取りこぼしが続くときは、受信バッファーを 2048 以上にできる NIC\n\
+     (Intel の I219 など)に替えてください";
+
+/// `Ndi\Params\*ReceiveBuffers` から上限を読む。`ty` はドライバが書いた型
+/// (int / long / word / dword / enum)。列挙のときは値の名前("256" "512" …)が
+/// 選べる値なので、その最大を取る。読めなければ None。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn param_max(ty: Option<&str>, max: Option<&str>, enum_names: &[String]) -> Option<u32> {
+    if ty.is_some_and(|t| t.eq_ignore_ascii_case("enum")) {
+        enum_names.iter().filter_map(|n| n.trim().parse::<u32>().ok()).max()
+    } else {
+        max.and_then(|m| m.trim().parse().ok())
+    }
 }
 
 /// 直し方。警告と一緒に出してコピーさせる。**そのまま昇格実行にも渡す**。
@@ -81,11 +153,11 @@ impl Buffers {
 /// ★**アダプタ名をエスケープする。** PowerShell の単引用符の中では `'` を `''` と
 ///   書く。名前は OS から来る文字列で、こちらが選べない ─ エスケープを省くと、
 ///   引用符を含む名前でコマンドが壊れる(黙って別のことをする方が、動かないより悪い)。
-pub fn fix_command(adapter: Option<&str>) -> String {
+pub fn fix_command(adapter: Option<&str>, value: u32) -> String {
     let name = adapter.unwrap_or("イーサネット").replace('\'', "''");
     format!(
         "Set-NetAdapterAdvancedProperty -Name '{name}' \
-         -RegistryKeyword '*ReceiveBuffers' -RegistryValue {RECOMMENDED}"
+         -RegistryKeyword '*ReceiveBuffers' -RegistryValue {value}"
     )
 }
 
@@ -98,8 +170,8 @@ pub fn fix_command(adapter: Option<&str>) -> String {
 ///
 /// Windows 以外でも組み立てられるようにしてある(**この文字列だけは試験できる**
 /// ため。実行そのものは Windows でしか確かめられない)。
-pub fn fix_params(adapter: Option<&str>) -> String {
-    ps_params(&fix_command(adapter))
+pub fn fix_params(adapter: Option<&str>, value: u32) -> String {
+    ps_params(&fix_command(adapter, value))
 }
 
 /// 任意の PowerShell コマンドを昇格実行に渡す形にする(ファイアウォールの許可
@@ -151,7 +223,7 @@ mod imp {
         let Some(index) = best_interface(ip) else { return Buffers::Unknown };
         let Some((guid, alias)) = interface_identity(index) else { return Buffers::Unknown };
         match receive_buffers(&guid) {
-            Some(Some(value)) => Buffers::Known { adapter: alias, value },
+            Some(Some((value, max))) => Buffers::Known { adapter: alias, value, max },
             // キーは見つかったが *ReceiveBuffers が無い = ドライバが公開していない
             Some(None) => Buffers::Unsupported,
             None => Buffers::Unknown,
@@ -210,7 +282,7 @@ mod imp {
     ///
     /// 戻り値: `None` = キーが見つからない/読めない、`Some(None)` = キーはあるが
     /// `*ReceiveBuffers` が無い(ドライバが公開していない)、`Some(Some(v))` = 値。
-    fn receive_buffers(guid: &str) -> Option<Option<u32>> {
+    fn receive_buffers(guid: &str) -> Option<Option<(u32, Option<u32>)>> {
         let class = Key::open(HKEY_LOCAL_MACHINE, NET_CLASS_KEY)?;
         for name in class.subkeys() {
             // 配下には番号のキー(0000, 0001, ...)のほかに `Properties` が混ざる。
@@ -224,7 +296,18 @@ mod imp {
             if id.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(guid)) {
                 // 値は REG_SZ で入ることが多いが、ドライバによっては REG_DWORD。
                 // どちらでも読めるようにする
-                return Some(sub.u32_or_string("*ReceiveBuffers"));
+                let Some(value) = sub.u32_or_string("*ReceiveBuffers") else {
+                    return Some(None);
+                };
+                // 上限。ドライバが書いた選べる範囲(Intel I219-LM: type=int, max=2048。
+                // TS-P330 で確認)。読めなくても値の判定はできるので None で続ける
+                let params = sub.sub(r"Ndi\Params\*ReceiveBuffers");
+                let max = params.as_ref().and_then(|p| {
+                    let names = p.sub("enum").map(|e| e.value_names()).unwrap_or_default();
+                    super::param_max(p.string("type").as_deref(),
+                                     p.string("max").as_deref(), &names)
+                });
+                return Some(Some((value, max)));
             }
         }
         None
@@ -245,7 +328,7 @@ mod tests {
 
     #[test]
     fn warns_only_below_threshold() {
-        let at = |value| Buffers::Known { adapter: "イーサネット".into(), value };
+        let at = |value| Buffers::Known { adapter: "イーサネット".into(), value, max: None };
         assert!(at(256).should_warn(), "既定の256は警告する");
         assert!(!at(WARN_BELOW).should_warn(), "閾値ちょうどは警告しない");
         assert!(!at(RECOMMENDED).should_warn());
@@ -257,7 +340,7 @@ mod tests {
     ///   こちらが選べない。壊れたコマンドが管理者権限で走るのは避けたい。
     #[test]
     fn fix_command_escapes_quotes_in_adapter_name() {
-        let cmd = fix_command(Some("Bob's NIC"));
+        let cmd = fix_command(Some("Bob's NIC"), RECOMMENDED);
         assert!(cmd.contains("-Name 'Bob''s NIC'"), "{cmd}");
         // 単引用符が偶数個 = 引用が閉じている
         assert_eq!(cmd.matches('\'').count() % 2, 0, "引用符が閉じていない: {cmd}");
@@ -266,21 +349,70 @@ mod tests {
     /// 昇格実行に渡す引数。**外側の二重引用符は1段だけ**であること。
     #[test]
     fn fix_params_quote_only_once() {
-        let p = fix_params(Some("イーサネット 2"));
+        let p = fix_params(Some("イーサネット 2"), RECOMMENDED);
         assert!(p.starts_with("-NoProfile -Command \""), "{p}");
         assert!(p.ends_with('"'), "{p}");
         assert_eq!(p.matches('"').count(), 2, "二重引用符が入れ子になっている: {p}");
         assert!(p.contains("-Name 'イーサネット 2'"), "{p}");
     }
 
+    fn known(value: u32, max: Option<u32>) -> Buffers {
+        Buffers::Known { adapter: "イーサネット".into(), value, max }
+    }
+
+    /// Intel I219-LM(上限 2048): 従来どおり 2048 まで上げる
+    #[test]
+    fn enough_headroom_fixes_to_recommended() {
+        let b = known(256, Some(2048));
+        assert!(b.should_warn() && b.can_fix() && !b.nic_limited());
+        assert_eq!(b.target(), RECOMMENDED);
+        assert!(b.fix_command().contains("-RegistryValue 2048"), "{}", b.fix_command());
+        // 上限が読めないときも従来どおり
+        assert_eq!(known(256, None).target(), RECOMMENDED);
+        assert!(!known(256, None).nic_limited());
+    }
+
+    /// ★**Realtek PCIe GbE(上限 512)。** 上限まで上げられるが、それでも足りない。
+    ///   「2048 にする」と言ってはいけない(ドライバが受け付けない)
+    #[test]
+    fn nic_limited_below_threshold() {
+        let b = known(256, Some(512));
+        assert!(b.should_warn() && b.can_fix() && b.nic_limited());
+        assert_eq!(b.target(), 512);
+        assert!(b.fix_command().contains("-RegistryValue 512"), "{}", b.fix_command());
+        // すでに上限: 直す余地は無い。警告は残す(NIC を替えるしかない)
+        let at_max = known(512, Some(512));
+        assert!(at_max.should_warn() && !at_max.can_fix() && at_max.nic_limited());
+    }
+
+    /// 上限が閾値と推奨の間(1024): 上限まで上げれば警告は消える
+    #[test]
+    fn max_between_threshold_and_recommended() {
+        let b = known(256, Some(1024));
+        assert!(b.can_fix() && !b.nic_limited());
+        assert_eq!(b.target(), 1024);
+        assert!(!known(1024, Some(1024)).should_warn());
+    }
+
+    #[test]
+    fn param_max_reads_int_and_enum() {
+        assert_eq!(param_max(Some("int"), Some("2048"), &[]), Some(2048));
+        assert_eq!(param_max(None, Some(" 512 "), &[]), Some(512));
+        let names: Vec<String> = ["64", "128", "256", "512"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(param_max(Some("enum"), None, &names), Some(512));
+        assert_eq!(param_max(Some("Enum"), Some("9999"), &names), Some(512), "enum は max を見ない");
+        assert_eq!(param_max(Some("int"), None, &[]), None);
+        assert_eq!(param_max(Some("enum"), None, &[]), None);
+    }
+
     #[test]
     fn fix_command_uses_adapter_name() {
-        let cmd = fix_command(Some("イーサネット 2"));
+        let cmd = fix_command(Some("イーサネット 2"), RECOMMENDED);
         assert!(cmd.contains("-Name 'イーサネット 2'"), "{cmd}");
         assert!(cmd.contains("*ReceiveBuffers"), "{cmd}");
         assert!(cmd.contains("2048"), "{cmd}");
         // 名前が取れなかったときも貼れる形にしておく
-        assert!(fix_command(None).contains("-Name 'イーサネット'"));
+        assert!(fix_command(None, RECOMMENDED).contains("-Name 'イーサネット'"));
     }
 }
 
@@ -300,8 +432,8 @@ mod tests {
 ///
 /// 戻り値は「起動できたか」。**直ったかどうかではない**(UACで拒否されることも
 /// あるし、反映の確認は `probe` をやり直して行う)。
-pub fn apply_fix(adapter: Option<&str>) -> Result<(), String> {
-    imp_fix::apply(&fix_params(adapter))
+pub fn apply_fix(b: &Buffers) -> Result<(), String> {
+    imp_fix::apply(&fix_params(b.adapter(), b.target()))
 }
 
 /// PowerShell のコマンドを**それだけ**管理者で実行する(UAC が出る)。

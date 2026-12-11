@@ -82,13 +82,16 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
         let b = crate::netcheck::probe(&dest);
         if b.should_warn() {
             eprintln!(
-                "警告: NICの受信バッファーが {} です(推奨 {})。\n\
-                 　　  このままだとパケットを取りこぼし、映像に穴が開き音が途切れます。\n\
-                 　　  管理者のPowerShellで: {}",
-                b.value().unwrap_or(0),
-                crate::netcheck::RECOMMENDED,
-                crate::netcheck::fix_command(b.adapter()),
+                "警告: {}。\n\
+                 　　  このままだとパケットを取りこぼし、映像に穴が開き音が途切れます。",
+                b.headline(),
             );
+            if b.can_fix() {
+                eprintln!("　　  管理者のPowerShellで: {}", b.fix_command());
+            }
+            if b.nic_limited() {
+                eprintln!("　　  {}", crate::netcheck::NIC_ADVICE.replace('\n', ""));
+            }
         }
     }
 
