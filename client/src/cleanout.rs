@@ -26,7 +26,22 @@ pub const PRESETS: &[(&str, [f32; 2])] = &[
     ("1024x768", [1024.0, 768.0]),
     ("768x512", [768.0, 512.0]),
     ("640x480", [640.0, 480.0]),
+    // ★**縦長(縦画面のアーケードを90°/270°回転で映すとき用)。** 高さは
+    //   1080 までに留める。Windows は既定で窓の大きさを画面の大きさまでに
+    //   抑える(WM_GETMINMAXINFO の ptMaxTrackSize)ので、フルHDの画面では
+    //   それより背の高い窓は決めたサイズにならない(9:16 の 1080x1920 などを
+    //   置かないのはそのため。実機では未確認)。1080 の配信キャンバスにそのまま縦いっぱいで
+    //   置ける 3:4 を先頭にする。
+    ("810x1080", [810.0, 1080.0]),
+    ("768x1024", [768.0, 1024.0]),
+    ("540x720", [540.0, 720.0]),
+    ("480x640", [480.0, 640.0]),
 ];
+
+/// 縦長のプリセットか(一覧で横長と縦長の間に区切りを入れるため)
+pub fn is_portrait(size: [f32; 2]) -> bool {
+    size[1] > size[0]
+}
 
 pub const DEFAULT_SIZE: [f32; 2] = [1280.0, 720.0];
 
@@ -180,6 +195,20 @@ mod tests {
             let a = display_aspect(aspect, 0);
             let r = fit_centered(area, a);
             assert!(area.contains_rect(r), "{aspect} が領域からはみ出した: {r:?}");
+        }
+    }
+
+    /// 縦長のプリセットは横長の後ろにまとまっていること(区切りを1本で済ませるため)。
+    /// 縦長は回転した映像を縦いっぱいに収められること。
+    #[test]
+    fn portrait_presets_follow_landscape_and_fit_rotated_video() {
+        let first = PRESETS.iter().position(|(_, s)| is_portrait(*s)).expect("縦長が無い");
+        assert!(PRESETS[first..].iter().all(|(_, s)| is_portrait(*s)), "縦長と横長が混ざっている");
+        assert!(PRESETS.iter().all(|(_, s)| s[1] <= 1080.0), "高さ1080超はフルHDの画面に収まらない");
+        for (label, size) in &PRESETS[first..] {
+            let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(size[0], size[1]));
+            let r = fit_centered(area, display_aspect(4.0 / 3.0, 1));
+            assert!((r.height() - size[1]).abs() < 0.01, "{label}: 回転した 4:3 が縦いっぱいにならない: {r:?}");
         }
     }
 
