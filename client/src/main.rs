@@ -3556,7 +3556,14 @@ impl Session {
                 .width(110.0)
                 .selected_text(sel)
                 .show_ui(ui, |ui| {
+                    let mut prev_portrait = false;
                     for (label, size) in cleanout::PRESETS {
+                        // 横長と縦長の境目に区切りを入れる
+                        let portrait = cleanout::is_portrait(*size);
+                        if portrait && !prev_portrait {
+                            ui.separator();
+                        }
+                        prev_portrait = portrait;
                         let cur = self.clean_size == *size;
                         if ui.selectable_label(cur, *label).clicked() && !cur {
                             self.clean_size = *size;
@@ -3568,7 +3575,8 @@ impl Session {
                 .on_hover_text(
                     "ウィンドウの内寸。**映像の解像度が変わっても変えません**。\n\
                      変えると OBS 側のソースサイズが動いて配信が崩れるためです。\n\
-                     中の映像はアスペクトを保って収め、余りは黒で埋めます。");
+                     中の映像はアスペクトを保って収め、余りは黒で埋めます。\n\
+                     縦画面のゲームを回転して映すときは、下の縦長のサイズを選んでください。");
         });
     }
 
