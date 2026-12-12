@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(a.name, "devsim");
         // 別の Viewer の RENEW は奪わない
         let other: SocketAddr = "192.168.1.21:50000".parse().unwrap();
-        let out = b.handle(&proto::pack_renew(1, &proto::WILDCARD_MAC), other, &mut seq, now);
+        let out = b.handle(&proto::pack_renew(1, &proto::WILDCARD_MAC, 0), other, &mut seq, now);
         assert_eq!(b.sub, Some(addr()));
         let Ok(Packet::Announce(a)) = proto::parse(&out[0].1) else { panic!() };
         assert_eq!(a.flags & 6, 2, "STREAMING だが YOURS ではない");
