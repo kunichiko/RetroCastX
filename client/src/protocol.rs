@@ -64,6 +64,15 @@ pub const CAP_PHOTO_LAT: u16 = 1 << 4;
 /// ANNOUNCE caps bit5: デジタルRGB(入力4)の映像を取り込める。CONFIG 0x003A
 /// (`video_src`)を 1 にすると、TVP の代わりにデジタルRGB を RGBI4 で送る
 pub const CAP_DRGB: u16 = 1 << 5;
+/// ANNOUNCE caps bit6: ジャンボフレームで送れる(gw-v1.13.0 以降)。SUBSCRIBE の
+/// max_payload が `JUMBO_PAYLOAD` 以上なら、映像をその大きさで切って送る
+pub const CAP_JUMBO: u16 = 1 << 6;
+/// ジャンボフレームで頼む UDP ペイロードの上限(MTU 9000 − IP 20 − UDP 8)
+pub const JUMBO_PAYLOAD: u16 = 8972;
+/// これを超える UDP を受けたら、ジャンボフレームで届いている(標準 MTU の上限)
+pub const STD_PAYLOAD: usize = 1472;
+/// 受信バッファの大きさ(ジャンボを頼んでいるとき)。標準のときは 2048
+pub const MAX_DGRAM: usize = 9216;
 
 /// `count_px` 画素ぶんの中身のバイト数。未知の形式は None
 pub fn payload_len(pixfmt: u8, count_px: usize) -> Option<usize> {
@@ -613,18 +622,27 @@ pub const ANN_FLAG_STREAMING: u8 = 0x02;
 /// その送り先が、この ANNOUNCE の宛先。
 pub const ANN_FLAG_YOURS: u8 = 0x04;
 
-/// SUBSCRIBE(16B): 共通ヘッダ8B + 宛先MAC 6B + 予約2B。
+/// SUBSCRIBE(16B): 共通ヘッダ8B + 宛先MAC 6B + max_payload 2B。
 /// mac で宛先ボードを指名する(WILDCARD_MAC で全ボード)。
+/// max_payload は受けられる UDP ペイロードの最大(0 = 標準)。ジャンボフレームを
+/// 頼むときだけ `JUMBO_PAYLOAD` を入れる(古いゲートウェアは見ない)
 pub fn pack_subscribe(seq: u16, announce_only: bool, mac: &[u8; 6]) -> [u8; 16] {
-    pack_subscribe_flags(seq, if announce_only { 1 } else { 0 }, mac)
+    pack_subscribe_flags(seq, if announce_only { 1 } else { 0 }, mac, 0)
+}
+
+/// 送り先を自分に向ける SUBSCRIBE(奪う)。max_payload は `pack_subscribe` と同じ
+pub fn pack_take(seq: u16, mac: &[u8; 6], max_payload: u16) -> [u8; 16] {
+    pack_subscribe_flags(seq, 0, mac, max_payload)
 }
 
 /// 延長専用の SUBSCRIBE(RENEW)。奪われた後に出しても奪い返さない。
-pub fn pack_renew(seq: u16, mac: &[u8; 6]) -> [u8; 16] {
-    pack_subscribe_flags(seq, SUB_FLAG_RENEW, mac)
+/// ★**max_payload も毎回載せる。** ボードは送り先からの RENEW でも受け直すので、
+///   ジャンボの入切は次の延長(約2秒以内)で効く
+pub fn pack_renew(seq: u16, mac: &[u8; 6], max_payload: u16) -> [u8; 16] {
+    pack_subscribe_flags(seq, SUB_FLAG_RENEW, mac, max_payload)
 }
 
-fn pack_subscribe_flags(seq: u16, flags: u8, mac: &[u8; 6]) -> [u8; 16] {
+fn pack_subscribe_flags(seq: u16, flags: u8, mac: &[u8; 6], max_payload: u16) -> [u8; 16] {
     let mut p = [0u8; 16];
     p[0] = MAGIC;
     p[1] = VERSION;
@@ -632,6 +650,7 @@ fn pack_subscribe_flags(seq: u16, flags: u8, mac: &[u8; 6]) -> [u8; 16] {
     p[3] = flags;
     p[6..8].copy_from_slice(&seq.to_le_bytes());
     p[8..14].copy_from_slice(mac);
+    p[14..16].copy_from_slice(&max_payload.to_le_bytes());
     p
 }
 
@@ -718,7 +737,13 @@ mod tests {
         // ワイルドカードも parse できる形であること(受信側では自身は判定しないが)
         let w = pack_subscribe(0, false, &WILDCARD_MAC);
         assert_eq!(&w[8..14], &[0xFF; 6]);
-        assert_eq!(pack_renew(3, &mac)[3], SUB_FLAG_RENEW);
+        assert_eq!(pack_renew(3, &mac, 0)[3], SUB_FLAG_RENEW);
+        // 発見(ANNOUNCE_ONLY)は max_payload を載せない
+        assert_eq!(u16le(&p, 14), 0);
+        // ジャンボを頼むときは offset 14 に入る(リトルエンディアン)
+        assert_eq!(u16le(&pack_take(1, &mac, JUMBO_PAYLOAD), 14), JUMBO_PAYLOAD);
+        assert_eq!(u16le(&pack_renew(1, &mac, JUMBO_PAYLOAD), 14), JUMBO_PAYLOAD);
+        assert_eq!(pack_take(1, &mac, 0)[3], 0, "take は RENEW でも発見でもない");
     }
 
     #[test]

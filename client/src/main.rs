@@ -1548,6 +1548,11 @@ struct Session {
     tune_line_alt: bool,
     /// 間引きをフィールド単位にする(settings::Settings::frame_skip_fields)
     frame_skip_fields: bool,
+    /// ジャンボフレームで受ける(settings::Settings::jumbo)。受信スレッドへは
+    /// `Shared::jumbo_want` で渡す
+    jumbo: bool,
+    /// ジャンボが届かず、受信スレッドが標準に戻した(チェックも外した)。知らせを出す
+    jumbo_fell_back: bool,
     /// 取りこぼしが続いたので間引きを自動で 1/2 にしている(auto_skip.rs)。
     /// 自動では戻さない。手で間引きを変えると外れる。設定には保存しない
     auto_skipped: bool,
@@ -1904,6 +1909,8 @@ impl Session {
         // 受信(=再生器を開く)より前に保存した音量を入れる(開いた直後に 100% で鳴らさない)
         *shared.gain.lock().unwrap() = Some(if cfg.muted { 0.0 } else { cfg.volume });
         *shared.extra_dest.lock().unwrap() = valid_ipv4(&cfg.board_ip);
+        // 最初の SUBSCRIBE から頼めるように、受信スレッドを起こす前に入れる
+        shared.jumbo_want.store(cfg.jumbo, Ordering::Relaxed);
         let ctx = egui_ctx.clone();
         let rx_error = receiver::spawn(
             receiver::Config { port, bind: bind.clone(), subscribe_to: subscribe_to.clone(), target_mac, decay, interlace_decay, audio },
@@ -1937,6 +1944,8 @@ impl Session {
             tune_frame_skip: cfg.tune_frame_skip,
             tune_line_alt: false,
             frame_skip_fields: cfg.frame_skip_fields,
+            jumbo: cfg.jumbo,
+            jumbo_fell_back: false,
             auto_skipped: false,
             auto_skip: auto_skip::Detector::default(),
             ntsc_comb3d: cfg.ntsc_comb3d,
@@ -2536,6 +2545,7 @@ impl Session {
             tune_full_line: self.tune_full_line,
             tune_frame_skip: self.tune_frame_skip,
             frame_skip_fields: self.frame_skip_fields,
+            jumbo: self.jumbo,
             ntsc_comb3d: self.ntsc_comb3d,
             deint_mode: self.deint_mode,
             tune_phase: self.tune_phase,
@@ -8238,6 +8248,7 @@ impl Session {
         self.netcheck_modal(&ctx);
         self.netcheck_restart_modal(&ctx);
         self.clean_output(&ctx);
+        self.jumbo_sync();
         self.timing_window(&ctx);
 
         // ★**映像が来ている間は連続で描画する。**
