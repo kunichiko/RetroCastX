@@ -1039,6 +1039,14 @@ impl PaceMeter {
             self.ui_rate_hz);
     }
 
+    /// 直近の窓を空にする(診断の「リセット」)。最大値が古い引っかかりを
+    /// 引きずらないように
+    fn clear(&mut self) {
+        self.intervals_ms.clear();
+        self.ui_ms.clear();
+        self.upload_ms.clear();
+    }
+
     /// 新フレームを受け取った(= 中身が変わるpaint)
     fn on_new_frame(&mut self) {
         let now = std::time::Instant::now();
@@ -1847,6 +1855,8 @@ struct Session {
     netcheck_fix: Option<String>,
     /// 直したあとに調べ直す時刻(アダプタのリセットが終わるのを待つ)
     netcheck_recheck_at: Option<std::time::Instant>,
+    /// 診断の統計を最後にリセットした時刻(「リセットから何分」を出すため)
+    stats_reset_at: Option<std::time::Instant>,
 }
 
 impl Session {
@@ -2060,6 +2070,7 @@ impl Session {
             netcheck_restart_ask: false,
             netcheck_fix: None,
             netcheck_recheck_at: None,
+            stats_reset_at: None,
         };
         // ★起動時にも一度合わせる。設定に前回の系統が残っていても、
         //   復元した映像ソースと食い違ったままにしない。パネルを一度も開かなくても
