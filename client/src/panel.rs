@@ -1095,8 +1095,20 @@ impl Session {
         let small = |t: String| egui::RichText::new(t).size(11.0);
         let now = std::time::Instant::now();
         let recheck = self.jumbo_nic_recheck_at.is_some_and(|t| now >= t);
-        if self.jumbo_nic.is_none() || recheck {
-            let Some(addr) = self.board_addr_for_netcheck() else { return };
+        let due = self.jumbo_nic_tried_at
+            .map_or(true, |t| now.duration_since(t) >= std::time::Duration::from_secs(2));
+        if (self.jumbo_nic.is_none() && due) || recheck {
+            // ★**掴んでいるボードのアドレスで調べる。** 起動直後はボードの一覧が空で、
+            //   `board_addr_for_netcheck` は購読のブロードキャスト宛先を返す。その経路の
+            //   NIC はボードの NIC とは限らず(Wi-Fi など)、調べられないこともある
+            //   (実機で「直す」が出なかった、2026-12-12)
+            let claimed = *self.shared.claimed.lock().unwrap();
+            let Some(addr) = claimed
+                .and_then(|m| self.shared.boards.lock().unwrap().get(&m).map(|b| b.addr.clone()))
+            else {
+                return;
+            };
+            self.jumbo_nic_tried_at = Some(now);
             let j = netcheck::probe_jumbo(&addr);
             if recheck {
                 self.jumbo_nic_recheck_at = None;
@@ -1116,7 +1128,8 @@ impl Session {
                         Some("まだ有効になっていません(管理者で拒否した可能性)".into());
                 }
             }
-            self.jumbo_nic = Some(j);
+            // 調べられなかった結果は覚えない(2秒後に調べ直す)
+            self.jumbo_nic = (j != netcheck::Jumbo::Unknown).then_some(j);
         }
         if let Some(m) = &self.jumbo_nic_msg {
             ui.label(small(m.clone()).color(MUTED));

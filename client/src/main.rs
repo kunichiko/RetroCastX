@@ -1559,6 +1559,8 @@ struct Session {
     jumbo_nic_recheck_at: Option<std::time::Instant>,
     /// 「直す」の結果の知らせ
     jumbo_nic_msg: Option<String>,
+    /// 最後に NIC を調べた時刻(調べられなかったときに2秒ごとに調べ直すため)
+    jumbo_nic_tried_at: Option<std::time::Instant>,
     /// 取りこぼしが続いたので間引きを自動で 1/2 にしている(auto_skip.rs)。
     /// 自動では戻さない。手で間引きを変えると外れる。設定には保存しない
     auto_skipped: bool,
@@ -1955,6 +1957,7 @@ impl Session {
             jumbo_nic: None,
             jumbo_nic_recheck_at: None,
             jumbo_nic_msg: None,
+            jumbo_nic_tried_at: None,
             auto_skipped: false,
             auto_skip: auto_skip::Detector::default(),
             ntsc_comb3d: cfg.ntsc_comb3d,
