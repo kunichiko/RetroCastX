@@ -204,6 +204,9 @@ pub struct Settings {
     /// 2フィールドずつ(対モード。CONFIG 0x35 bit4)。フィールド単位は fps が
     /// 倍になる代わりに片方の極性しか届かず、織り込みが崩れる
     pub frame_skip_fields: bool,
+    /// ジャンボフレームで受ける(ボードが対応していれば SUBSCRIBE で頼む)。
+    /// 受け手の NIC と経路(ハブ)が対応している必要があるので既定は使わない
+    pub jumbo: bool,
     /// コンポジットの3次元コム。既定は使う(モバイルでは重くて追いつかないことがある)
     pub ntsc_comb3d: bool,
     /// インターレースの出し方(assembler::Deint)
@@ -526,6 +529,7 @@ impl Default for Settings {
             tune_full_line: false,
             tune_frame_skip: 0,
             frame_skip_fields: false,
+            jumbo: false,
             ntsc_comb3d: true,
             deint_mode: Default::default(),
             // 既定は D-SUB15 の汎用。配っている基板で一番多く使われる端子で、
@@ -751,6 +755,7 @@ impl Settings {
                 "tune_full_line" => s.tune_full_line = v == "true",
                 "tune_frame_skip" => { if let Ok(x) = v.parse::<u8>() { s.tune_frame_skip = x.min(7) } }
                 "frame_skip_fields" => s.frame_skip_fields = v == "true",
+                "jumbo" => s.jumbo = v == "true",
                 "ntsc_comb3d" => s.ntsc_comb3d = v != "false",
                 "deint_mode" => {
                     if let Some(d) = crate::assembler::Deint::from_key(v) { s.deint_mode = d }
@@ -1024,6 +1029,7 @@ impl Settings {
              tune_full_line = {}\n\
              tune_frame_skip = {}\n\
              frame_skip_fields = {}\n\
+             jumbo = {}\n\
              ntsc_comb3d = {}\n\
              deint_mode = {}\n\
              tube_time_based = {}\n\
@@ -1074,6 +1080,7 @@ impl Settings {
             self.tune_full_line,
             self.tune_frame_skip,
             self.frame_skip_fields,
+            self.jumbo,
             self.ntsc_comb3d,
             self.deint_mode.key(),
             self.tube_time_based,

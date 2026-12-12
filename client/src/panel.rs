@@ -996,6 +996,8 @@ impl Session {
                 "通信量は 伝送形式 × 間引き × 1行おき で決まります。\n\
                  間引き・1行おきはボードではなくこの Viewer の設定です。")
                 .size(11.0).color(MUTED));
+            ui.add_space(4.0);
+            self.jumbo_ui(ui);
         });
         ui.add_space(6.0);
         group(ui, "いまの通信", |ui| {
@@ -1020,6 +1022,74 @@ impl Session {
                                     満杯で捨てた数");
             }
         });
+    }
+
+    /// ジャンボフレームの入切と、いまの状態。
+    ///
+    /// ★**帯域は同じでもパケット数が半分以下になる。** 受け手の OS は1パケットごとに
+    ///   処理するので、毎秒のパケット数が多いと NIC が落とし始める PC がある
+    ///   (Windows 機で毎秒5〜6万から)。1ラインを1パケットに収めて数を減らす。
+    ///   受け手の NIC と経路(ハブ)が対応していないと届かないので既定はオフで、
+    ///   届かなければ受信スレッドが自動で標準に戻す(`receiver::jumbo_watch`)
+    fn jumbo_ui(&mut self, ui: &mut egui::Ui) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut on = self.jumbo;
+        if ui.checkbox(&mut on, "ジャンボフレームで受ける")
+            .on_hover_text(
+                "1ラインを1パケット(最大 9000 バイト)で受けて、毎秒のパケット数を\n\
+                 減らします。受けきれずに落とす PC で効きます。\n\
+                 この PC の NIC の MTU(ジャンボパケット)を 9000 にし、間のハブも\n\
+                 ジャンボフレームに対応している必要があります。届かなければ\n\
+                 自動で標準に戻します。")
+            .changed()
+        {
+            self.jumbo = on;
+            self.jumbo_fell_back = false;
+            self.shared.jumbo_want.store(on, Relaxed);
+            // 入れ直したら、前に失敗していても試し直す
+            self.shared.jumbo_failed.store(false, Relaxed);
+            self.shared.jumbo_max_seen.store(0, Relaxed);
+            // 延長を待たずにボードへ伝える
+            self.shared.jumbo_renew_now.store(true, Relaxed);
+            self.mark_settings_dirty();
+        }
+        let small = |t: String| egui::RichText::new(t).size(11.0);
+        if self.jumbo_fell_back {
+            ui.colored_label(theme::AMBER, small(
+                "届かなかったのでオフにしました。この PC の NIC の MTU と、\n\
+                 ハブがジャンボフレームに対応しているかを確かめてください".into()));
+        }
+        if !self.jumbo {
+            return;
+        }
+        let caps = self.shared.claimed.lock().unwrap()
+            .and_then(|m| self.shared.boards.lock().unwrap().get(&m).map(|b| b.caps));
+        if caps.is_some_and(|c| c & protocol::CAP_JUMBO == 0) {
+            ui.label(small("このボードのゲートウェアは対応していません\n\
+                            (gw-v1.13.0 以降が必要です)".into()).color(MUTED));
+        } else if self.shared.jumbo_active.load(Relaxed) {
+            let mx = self.shared.jumbo_max_seen.load(Relaxed);
+            ui.label(small(if mx > 0 {
+                format!("使用中(受けた最大 {mx} バイト)")
+            } else {
+                "頼んでいます(まだ大きなパケットは来ていません)".into()
+            }).color(MUTED));
+        }
+    }
+
+    /// 受信スレッドがジャンボを諦めていたら、設定のチェックも外す(毎フレーム呼ぶ)。
+    ///
+    /// ★**入ったままだと使っているように見える。** 通信ページを開いていなくても
+    ///   外し、保存もする(次に起動したときにまた試して落とさない)。外したことは
+    ///   通信ページに知らせ、入れ直せばもう一度試す
+    pub(crate) fn jumbo_sync(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.jumbo && self.shared.jumbo_failed.load(Relaxed) {
+            self.jumbo = false;
+            self.jumbo_fell_back = true;
+            self.shared.jumbo_want.store(false, Relaxed);
+            self.mark_settings_dirty();
+        }
     }
 
     /// ホームの「通信」の行の要約

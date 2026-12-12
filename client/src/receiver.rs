@@ -751,6 +751,28 @@ pub struct Shared {
     ///   UI 側で「押した時点の値」を引いて見せる手もあるが、それだとロス率の
     ///   警告や他のページの表示が累計のままになり、画面ごとに数字が食い違う
     pub stats_reset: AtomicBool,
+    /// UI →受信スレッド: ジャンボフレームを使いたい(設定)。ボードが対応していて
+    /// (caps bit6)、まだ失敗していなければ SUBSCRIBE で頼む
+    pub jumbo_want: AtomicBool,
+    /// 受信スレッド→UI: いまジャンボを頼んでいる
+    pub jumbo_active: AtomicBool,
+    /// 受信スレッド→UI: 頼んだのに届かないので標準に戻した。UI が設定を
+    /// 入れ直すまで頼まない
+    ///
+    /// ★**経路のどこかが対応していないと、大きなパケットは黙って全部捨てられる**
+    ///   (受け手の NIC の MTU、ハブ)。落ちた分は seq の飛び(lost)に出るので、
+    ///   頼んでいる間に大きく落ち続けたら戻す
+    pub jumbo_failed: AtomicBool,
+    /// 受信スレッド→UI: 受けた最大の UDP(標準 MTU を超えたものだけ記録)
+    pub jumbo_max_seen: AtomicU32,
+    /// 落ち続けている集計の回数(ジャンボを頼んでいる間だけ数える)
+    jumbo_bad: AtomicU32,
+    /// UI・集計 →受信スレッド: 頼む大きさが変わったので、延長を待たずにすぐ伝える
+    ///
+    /// ★**標準に戻すのを2秒ごとの延長に任せない。** 戻すと決めてからもボードは
+    ///   大きなパケットを送り続け、その間はすべて落ちる(実機で判定から戻るまで
+    ///   12秒かかり、その間に毎秒4〜5千個を落とした、2026-12-12)
+    pub jumbo_renew_now: AtomicBool,
     pub stop: AtomicBool,
     /// 音声再生の統計(再生器が無い場合は既定値のまま)
     pub audio: Mutex<Option<Arc<crate::audio::AudioStats>>>,
@@ -976,11 +998,18 @@ fn rx_thread(
         while let Ok(b) = free_rx.try_recv() {
             spare.push(b);
         }
-        let mut buf = spare.pop().unwrap_or_else(|| vec![0u8; 2048]);
+        // ★**大きなバッファはジャンボを頼んでいるときだけ。** キューは最大 16384 個
+        //   持てるので、常に 9KB にすると組立が詰まったとき 150MB 食う
+        let want = if stop.jumbo_active.load(Ordering::Relaxed) { proto::MAX_DGRAM } else { 2048 };
+        let mut buf = spare.pop().filter(|b| b.len() >= want)
+            .unwrap_or_else(|| vec![0u8; want]);
         match crate::nic::recv(&sock, &mut buf) {
             Ok((n, addr, ifindex)) => {
                 // 受け取った時刻。描画遅延の基準(latency.rs)。キューで待つ前に取る
                 let rx_t = Instant::now();
+                if n > proto::STD_PAYLOAD {
+                    stop.jumbo_max_seen.fetch_max(n as u32, Ordering::Relaxed);
+                }
                 // ★**音声はここで積む。** 組立スレッドへのキューは約0.34秒分あり、
                 //   組立が76ms止まるだけで(1パケットも失われていないのに)音声の
                 //   溜め(約80ms)が尽きる。パケット自体は組立側へも渡す
@@ -1327,6 +1356,9 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if shared.reconnect.swap(false, Ordering::Relaxed) {
                 link.connect(Instant::now());
             }
+            if shared.jumbo_renew_now.swap(false, Ordering::Relaxed) {
+                link.renew_now();
+            }
             let was_taken = link.state == crate::link::State::Taken;
             let (action, blank) = link.tick(Instant::now());
             if !was_taken && link.state == crate::link::State::Taken {
@@ -1337,10 +1369,11 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             }
             if let (Some(c), true) = (claim.as_ref(), action != crate::link::Action::None) {
                 let mac = c.mac;
+                let mp = jumbo_request(&shared, &mac);
                 let pkt = if action == crate::link::Action::Take {
-                    proto::pack_subscribe(sub_seq, false, &mac)
+                    proto::pack_take(sub_seq, &mac, mp)
                 } else {
-                    proto::pack_renew(sub_seq, &mac)
+                    proto::pack_renew(sub_seq, &mac, mp)
                 };
                 // ★**送信失敗を黙って捨てない。** 以前は `let _ =` で捨てていたので、
                 //   VPNで送れないときの症状が「何も映らない」だけになり、原因を
@@ -1920,6 +1953,48 @@ fn open_audio(
     player
 }
 
+/// SUBSCRIBE で頼む max_payload。設定がオンで、ボードが対応していて、まだ失敗して
+/// いなければジャンボ、それ以外は 0(標準)。頼んでいるかを UI 向けに残す
+fn jumbo_request(shared: &Shared, mac: &[u8; 6]) -> u16 {
+    let caps = shared.boards.lock().unwrap().get(mac).map_or(0, |b| b.caps);
+    let on = shared.jumbo_want.load(Ordering::Relaxed)
+        && !shared.jumbo_failed.load(Ordering::Relaxed)
+        && caps & proto::CAP_JUMBO != 0;
+    if shared.jumbo_active.swap(on, Ordering::Relaxed) != on {
+        shared.jumbo_bad.store(0, Ordering::Relaxed);
+    }
+    if on { proto::JUMBO_PAYLOAD } else { 0 }
+}
+
+/// ジャンボを頼んでいる間、集計ごとに落ち方を見て、落ち続けたら標準に戻す。
+///
+/// ★**1回の集計(0.5秒)の割合で判断しない。** 明るい場面の切り替わりなど、普段でも
+///   一瞬は落ちる。10% 以上落ちる集計が3回(約1.5秒)続いたら、経路が通していない
+///   とみなす。経路が大きなパケットを通さないと、横に広いラインはすべて消えるので
+///   割合は大きく出る
+fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
+    // 一度戻すと決めたら、ボードが標準に戻るまでの間にもう一度判定しない
+    if !shared.jumbo_active.load(Ordering::Relaxed)
+        || shared.jumbo_failed.load(Ordering::Relaxed)
+    {
+        return;
+    }
+    let total = lost_new + pkts_new;
+    if total < 500 {
+        return;   // 映像が止まっている・始まったばかり。判断しない
+    }
+    if lost_new * 10 >= total {
+        if shared.jumbo_bad.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
+            shared.jumbo_failed.store(true, Ordering::Relaxed);
+            shared.jumbo_renew_now.store(true, Ordering::Relaxed);
+            eprintln!("ジャンボフレームが届かないので標準に戻します \
+                       (直近 {lost_new} / {total} を落とした)");
+        }
+    } else {
+        shared.jumbo_bad.store(0, Ordering::Relaxed);
+    }
+}
+
 /// 累計のカウンタを 0 に戻す(診断の「リセット」)。
 ///
 /// ★**写しの側も一緒に 0 にする。** 毎秒の値(pps / lost_per_s)は「前回の写しとの差」で
@@ -1987,6 +2062,7 @@ fn tick_stats(
     //     OS の手前で落ちた分とこちらで捨てた分の合計。分けて出さないと、Viewer の中で
     //     落としたのか外で落ちたのか区別できない
     let lost_new = asm.stats.lost_packets.saturating_sub(stats.lost_packets);
+    jumbo_watch(shared, lost_new, asm.stats.packets.saturating_sub(stats.packets));
     let qdrops = shared.queue_drops.load(Ordering::Relaxed);
     if lost_new > 0 {
         eprintln!("[{:7}] lost +{lost_new}  qdrop +{}  ({:.0} pkt/s)  計 lost {} qdrop {qdrops}",
@@ -2369,5 +2445,87 @@ mod stats_reset_tests {
         let s = shared.stats.lock().unwrap();
         assert_eq!((s.packets, s.lost_packets), (500, 1));
         assert!(s.pps > 400.0 && s.lost_per_s > 0.5, "pps {} lost/s {}", s.pps, s.lost_per_s);
+    }
+}
+
+#[cfg(test)]
+mod jumbo_tests {
+    use super::*;
+
+    /// 集計を1回進める(0.5秒経ったことにする)。packets / lost は累計で渡す
+    fn tick(shared: &Shared, asm: &mut FrameAssembler, packets: u64, lost: u64) {
+        asm.stats.packets = packets;
+        asm.stats.lost_packets = lost;
+        let (noise, abox, tune, weave) = (NoiseMeter::default(), ActiveBox::default(),
+                                          TuneMeter::default(), WeaveMeter::default());
+        let (mut bytes, mut frames, mut w, mut wmax) = (0u64, 0u32, 0u64, 0u64);
+        let mut last = Instant::now() - Duration::from_secs(1);
+        tick_stats(shared, asm, &noise, &abox, &tune, &weave, &mut last,
+                   &mut bytes, &mut frames, &mut w, &mut wmax);
+    }
+
+    /// ★**ジャンボを頼んだのに落ち続けたら標準に戻す。** 実際の集計 `tick_stats` を
+    ///   通して、10% 以上落ちる集計が3回続いたら諦めること、途中で落ちなくなれば
+    ///   数え直すこと、頼んでいないときは何もしないことを見る。
+    #[test]
+    fn falls_back_when_jumbo_keeps_losing() {
+        let shared = Shared::default();
+        let mut asm = FrameAssembler::new();
+        let (mut p, mut l) = (0u64, 0u64);
+        let mut step = |asm: &mut FrameAssembler, dp: u64, dl: u64| {
+            p += dp;
+            l += dl;
+            tick(&shared, asm, p, l);
+        };
+        // 頼んでいない間は、どれだけ落ちても触らない
+        for _ in 0..5 {
+            step(&mut asm, 10_000, 5_000);
+        }
+        assert!(!shared.jumbo_failed.load(Ordering::Relaxed));
+
+        shared.jumbo_active.store(true, Ordering::Relaxed);
+        // 2回落ちて、1回持ち直す → 数え直し
+        step(&mut asm, 10_000, 5_000);
+        step(&mut asm, 10_000, 5_000);
+        step(&mut asm, 10_000, 10);
+        step(&mut asm, 10_000, 5_000);
+        step(&mut asm, 10_000, 5_000);
+        assert!(!shared.jumbo_failed.load(Ordering::Relaxed), "続いていないのに諦めた");
+        // 3回続けて落ちる → 標準に戻す
+        step(&mut asm, 10_000, 5_000);
+        assert!(shared.jumbo_failed.load(Ordering::Relaxed), "落ち続けても戻さない");
+    }
+
+    /// 映像が止まっている(数が少ない)集計では判断しない
+    #[test]
+    fn ignores_tiny_intervals() {
+        let shared = Shared::default();
+        shared.jumbo_active.store(true, Ordering::Relaxed);
+        let mut asm = FrameAssembler::new();
+        for k in 1..=10u64 {
+            tick(&shared, &mut asm, 100 * k, 100 * k);
+        }
+        assert!(!shared.jumbo_failed.load(Ordering::Relaxed));
+    }
+
+    /// 頼むかどうか: 設定・ボードの対応・失敗済みの3つで決まる
+    #[test]
+    fn requests_jumbo_only_when_board_supports_it() {
+        let shared = Shared::default();
+        let mac = [2, 0x52, 0x43, 0x58, 0, 1];
+        shared.boards.lock().unwrap().insert(mac, BoardInfo {
+            addr: "192.168.10.50".into(), name: "test".into(), mac,
+            fw_version: 0, caps: proto::CAP_JUMBO, last_seen: Instant::now(),
+        });
+        assert_eq!(jumbo_request(&shared, &mac), 0, "設定がオフなのに頼んだ");
+        shared.jumbo_want.store(true, Ordering::Relaxed);
+        assert_eq!(jumbo_request(&shared, &mac), proto::JUMBO_PAYLOAD);
+        assert!(shared.jumbo_active.load(Ordering::Relaxed));
+        shared.jumbo_failed.store(true, Ordering::Relaxed);
+        assert_eq!(jumbo_request(&shared, &mac), 0, "失敗済みなのに頼んだ");
+        shared.jumbo_failed.store(false, Ordering::Relaxed);
+        shared.boards.lock().unwrap().get_mut(&mac).unwrap().caps = 0;
+        assert_eq!(jumbo_request(&shared, &mac), 0, "古いゲートウェアに頼んだ");
+        assert!(!shared.jumbo_active.load(Ordering::Relaxed));
     }
 }

@@ -160,6 +160,12 @@ impl Link {
         self.take_pending = true;
     }
 
+    /// 次の `tick` で延長(RENEW)を出させる。購読の中身(max_payload)を変えたときに、
+    /// 2秒ごとの延長を待たずにボードへ伝えるため
+    pub fn renew_now(&mut self) {
+        self.last_send = None;
+    }
+
     /// 毎周呼ぶ。戻り値の .1 が true なら画面を消す。
     pub fn tick(&mut self, now: Instant) -> (Action, bool) {
         if self.suspect.is_some_and(|t| now.duration_since(t) >= TAKEN_CONFIRM) {
