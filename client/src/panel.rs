@@ -1253,6 +1253,11 @@ impl Session {
             }
         }
         theme::kv(ui, "rate", format!("{:.1} fps  {:.1} Mbps", s.fps, s.mbps));
+        // ★**帯域より毎秒のパケット数が効く。** 受け手の OS は1パケットごとに処理するので、
+        //   同じ Mbps でもラインが2パケットに割れると倍になる(オーバーサンプリングや
+        //   RGB888 で横幅が 1 パケットに収まらないとき)。Windows 機で毎秒6万パケットを
+        //   超えると NIC が落とし始めた(2026-12-12)ので、目安として並べる
+        theme::kv(ui, "pkt/s", format!("{:.0}", s.pps));
         // 自動の間引きはどのページでも上の帯に出す(`banners`)
         if self.show_advanced {
             theme::kv(ui, "frames", format!("{}", s.frames));
