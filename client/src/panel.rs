@@ -174,6 +174,18 @@ fn band_led(ui: &mut egui::Ui, khz: u32, on: bool) {
            egui::FontId::monospace(11.0), text);
 }
 
+/// ジャンボフレームが届かなかったときの、MTU の変え方の案内(Windows は「直す」がある)
+#[cfg(target_os = "macos")]
+const MTU_HINT: &str =
+    "Mac は「システム設定 › ネットワーク › Ethernet › 詳細… › ハードウェア」で\n\
+     「構成」を「手動」にし、MTU を「ジャンボ(9000)」にします";
+#[cfg(target_os = "linux")]
+const MTU_HINT: &str =
+    "Linux は `sudo ip link set dev <NIC 名> mtu 9000` で MTU を 9000 にします\n\
+     (再起動で元に戻ります。残すにはネットワークの設定で MTU を 9000 に)";
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+const MTU_HINT: &str = "この PC の NIC の MTU を 9000 にしてください";
+
 impl Session {
     /// パネルの中身すべて。スクロール領域の中から呼ばれる
     /// パネル全体。上(ナビゲーション・状態・警告)と下(キーの案内)は固定し、
@@ -1033,6 +1045,11 @@ impl Session {
     ///   届かなければ受信スレッドが自動で標準に戻す(`receiver::jumbo_watch`)
     fn jumbo_ui(&mut self, ui: &mut egui::Ui) {
         use std::sync::atomic::Ordering::Relaxed;
+        // ★**モバイルには出さない。** スマホ・タブレットの Wi-Fi はジャンボフレームを
+        //   通さないので、入れても必ず届かずにオフになる(頼むのも受信スレッドで止める)
+        if MOBILE {
+            return;
+        }
         let mut on = self.jumbo;
         if ui.checkbox(&mut on, "ジャンボフレームで受ける")
             .on_hover_text(
@@ -1239,10 +1256,9 @@ impl Session {
                 ui.colored_label(theme::AMBER, small(
                     "この PC の NIC はジャンボパケットに対応していません".into()));
             }
+            // Windows 以外は NIC を調べられないので、MTU の変え方だけ案内する
             _ if !cfg!(windows) && self.jumbo_fell_back => {
-                ui.label(small("Mac は「システム設定 › ネットワーク › Ethernet › 詳細 ›\n\
-                                ハードウェア」で MTU を「ジャンボ(9000)」にします".into())
-                         .color(MUTED));
+                ui.label(small(MTU_HINT.into()).color(MUTED));
             }
             _ => {}
         }

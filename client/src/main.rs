@@ -1922,7 +1922,8 @@ impl Session {
         *shared.gain.lock().unwrap() = Some(if cfg.muted { 0.0 } else { cfg.volume });
         *shared.extra_dest.lock().unwrap() = valid_ipv4(&cfg.board_ip);
         // 最初の SUBSCRIBE から頼めるように、受信スレッドを起こす前に入れる
-        shared.jumbo_want.store(cfg.jumbo, Ordering::Relaxed);
+        // モバイルは頼まない(Wi-Fi はジャンボを通さない。設定に残っていても)
+        shared.jumbo_want.store(cfg.jumbo && !MOBILE, Ordering::Relaxed);
         let ctx = egui_ctx.clone();
         let rx_error = receiver::spawn(
             receiver::Config { port, bind: bind.clone(), subscribe_to: subscribe_to.clone(), target_mac, decay, interlace_decay, audio },
