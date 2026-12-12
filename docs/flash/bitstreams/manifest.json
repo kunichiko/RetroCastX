@@ -1,6 +1,12 @@
 {
   "bitstreams": [
     {
+      "name": "v1.12.0",
+      "file": "retrocastx_v1.12.0.bit",
+      "date": "2026-12-12",
+      "note": "gw-v1.12.0: seq を購読者へのパケットでだけ進め、見かけの lost を無くす\n\n- 共通ヘッダの seq を、購読者(映像の送り先)へのパケットでだけ進めるようにした。\n  これまでは発見の問いかけへの ANNOUNCE や、別のソケット・別の機械からの CONFIG\n  への応答でも進んでいたので、何も落としていないのに Viewer の lost が毎秒数個\n  増えていた(Viewer 1台でも約5/s、LAN に Viewer が増えるとさらに増える)(#131)\n\n★どの版の Viewer とも組めます。古いゲートウェアでは、これまでどおり見かけの\n  lost が出ます。\n\n\n---\nビルド: seed 6 / oss-cad-suite 2026-09-03 / litex 93c8d230e"
+    },
+    {
       "name": "v1.11.0",
       "file": "retrocastx_v1.11.0.bit",
       "date": "2026-12-07",
