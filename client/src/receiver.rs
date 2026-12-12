@@ -744,6 +744,13 @@ pub struct Shared {
     pub link: Mutex<crate::link::State>,
     /// UI →受信スレッド: 「接続」が押された。奪われていても奪い返す。
     pub reconnect: AtomicBool,
+    /// UI →受信スレッド: 診断の「リセット」が押された。累計のカウンタ
+    /// (pkts / lost / queue drops / frames など)を 0 に戻す。
+    ///
+    /// ★**カウンタは受信スレッドが持っているので、受信スレッドに戻させる。**
+    ///   UI 側で「押した時点の値」を引いて見せる手もあるが、それだとロス率の
+    ///   警告や他のページの表示が累計のままになり、画面ごとに数字が食い違う
+    pub stats_reset: AtomicBool,
     pub stop: AtomicBool,
     /// 音声再生の統計(再生器が無い場合は既定値のまま)
     pub audio: Mutex<Option<Arc<crate::audio::AudioStats>>>,
@@ -1628,7 +1635,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 v
             }
             Err(_) => {
-                tick_stats(&shared, &asm, &noise, &abox, &tune, &weave, &mut last_report,
+                tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
                    &mut bytes_since, &mut frames_since,
                    &mut publish_wait_us, &mut publish_wait_max_us);
                 continue;
@@ -1868,7 +1875,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         // 受信スレッドが終了していて送れなくても、単に落とすだけで害はない。
         let _ = free_tx.send(buf);
 
-        tick_stats(&shared, &asm, &noise, &abox, &tune, &weave, &mut last_report,
+        tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
                    &mut bytes_since, &mut frames_since,
                    &mut publish_wait_us, &mut publish_wait_max_us);
     }
@@ -1913,9 +1920,27 @@ fn open_audio(
     player
 }
 
+/// 累計のカウンタを 0 に戻す(診断の「リセット」)。
+///
+/// ★**写しの側も一緒に 0 にする。** 毎秒の値(pps / lost_per_s)は「前回の写しとの差」で
+///   出しているので、組立の側だけ戻すと次の集計が負になり(saturating_sub で 0)、
+///   1回ぶん 0pps と出る
+fn reset_counters(shared: &Shared, asm: &mut FrameAssembler) {
+    asm.stats = crate::assembler::Stats::default();
+    shared.queue_drops.store(0, Ordering::Relaxed);
+    let mut s = shared.stats.lock().unwrap();
+    s.packets = 0;
+    s.lost_packets = 0;
+    s.queue_drops = 0;
+    s.orphan_lines = 0;
+    s.frames = 0;
+    s.decode_skipped = 0;
+    s.lost_per_s = 0.0;
+}
+
 fn tick_stats(
     shared: &Shared,
-    asm: &FrameAssembler,
+    asm: &mut FrameAssembler,
     noise: &NoiseMeter,
     abox: &ActiveBox,
     tune: &TuneMeter,
@@ -1926,6 +1951,9 @@ fn tick_stats(
     publish_wait_us: &mut u64,
     publish_wait_max_us: &mut u64,
 ) {
+    if shared.stats_reset.swap(false, Ordering::Relaxed) {
+        reset_counters(shared, asm);
+    }
     let dt = last_report.elapsed();
     if dt < Duration::from_millis(500) {
         return;
@@ -2279,5 +2307,52 @@ mod rx_audio_tests {
 
         shared.stop.store(true, Ordering::Relaxed);
         th.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stats_reset_tests {
+    use super::*;
+
+    /// 実際の集計 `tick_stats` を回し、リセットが**集計の間隔(500ms)を待たずに**
+    /// 効くこと、写しのカウンタも 0 になり、その後の毎秒の値がリセット後の差から
+    /// 出ることを見る。
+    #[test]
+    fn reset_zeroes_counters_through_tick_stats() {
+        let shared = Shared::default();
+        let mut asm = FrameAssembler::new();
+        asm.stats.packets = 1_000_000;
+        asm.stats.lost_packets = 2_000;
+        asm.stats.frames = 300;
+        shared.queue_drops.store(7, Ordering::Relaxed);
+        let (noise, abox, tune, weave) = (NoiseMeter::default(), ActiveBox::default(),
+                                          TuneMeter::default(), WeaveMeter::default());
+        let (mut bytes, mut frames, mut w, mut wmax) = (0u64, 0u32, 0u64, 0u64);
+        let mut last = Instant::now() - Duration::from_secs(1);
+        tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last,
+                   &mut bytes, &mut frames, &mut w, &mut wmax);
+        assert_eq!(shared.stats.lock().unwrap().lost_packets, 2_000);
+
+        shared.stats_reset.store(true, Ordering::Relaxed);
+        // 直前に集計したばかり(500ms 未満)でもリセットは効く
+        tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last,
+                   &mut bytes, &mut frames, &mut w, &mut wmax);
+        assert!(!shared.stats_reset.load(Ordering::Relaxed), "要求が下りていない");
+        assert_eq!((asm.stats.packets, asm.stats.lost_packets, asm.stats.frames), (0, 0, 0));
+        assert_eq!(shared.queue_drops.load(Ordering::Relaxed), 0);
+        {
+            let s = shared.stats.lock().unwrap();
+            assert_eq!((s.packets, s.lost_packets, s.queue_drops, s.frames), (0, 0, 0, 0));
+        }
+
+        // リセット後に届いた分だけが数えられ、毎秒の値もその差から出る
+        asm.stats.packets = 500;
+        asm.stats.lost_packets = 1;
+        last = Instant::now() - Duration::from_secs(1);
+        tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last,
+                   &mut bytes, &mut frames, &mut w, &mut wmax);
+        let s = shared.stats.lock().unwrap();
+        assert_eq!((s.packets, s.lost_packets), (500, 1));
+        assert!(s.pps > 400.0 && s.lost_per_s > 0.5, "pps {} lost/s {}", s.pps, s.lost_per_s);
     }
 }

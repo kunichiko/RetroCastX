@@ -1174,8 +1174,32 @@ impl Session {
         }
     }
 
+    /// 診断の累計を 0 からやり直す。カウンタは受信スレッドが持っているので、
+    /// 要求を置いて受信スレッドに戻させる(`Shared::stats_reset`)
+    fn reset_stats(&mut self) {
+        self.shared.stats_reset.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.shared.rtt.lock().unwrap().reset();
+        self.pace.clear();
+        self.stats_reset_at = Some(std::time::Instant::now());
+    }
+
     /// 受信・表示・復調の統計(旧パネルの Stats 節)
     fn diag_stats_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.small_button("リセット")
+                .on_hover_text(
+                    "パケット数・ロスト・往復時間などの集計を 0 からやり直します。\n\
+                     NIC の設定を変えたあとや、ケーブルを替えたあとに、\n\
+                     その後も落ちているかを見るのに使います")
+                .clicked()
+            {
+                self.reset_stats();
+            }
+            if let Some(t) = self.stats_reset_at {
+                let sec = t.elapsed().as_secs();
+                ui.weak(format!("リセットから {}:{:02}", sec / 60, sec % 60));
+            }
+        });
         if self.show_advanced {
             ui.label(if self.no_vsync { "present: no-vsync" } else { "present: vsync (FIFO)" });
         }
