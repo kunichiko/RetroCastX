@@ -2573,6 +2573,13 @@ class RetroCastXStream(SoCMini):
                 # ポートごとのフレーム数(8bit で一周)
                 #   [7:0] LAN0 受信 / [15:8] LAN1 受信 / [23:16] LAN0 送信 / [31:24] LAN1 送信
                 0x4F: dual.frame_counts,
+                # 送信で捨てたフレームの数(送り先のポートが止まっていると判断した分)。
+                # seq は進むので Viewer には lost に見える。外で落ちたのかと分けるため
+                0xB0: dual.drop_count,
+                # ポートごとに「RXC が止まった」「リンクが落ちた」と判断した回数
+                #   [15:0] LAN0 / [31:16] LAN1
+                0xB1: dual.txok_falls,
+                0xB2: dual.link_falls,
                 # 状態LEDの状態(0=赤 1=橙 2=青)
                 0x95: self.led_status.state,
                 # 表示遅延の計測(retrocastx_latency.py 冒頭)
