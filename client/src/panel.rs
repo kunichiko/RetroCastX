@@ -1225,6 +1225,9 @@ impl Session {
                         .clicked()
                     {
                         self.jumbo_nic_msg = None;
+                        // 直しているあいだ「届かなかったのでオフにしました」を出したままに
+                        // しない(直したら有効にしてチェックも入れる)
+                        self.jumbo_fell_back = false;
                         self.start_jumbo_fix(cmd.clone(), true);
                     }
                     if ui.small_button("コマンドをコピー").clicked() {
