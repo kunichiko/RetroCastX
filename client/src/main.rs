@@ -6222,23 +6222,23 @@ impl Session {
                            ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32));
             }
             // ★**既定が画面から分からないので、その場で戻せるようにする。**
-            //   粗ゲインを、いまの機種の入力設定の値へ戻す。送った値が
+            //   細ゲインと粗ゲインを、いまの機種の入力設定の値へ戻す。送った値が
             //   プロファイルと同じになるので、機種ごとに覚えた上書き(reg_overrides)も
             //   remember_user_regs が消す。既定と同じなら押せない。
-            //
-            // ★**細ゲインは戻さない。** 細ゲインは基板ごとの校正値で、プロファイルの
-            //   値は別の基板で合わせたもの。最初は両方を戻していたため、実機で校正した
-            //   細ゲイン(R/G/B=92/98/98)が X68000 の既定 64/61/57 に上書きされた
-            //   (2026-12-13)。粗ゲインを試して戻す、という用途には粗ゲインだけでよい。
             let gain_def: Vec<(u16, u32)> = self.regs_profile()
                 .map(|p| self.input_regs_for_board(p))
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|(k, _)| matches!(*k,
-                    protocol::CFG_KEY_COARSE_GAIN_GB | protocol::CFG_KEY_COARSE_GAIN_R))
+                    protocol::CFG_KEY_GAIN_R | protocol::CFG_KEY_GAIN_G
+                    | protocol::CFG_KEY_GAIN_B | protocol::CFG_KEY_COARSE_GAIN_GB
+                    | protocol::CFG_KEY_COARSE_GAIN_R))
                 .collect();
             let cur = |k: u16| -> u32 {
                 match k {
+                    protocol::CFG_KEY_GAIN_R => self.tune_gain_r as u32,
+                    protocol::CFG_KEY_GAIN_G => self.tune_gain_g as u32,
+                    protocol::CFG_KEY_GAIN_B => self.tune_gain_b as u32,
                     protocol::CFG_KEY_COARSE_GAIN_GB =>
                         ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32,
                     // 1Ch の上位4bitは Reserved。比べるのは N だけ
@@ -6249,9 +6249,8 @@ impl Session {
                 if k == protocol::CFG_KEY_COARSE_GAIN_R { cur(k) != v & 0xF } else { cur(k) != v }
             });
             if !gain_def.is_empty() {
-                if ui.add_enabled(differs, egui::Button::new("粗ゲインを既定に戻す"))
-                    .on_hover_text("粗ゲインを、この機種の入力設定の値に戻します。\n\
-                                    細ゲイン(基板ごとの校正値)はそのままです")
+                if ui.add_enabled(differs, egui::Button::new("ゲインを既定に戻す"))
+                    .on_hover_text("細ゲインと粗ゲインを、この機種の入力設定の値に戻します")
                     .clicked()
                 {
                     for (k, v) in gain_def {
