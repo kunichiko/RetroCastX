@@ -1136,6 +1136,9 @@ impl Session {
                     ui.label(small("NIC を設定しています…".into()).color(MUTED));
                     return;
                 }
+                if !j.can_fix() {
+                    return;
+                }
                 let cmd = j.fix_command();
                 ui.horizontal(|ui| {
                     if ui.small_button("直す(管理者)")
