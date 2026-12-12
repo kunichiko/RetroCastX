@@ -166,7 +166,8 @@ def sys_tx(dut, sched, accepted):
             yield
             t += 1
             while not (yield snk.ready):
-                assert t < at + 2000, "送信路が詰まった(%d サイクル目から)" % at
+                # PHY は 1Gbps(1バイト 8ns)で吐き出すので、長いフレームほど時間が要る
+                assert t < at + 2000 + 2 * len(frame), "送信路が詰まった(%d サイクル目から)" % at
                 yield
                 t += 1
         yield snk.valid.eq(0)
@@ -218,8 +219,10 @@ def main():
         (3500, tx_frame(PEER_A, b"toA2"), 0b01),   # LAN1 が止まっている → LAN0
         (3800, tx_frame(PEER_A, b"toA3"), 0b00),   # 両方止まっている → 捨てる
         (4100, tx_frame(PEER_B, b"toB2"), 0b11),   # 止まらずに次も通る → LAN0
+        # ジャンボフレーム(9014 バイト)も壊さずに通る → LAN0
+        (4400, eth(PEER_B, my, 0x0800, b"toJ1" + bytes(range(256)) * 35), 0b11),
     ]
-    N_SYS = 5200
+    N_SYS = 9000
     rx_out, tx_out, accepted, diag = [], [[], []], [], []
     gens = {
         "sys": [sys_rx(dut, rx_out, N_SYS), sys_tx(dut, tx_sched, accepted),
@@ -245,8 +248,14 @@ def main():
     print("4) LAN0 へ: %s" % [t.decode() for t in t0])
     print("   LAN1 へ: %s" % [t.decode() for t in t1])
     assert t1 == [b"toX0", b"toA1"], "LAN1 に出たもの: %s" % t1
-    assert t0 == [b"toB1", b"toD1", b"toE1", b"toC1", b"toA2", b"toB2"], \
+    assert t0 == [b"toB1", b"toD1", b"toE1", b"toC1", b"toA2", b"toB2", b"toJ1"], \
         "LAN0 に出たもの: %s" % t0
+    jumbo = payload_of(tx_out[0][-1])
+    want = b"toJ1" + bytes(range(256)) * 35
+    # sys_tx が4バイト境界まで詰めた分(2バイト)が後ろに付くので、その手前までを比べる
+    assert jumbo[14:14 + len(want)] == want, \
+        "ジャンボフレームの中身が壊れた(%d バイト)" % len(jumbo)
+    print("   ジャンボフレーム: %d バイト(FCS 込みで壊れずに出た)" % (len(jumbo) + 4))
     # 7) 捨てても共有の送信路は止まらない(最後の送信まで受け付けた)
     assert len(accepted) == len(tx_sched), "送信が途中で止まった"
     for w in tx_out[0] + tx_out[1]:

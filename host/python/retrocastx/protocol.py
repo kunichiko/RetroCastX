@@ -210,6 +210,9 @@ CAP_FRAME_CLOCKS = 1 << 3
 CAP_PHOTO_LAT = 1 << 4
 # caps bit5: デジタルRGB(入力4)の映像を取り込める(CONFIG 0x003A)
 CAP_DRGB = 1 << 5
+# caps bit6: ジャンボフレームで送れる。SUBSCRIBE の max_payload がボードのジャンボの
+# 大きさ(8972)以上なら、映像をその大きさで切る(gw-v1.13.0 以降)
+CAP_JUMBO = 1 << 6
 
 BYTES_PER_PX = {PIXFMT_RGB888: 3, PIXFMT_RGB555: 2, PIXFMT_RGB565: 2,
                 PIXFMT_YC8: 2, PIXFMT_YCC422: 2, PIXFMT_CVBS8: 1}
@@ -229,7 +232,7 @@ _MODE_TAIL = struct.Struct("<IHHI")       # frame_clocks, frame_lines, frame_vsy
                                           # (caps bit3。無いボードの MODE はここで終わる)
 _INFO = struct.Struct("<6s4sHHH16s")      # mac, ip, udp_port, fw_version, caps, name
 _AUDIO = struct.Struct("<BBHII")          # source, format, nsamples, rate_hz, timestamp
-_SUB = struct.Struct("<6s2x")             # 宛先mac + 予約2B
+_SUB = struct.Struct("<6sH")              # 宛先mac + 受けられる UDP ペイロードの最大(0=標準)
 _CONFIG = struct.Struct("<6s2xBBHI")      # 宛先mac(応答時=ボード自身), 予約2B,
                                           # target, op, key, value
 
@@ -395,7 +398,8 @@ ANN_FLAG_YOURS = 0x04          # その送り先が、この ANNOUNCE の宛先
 
 
 def pack_subscribe(seq: int, announce_only: bool = False,
-                   mac: bytes = WILDCARD_MAC, renew: bool = False) -> bytes:
+                   mac: bytes = WILDCARD_MAC, renew: bool = False,
+                   max_payload: int = 0) -> bytes:
     """アプリ→ボード。ブロードキャスト可。
 
     macで宛先ボードを指名する(WILDCARD_MACで全ボード)。一致したボードは
@@ -403,11 +407,14 @@ def pack_subscribe(seq: int, announce_only: bool = False,
     以後の映像ストリームの送り先もこのパケットの送信元に切り替える。
     ワイルドカードでの本購読は単一ボードLAN専用(全ボードがストリームを向けてくる)。
     renew=True は延長専用で、送信元がいまの送り先のときだけ効く(奪わない)。
+    max_payload は受けられる UDP ペイロードの最大(0 = 標準の 1472)。ボードが
+    ジャンボフレームに対応していて(caps bit6)、この値がボードのジャンボの大きさ
+    以上なら、映像をその大きさで切って送る。
     """
     flags = (SUB_FLAG_ANNOUNCE_ONLY if announce_only else 0) | \
         (SUB_FLAG_RENEW if renew else 0)
     return (_COMMON.pack(MAGIC, VERSION, TYPE_SUBSCRIBE, flags, 0, seq & 0xFFFF)
-            + _SUB.pack(mac))
+            + _SUB.pack(mac, max_payload & 0xFFFF))
 
 
 def pack_line(frame: int, seq: int, line: int, offset_px: int, pixfmt: int,
@@ -475,7 +482,7 @@ def parse(datagram: bytes) -> Tuple[int, object]:
     if ptype == TYPE_SUBSCRIBE:
         if len(body) < SUB_SIZE:
             raise ValueError("short SUBSCRIBE packet")
-        (mac,) = _SUB.unpack_from(body, 0)
+        (mac, _max_payload) = _SUB.unpack_from(body, 0)
         return ptype, Subscribe(seq, flags, mac)
     raise ValueError("unknown packet type %d" % ptype)
 
