@@ -1817,12 +1817,25 @@ class RetroCastXStreamer(LiteXModule):
             # なることが構造的に保証される。
             fsm.act("LSUB", *line_sub, NextState("LPREP"))
             fsm.act("LPREP", *line_prep, NextState("SEND"))
+        # ★**seq は購読者(いまの映像の送り先)へのパケットでだけ進める。**
+        #   以前は宛先に関係なく1つずつ進めていたので、発見の問いかけへの ANNOUNCE や
+        #   別のソケット・別の機械からの CONFIG への応答も seq を消費し、映像を受ける
+        #   Viewer には「落とした」に見えた。1台の Viewer でもランチャーの発見・LED の
+        #   確認・NIC ごとの問い合わせが別ソケットから出るので、何も落としていないのに
+        #   lost が毎秒5個前後(LAN に他の Viewer がいるとさらに増える)出ていた
+        #   (実測 2026-12-12、Mac でキャプチャして全数の行き先を割り振った)。
+        #   購読者以外へのパケットはいまの seq をそのまま載せる(進めない)。
+        # ★**比較は1段レジスタに落とす。** 宛先は IDLE→SEND で決まり、seq を進める
+        #   最終ワード(最短でも6ワード目)まで変わらないので1クロック遅れで足りる。
+        #   48bit の比較を seq の加算に直結させない
+        to_sub = Signal()
+        self.sync += to_sub.eq(sub_valid & (dst_ip == sub_ip) & (dst_port == sub_port))
         fsm.act("SEND",
             sink.valid.eq(1),
             sink.last.eq(word_idx == nwords - 1),
             If(sink.ready,
                 If(word_idx == nwords - 1,
-                    NextValue(seq, seq + 1),
+                    If(to_sub, NextValue(seq, seq + 1)),
                     NextValue(word_idx, 0),
                     If((ptype == _T_LINE) & ~frag_last,
                         # 同一ラインの次断片へ(宛先/種別は不変)。最終ワードも

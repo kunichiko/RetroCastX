@@ -17,6 +17,7 @@ D) 送り先の後勝ち(RENEW):
 E) ANNOUNCE の「あなた宛」と宛先の食い違い:
    - 別の Viewer の発見の問いかけが送出中に挟まっても、送り先へ届く ANNOUNCE は
      必ず「あなた宛」、それ以外へ届くものは必ず「あなた宛でない」
+   - 送り先に届く seq は飛ばない(購読者以外へのパケットは seq を消費しない)
 B) インターレース:
    - MODE mflags bit0、vactive=フルフレーム行数
    - frame=フィールド毎+1、FIELD_ODD=フィールド極性、行番号の偶奇=極性
@@ -375,7 +376,11 @@ def scenario_c():
         if ptype == proto.TYPE_CONFIG:
             assert (ip, port) == CONFIGURER, "CONFIG reply to wrong sender"
             replies.append((start, pkt))
-        asm.feed(payload)
+        # ★**購読者に届くものだけを組み立てに渡す**(Viewer の映像用ソケットと同じ)。
+        #   以前は全部を渡していたので、別の送り元への CONFIG 応答が seq を消費しても
+        #   飛びにならず、実機で出ていた見かけの lost を見逃していた
+        if (ip, port) == SUBSCRIBER:
+            asm.feed(payload)
 
     # AUDIOパケットの構造とペイロード連続性(FIFO経由でサンプル欠落なし)
     for k in range(4):
@@ -520,8 +525,15 @@ def scenario_e():
     bad_b = [hex(f) for f in to_b if f & proto.ANN_FLAG_YOURS]
     assert not bad_a, "owner got NOT-yours ANNOUNCE %d/%d" % (len(bad_a), len(to_a))
     assert not bad_b, "prober got YOURS ANNOUNCE %d/%d" % (len(bad_b), len(to_b))
+    # ★**送り先に届く seq は飛ばない。** 別の Viewer への ANNOUNCE が挟まっても
+    #   seq を消費しないこと(以前は消費していて、送り先には「落とした」に見えた)
+    seqs = [proto.parse(p)[1].seq for _, ip, port, p in datagrams
+            if (ip, port) == VIEWER_A]
+    gaps = sum(((b - a) & 0xFFFF) - 1 for a, b in zip(seqs, seqs[1:]))
+    assert len(seqs) > 100 and gaps == 0, \
+        "seq gaps seen by the owner: %d in %d pkts" % (gaps, len(seqs))
     print("E(announce flags): OK — YOURS matches the destination "
-          "(%d to owner, %d to prober)" % (len(to_a), len(to_b)))
+          "(%d to owner, %d to prober), owner's seq has no gaps" % (len(to_a), len(to_b)))
 
 
 def main():
