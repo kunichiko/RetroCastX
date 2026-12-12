@@ -982,7 +982,42 @@ impl Settings {
         //   「既定に戻す」で直った)。1/0/1/0 は既定そのものなので、捨てても何も失わない
         let untouched = Self::default().mon;
         s.mon_bands.retain(|_, m| *m != untouched);
+        s.migrate_merged_profiles();
         s
+    }
+
+    /// 1つにまとめた機種の古いキーを新しいキーへ移す(`profiles::migrate_key`)。
+    ///
+    /// 選んでいた機種は新しいキーに、その機種で覚えた管面・PLL・色の方式は
+    /// 端子付きの `geo_key`(`msx15` → `msx-rgb15`)に移す。入力設定の変更
+    /// (`reg@`)は入力設定を書くプロファイルのキーで覚えているので、その端子で
+    /// 実際に書くプロファイル(`profiles::regs_profile`)へ移す。どれも新しいキーに
+    /// 値があれば、そちらを残す
+    fn migrate_merged_profiles(&mut self) {
+        let fix = |key: &mut String| {
+            if let Some((new, _)) = profiles::migrate_key(key) {
+                *key = new.to_string();
+            }
+        };
+        self.port_profiles.values_mut().for_each(fix);
+        for bi in self.board_inputs.values_mut() {
+            bi.profiles.values_mut().for_each(fix);
+        }
+        fn rekey<K: Ord + Clone, V>(m: &mut BTreeMap<K, V>, f: impl Fn(&K) -> Option<K>) {
+            let old: Vec<K> = m.keys().filter(|k| f(k).is_some()).cloned().collect();
+            for k in old {
+                let v = m.remove(&k).unwrap();
+                m.entry(f(&k).unwrap()).or_insert(v);
+            }
+        }
+        let geo = |g: &String| profiles::migrate_key(g).map(|(k, p)| profiles::geo_key(p, k));
+        rekey(&mut self.mon_bands, |(g, b)| geo(g).map(|g| (g, *b)));
+        rekey(&mut self.band_pll, |(g, b)| geo(g).map(|g| (g, *b)));
+        rekey(&mut self.palettes, geo);
+        rekey(&mut self.reg_overrides, |(g, r)| {
+            let (k, p) = profiles::migrate_key(g)?;
+            Some((profiles::regs_profile(p, profiles::by_key(k))?.key.to_string(), *r))
+        });
     }
 
     /// いま選んでいる機種のキー。空文字は汎用
@@ -1306,6 +1341,36 @@ mod tests {
         let r = Settings::parse(&std::fs::read_to_string(&path).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(r.board_inputs, s.board_inputs);
+    }
+
+    /// 1つにまとめた機種(入力3 の `msx15`)の設定は、入力3 の MSX へ移る
+    #[test]
+    fn migrates_msx15_to_msx_on_rgb15() {
+        let s = Settings::parse(
+            "input_port = rgb15\n\
+             port_profile.rgb15 = msx15\n\
+             port_profile.rgb21 = msx\n\
+             board_profile@0a0b0c0d0e0f.rgb15 = msx15\n\
+             mon@msx15.15v60 = 0.8,-0.05,0.9,-0.01\n\
+             mon@msx.15v60 = 0.87,-0.06,0.95,-0.02\n\
+             bandpll@msx15.15 = 1368,7\n\
+             reg@msx15.0x0050 = 9\n",
+        );
+        assert_eq!(s.source_profile(), "msx");
+        assert_eq!(s.port_profiles.get(&Port::Rgb21).map(String::as_str), Some("msx"));
+        let bi = s.board_inputs.values().next().unwrap();
+        assert_eq!(bi.profiles.get(&Port::Rgb15).map(String::as_str), Some("msx"));
+        let v60 = crate::geometry::key_from_str("15v60").unwrap();
+        assert_eq!(s.mon_bands.get(&("msx-rgb15".into(), v60)), Some(&[0.8, -0.05, 0.9, -0.01]));
+        assert_eq!(s.mon_bands.get(&("msx".into(), v60)), Some(&[0.87, -0.06, 0.95, -0.02]),
+                   "入力2 の MSX の値はそのまま");
+        assert_eq!(s.band_pll.get(&("msx-rgb15".into(), 15)), Some(&[1368, 7]));
+        // 入力3 の MSX は4線(アーケードの入力設定)で受ける
+        assert_eq!(s.reg_overrides.get(&("arcade_csync".into(), 0x0050)), Some(&9));
+        let all = |k: &str| s.mon_bands.keys().any(|(g, _)| g == k)
+            || s.band_pll.keys().any(|(g, _)| g == k)
+            || s.reg_overrides.keys().any(|(g, _)| g == k);
+        assert!(!all("msx15"), "古いキーが残った");
     }
 
     /// 機種ごとの入力設定の変更は、書いて読み直しても残る

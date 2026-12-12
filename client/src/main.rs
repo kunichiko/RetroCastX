@@ -793,7 +793,7 @@ fn base_profile_of(port: profiles::Port, key: &str, users: &[userprof::UserProfi
     if let Some(u) = users.iter().find(|u| u.key == key) {
         return u.base_profile();
     }
-    profiles::by_key(key).filter(|p| p.port == port)
+    profiles::by_key(key).filter(|p| p.on_port(port))
 }
 
 /// デジタルRGB の色の方式。Viewer で選び直したもの(`palettes`、機種のキーごと)→
@@ -820,12 +820,7 @@ const AUDIO_SRC_ORDER: [u8; audio::N_SOURCES] = [3, 1, 0, 2];
 fn regs_profile_of(port: profiles::Port, key: &str, users: &[userprof::UserProfile])
     -> Option<&'static profiles::Profile>
 {
-    if !port.uses_tvp() {
-        return None;
-    }
-    base_profile_of(port, key, users)
-        .filter(|p| !p.input_regs.is_empty())
-        .or_else(|| port.base_profile())
+    profiles::regs_profile(port, base_profile_of(port, key, users))
 }
 
 /// GUIなしで受信パイプラインだけ動かし、毎秒統計を出力する(検証・CI用)。
@@ -2660,7 +2655,7 @@ impl Session {
         // 選んでいる機種が実機で確かめていないものなら、一覧の下に一行で出す。
         // ビデオ端子はクロックが規格で決まる(8fsc / BT.601)ので出さない
         let unverified_note = profiles::by_key(&self.source_profile)
-            .filter(|p| p.port == port && !p.verified && port != profiles::Port::Video);
+            .filter(|p| p.on_port(port) && !p.verified && port != profiles::Port::Video);
         if unverified_note.is_some() {
             ui.label(egui::RichText::new(
                 "実機では未確認の機種です")
@@ -4882,7 +4877,7 @@ impl Session {
             return (u.mon.get(&key).or(u.mon.get(&band)).copied(),
                     u.pll.get(&key).or(u.pll.get(&band)).copied());
         }
-        let Some(p) = profiles::by_key(geo) else { return (None, None) };
+        let Some(p) = profiles::by_geo_key(geo) else { return (None, None) };
         let find = |fv: Option<u32>| p.presets.iter().find(|s| s.band == band && s.fv == fv);
         let (exact, whole) = (fv.and_then(|f| find(Some(f))), find(None));
         (exact.and_then(|s| s.mon).or(whole.and_then(|s| s.mon)),

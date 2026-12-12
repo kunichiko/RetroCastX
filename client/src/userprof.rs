@@ -52,7 +52,7 @@ pub struct UserProfile {
 impl UserProfile {
     /// 借りている組み込みの機種(汎用なら None)
     pub fn base_profile(&self) -> Option<&'static profiles::Profile> {
-        profiles::by_key(&self.base).filter(|p| p.port == self.port)
+        profiles::by_key(&self.base).filter(|p| p.on_port(self.port))
     }
 
     /// テキストから読む。`stem` はファイル名(拡張子なし)。端子が書かれていない
@@ -85,7 +85,8 @@ impl UserProfile {
                         has_port = true;
                     }
                 }
-                "base" => u.base = v.to_string(),
+                // 1つにまとめた機種の古いキー(msx15)は新しいキーで借りる
+                "base" => u.base = profiles::migrate_key(v).map_or(v, |(k, _)| k).to_string(),
                 "author" => u.author = v.to_string(),
                 "note" => u.note = v.to_string(),
                 "palette" => u.palette = crate::palette::Palette::from_key(v),
@@ -395,14 +396,28 @@ mod tests {
         assert_eq!(r, u);
     }
 
-    /// 借りる機種が別の端子のものなら汎用として扱う(15ピンの機種が MSX の
-    /// 入力設定を書かないように)
+    /// 借りる機種が別の端子のものなら汎用として扱う(15ピンの機種がビデオ端子の
+    /// 入力設定を書かないように)。複合同期の機種(MSX)は 15ピンでも借りられるが、
+    /// 書く入力設定は 15ピンの4線のもの(`profiles::regs_profile`)
     #[test]
     fn base_must_be_on_the_same_port() {
         let mut u = sample();
-        u.base = "msx".into();
+        assert_eq!(u.port, Port::Rgb15);
+        u.base = "composite".into();
         assert!(u.base_profile().is_none());
         u.base = "x68000".into();
         assert_eq!(u.base_profile().map(|p| p.key), Some("x68000"));
+        u.base = "msx".into();
+        assert_eq!(u.base_profile().map(|p| p.key), Some("msx"));
+        assert_eq!(profiles::regs_profile(u.port, u.base_profile()).map(|p| p.key),
+                   Some("arcade_csync"));
+    }
+
+    /// 1つにまとめた機種の古いキー(msx15)を借りていたファイルは、新しいキーで借りる
+    #[test]
+    fn base_msx15_reads_as_msx() {
+        let u = UserProfile::parse("port = rgb15\nbase = msx15\n", "mine").unwrap();
+        assert_eq!(u.base, "msx");
+        assert_eq!(u.base_profile().map(|p| p.key), Some("msx"));
     }
 }
