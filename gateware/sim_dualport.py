@@ -15,6 +15,7 @@ FCS まで確かめる。
    まだ何も来ていなくても、片方しか繋がっていなければそちらへ(RXC は両方動いていても)
 6. 覚えたポートが止まっていれば(tx_ok=0)、もう片方へ
 7. 両方止まっていれば捨てる。**共有の送信路は止まらない**(次の送信も通る)
+8. 診断: 捨てたフレームの数と、ポートごとに tx_ok / link_ok が落ちた回数を数える
 """
 import os
 import sys
@@ -173,6 +174,14 @@ def sys_tx(dut, sched, accepted):
         accepted.append(at)
 
 
+def read_diag(dut, out, at):
+    """at サイクル目に診断カウンタ(捨てた数 / tx_ok・link_ok が落ちた回数)を読む。"""
+    for _ in range(at):
+        yield
+    out.extend([(yield dut.core.drop_count), (yield dut.core.txok_falls),
+                (yield dut.core.link_falls)])
+
+
 def payload_of(wired):
     """PHY から出たバイト列を検査してフレーム本体を返す。"""
     assert wired[:8] == b"\x55" * 7 + b"\xd5", "プリアンブルが無い: %s" % wired[:8].hex()
@@ -211,9 +220,10 @@ def main():
         (4100, tx_frame(PEER_B, b"toB2"), 0b11),   # 止まらずに次も通る → LAN0
     ]
     N_SYS = 5200
-    rx_out, tx_out, accepted = [], [[], []], []
+    rx_out, tx_out, accepted, diag = [], [[], []], [], []
     gens = {
-        "sys": [sys_rx(dut, rx_out, N_SYS), sys_tx(dut, tx_sched, accepted)],
+        "sys": [sys_rx(dut, rx_out, N_SYS), sys_tx(dut, tx_sched, accepted),
+                read_diag(dut, diag, N_SYS - 10)],
         "eth0_rx": [phy_rx(dut, 0, rx_sched[0])],
         "eth1_rx": [phy_rx(dut, 1, rx_sched[1])],
         "eth0_tx": [phy_tx(dut, 0, tx_out[0], N_SYS * 3)],
@@ -241,6 +251,14 @@ def main():
     assert len(accepted) == len(tx_sched), "送信が途中で止まった"
     for w in tx_out[0] + tx_out[1]:
         assert len(payload_of(w)) >= 60, "最短長まで詰めていない"
+    # 8) 診断: 捨てたのは toA3 の1本。tx_ok は LAN1(3500)と LAN0(3800)で1回ずつ、
+    #    link_ok は起動直後の LAN0(0b11 → 0b10)で1回落ちた
+    drops, txf, lkf = diag
+    print("8) 診断: 捨てた %d / tx_ok 落ち LAN0 %d LAN1 %d / link 落ち LAN0 %d LAN1 %d"
+          % (drops, txf & 0xFFFF, txf >> 16, lkf & 0xFFFF, lkf >> 16))
+    assert drops == 1, "捨てた数が合わない: %d" % drops
+    assert (txf & 0xFFFF, txf >> 16) == (1, 1), "tx_ok の落ちた回数: %08x" % txf
+    assert (lkf & 0xFFFF, lkf >> 16) == (1, 0), "link_ok の落ちた回数: %08x" % lkf
     print("\n[OK] 2ポート MAC: 両ポートから受ける(同時でも)/自分宛だけで覚える/"
           "覚えたポートへ送る/既定のポート/止まったポートを避ける・捨てても詰まらない")
 

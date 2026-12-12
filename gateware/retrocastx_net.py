@@ -473,6 +473,15 @@ class DualPortMACCore(LiteXModule):
         # 診断: [7:0] LAN0 受信 / [15:8] LAN1 受信 / [23:16] LAN0 送信 / [31:24] LAN1 送信
         #       (フレーム数。8bit で一周する)
         self.frame_counts = Signal(32)
+        # 診断: 送信で捨てたフレームの数(送り先のポートが止まっていると判断したとき)。
+        #   ★**捨てても上には何も返らない。** ストリーマは送れたものとして seq を進める
+        #     ので、Viewer には「落とした」としか見えない。ボードの外で落ちたのか
+        #     ここで捨てたのかを分けるために数える(2026-12-12)
+        self.drop_count = Signal(32)
+        # 診断: ポートごとに tx_ok / link_ok が落ちた回数(下位16 = LAN0 / 上位16 = LAN1)。
+        #   捨てた原因が「RXC が止まったと判断した」のか「リンクが落ちた」のかを見る
+        self.txok_falls = Signal(32)
+        self.link_falls = Signal(32)
 
         # # #
 
@@ -721,6 +730,17 @@ class DualPortMACCore(LiteXModule):
         for i in range(2):
             self.sync += If(obeat & out.last & ~drop & (cur == i),
                             tx_cnt[i].eq(tx_cnt[i] + 1))
+        self.sync += If(obeat & out.last & drop, self.drop_count.eq(self.drop_count + 1))
+        txok_d = Signal(2, reset=0b11)
+        link_d = Signal(2, reset=0b11)
+        self.sync += [txok_d.eq(self.tx_ok), link_d.eq(self.link_ok)]
+        for i in range(2):
+            self.sync += [
+                If(txok_d[i] & ~self.tx_ok[i],
+                   self.txok_falls[16 * i:16 * i + 16].eq(self.txok_falls[16 * i:16 * i + 16] + 1)),
+                If(link_d[i] & ~self.link_ok[i],
+                   self.link_falls[16 * i:16 * i + 16].eq(self.link_falls[16 * i:16 * i + 16] + 1)),
+            ]
 
 
 class DualPortMAC(LiteXModule):
