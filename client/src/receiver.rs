@@ -1983,10 +1983,15 @@ fn tick_stats(
     //   場面で・何個まとめて落ちたかは記録からしか読めない。NIC の統計はドライバ次第で
     //   当てにならない(Realtek の USB アダプタは捨てた数を数えていなかった、
     //   2026-12-12)ので、seq の飛びから数えたこちらを正とする
+    //   ★**受信スレッドのキューで捨てた分(qdrop)も並べる。** lost は seq の飛びなので
+    //     OS の手前で落ちた分とこちらで捨てた分の合計。分けて出さないと、Viewer の中で
+    //     落としたのか外で落ちたのか区別できない
     let lost_new = asm.stats.lost_packets.saturating_sub(stats.lost_packets);
+    let qdrops = shared.queue_drops.load(Ordering::Relaxed);
     if lost_new > 0 {
-        eprintln!("[{:7}] lost +{lost_new}  ({:.0} pkt/s)  計 {}",
-                  log_ms(), asm.stats.packets.saturating_sub(stats.packets) as f32 / secs,
+        eprintln!("[{:7}] lost +{lost_new}  qdrop +{}  ({:.0} pkt/s)  計 lost {} qdrop {qdrops}",
+                  log_ms(), qdrops.saturating_sub(stats.queue_drops),
+                  asm.stats.packets.saturating_sub(stats.packets) as f32 / secs,
                   asm.stats.lost_packets);
     }
     *stats = StatsSnapshot {
