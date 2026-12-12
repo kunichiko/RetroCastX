@@ -69,6 +69,16 @@ pub struct Profile {
     /// この映像ソースを選んだときにボードへ書く TVP レジスタ。
     /// 空なら pll_divide の推定に使うだけで、ボードには何も書かない。
     pub input_regs: InputRegs,
+    /// 複合同期(CSYNC)を出す機種か。
+    ///
+    /// ★**複合同期の機種は、入力2(ミニDIN8)と入力3(D-SUB15)のどちらでも受けられる。**
+    ///   入力2 は CSYNC を SOG で、入力3 は HSYNC のピンに来た複合同期を4線で受ける。
+    ///   ドットクロック(水晶と分周比)・画面モードの表・管面の既定は機種のものなので、
+    ///   端子が違っても同じものを使う。違うのは入力設定(同期の受け方・MUX・細ゲイン)
+    ///   だけで、それは端子で決まる(`regs_profile`)。
+    ///   HSYNC と VSYNC を別々に出す機種は、入力2 に VSYNC の入力が無いので `port` だけ。
+    ///   利用者向けの説明は docs/rgb-input-guide.md
+    pub csync: bool,
     /// 「自動」(プロファイル未選択)のときの候補に入れるか。
     ///
     /// コンポジット/S端子を入れてはいけない。8fsc(28.636MHz)は fH 31.5kHz でも
@@ -101,6 +111,9 @@ pub struct Profile {
     /// TVP を通る機種では意味が無い
     pub palette: crate::palette::Palette,
     /// どの端子に繋ぐ機種か。パネルでは端子を選んでから、その端子の機種を選ぶ。
+    /// 複合同期の機種(`csync`)はもう一方の RGB 端子でも選べる(`on_port`)。
+    /// ここに書くのは本来の端子で、管面と PLL を覚えるキーもこの端子では機種のキーのまま
+    /// (`geo_key`)
     pub port: Port,
     /// 周波数帯ごとの管面と PLL の初期値。ユーザーが一度も合わせていない
     /// (機種 × 周波数帯)の組で使う。
@@ -297,7 +310,45 @@ impl Port {
 
     /// この端子の機種(組み込みのもの)。並びは PROFILES の順
     pub fn profiles(self) -> impl Iterator<Item = &'static Profile> {
-        PROFILES.iter().filter(move |p| p.port == self)
+        PROFILES.iter().filter(move |p| p.on_port(self))
+    }
+
+    /// 複合同期の機種を、本来の端子でない側で受けるときに入力設定を借りるプロファイル。
+    /// 入力2 は SOG で CSYNC を受ける(MSX)、入力3 は HSYNC のピンで4線(アーケード)
+    fn csync_profile(self) -> Option<&'static Profile> {
+        match self {
+            Port::Rgb21 => by_key("msx"),
+            Port::Rgb15 => by_key("arcade_csync"),
+            Port::Video | Port::Digital => None,
+        }
+    }
+}
+
+impl Profile {
+    /// 端子 `port` の機種の一覧に出すか。本来の端子に加えて、複合同期の機種は
+    /// もう一方の RGB 端子でも選べる(`csync`)
+    pub fn on_port(&self, port: Port) -> bool {
+        let rgb = |p: Port| matches!(p, Port::Rgb21 | Port::Rgb15);
+        self.port == port || (self.csync && rgb(port) && rgb(self.port))
+    }
+}
+
+/// 端子 `port` で機種 `p`(None は汎用)を受けるときに、入力設定(`input_regs`)を
+/// ボードへ書くプロファイル。TVP を通らない端子は None。
+///
+/// ★**入力設定は端子で決まる。** MUX・同期の受け方・細ゲインは端子(TVP の系統)の
+///   ものなので、本来の端子の機種は自分の設定を、そうでなければ端子の代表を使う。
+///   複合同期の機種をもう一方の端子で受けるときは、その端子の複合同期の受け方
+///   (入力2 = SOG、入力3 = 4線)にする。入力3 の代表(X68000)は HSYNC/VSYNC を
+///   別々に受ける5線なので、複合同期の機種には使えない
+pub fn regs_profile(port: Port, p: Option<&'static Profile>) -> Option<&'static Profile> {
+    if !port.uses_tvp() {
+        return None;
+    }
+    match p {
+        Some(p) if p.port == port && !p.input_regs.is_empty() => Some(p),
+        Some(p) if p.port != port && p.csync => port.csync_profile(),
+        _ => port.base_profile(),
     }
 }
 
@@ -305,11 +356,40 @@ impl Port {
 ///
 /// 機種を選んでいれば機種のキー、汎用なら端子ごとに分ける。汎用どうしでも、
 /// 21ピンに繋いだアーケード基板と 15ピンに繋いだ不明な機種は別物なので。
+///
+/// 複合同期の機種を本来の端子でない側で受けるときは `x1-rgb21` のように端子を足す。
+/// 入力2 の SOG と入力3 の HSYNC では TVP の HSOUT までの遅れが違い、横位置が
+/// 揃わないので、同じ機種でも端子ごとに合わせ直せるようにする。本来の端子では
+/// 機種のキーのままなので、これまでに覚えた値はそのまま使える
 pub fn geo_key(port: Port, profile: &str) -> String {
     if profile.is_empty() {
         format!("auto-{}", port.key())
+    } else if by_key(profile).is_some_and(|p| p.port != port) {
+        format!("{profile}-{}", port.key())
     } else {
         profile.to_string()
+    }
+}
+
+/// `geo_key` から組み込みの機種を引く(既定の管面を引くのに使う)。端子を足した
+/// キー(`x1-rgb21`)も、元の機種の既定を使う
+pub fn by_geo_key(geo: &str) -> Option<&'static Profile> {
+    by_key(geo).or_else(|| {
+        let (key, port) = geo.rsplit_once('-')?;
+        let port = Port::from_key(port)?;
+        by_key(key).filter(|p| p.port != port && p.on_port(port))
+    })
+}
+
+/// 統合した機種の古いキー(設定ファイルの移行用)。返すのは (新しいキー, 端子)。
+///
+/// `msx15` は入力3 で受ける MSX として別の機種にしていたが、`csync` で入力2 の
+/// `msx` を両方の端子で選べるようにしたので1つにした。入力3 で覚えた管面と PLL は
+/// `geo_key(Rgb15, "msx")` = `msx-rgb15` へ移す
+pub fn migrate_key(key: &str) -> Option<(&'static str, Port)> {
+    match key {
+        "msx15" => Some(("msx", Port::Rgb15)),
+        _ => None,
     }
 }
 
@@ -698,6 +778,7 @@ pub const PROFILES: &[Profile] = &[
         key: "x68000",
         label: "X68000",
         input_regs: REGS_X68000,
+        csync: false,
         auto_pick: true,
         // ★**XEiJ(X68000エミュレータ)の CRTC.java の実装表から起こした。**
         //   https://stdkmd.net/xeij/source/xeij-CRTC.java.htm
@@ -784,6 +865,7 @@ pub const PROFILES: &[Profile] = &[
         // fH に誤マッチするのを避けるため(1368/171 も同じ pll_divide に収束するので
         // 入れても得は無い)。
         input_regs: REGS_MSX,
+        csync: true,
         auto_pick: true,
         oscillators: &[Clock {
             name: "21.47727MHz",
@@ -800,7 +882,11 @@ pub const PROFILES: &[Profile] = &[
         modes: &[
             KnownMode { name: "256x192 / 256x212 / 512x212", fh_khz: 15.700, fv_hz: 59.92,
                         verified: true, timing: Some((684, 262)) },
-            km("512x424 インターレース", 15.70, 59.94, false),
+            // 入力2 の実機(MSX turboR)で織り込めることを確かめている。入力3 の4線では
+            // OUTLAW の MSX2 424(EQ / XOR)で確かめた(gw-v1.9.0、FPGA で V を分離)
+            KnownMode { name: "512x424 インターレース", fh_khz: 15.700, fv_hz: 59.81,
+                        verified: true, timing: Some((684, 263)) },
+            kmtu("512x192 / 512x212 50Hz", 15.700, 50.16, 684, 313),
         ],
         // ★**管面の既定は、有効映像が管面の 90% に収まる値を計算で出したもの。**
         //   有効映像の位置(HSYNC / VSYNC から何ドット・何ライン後から何ドット・何ライン)
@@ -813,12 +899,16 @@ pub const PROFILES: &[Profile] = &[
             //   計算値 [0.8317, -0.0439, 0.8991, 0.0191] では右下へずれて右と下がはみ出した
             //   (ボードが TVP の HSOUT から数える遅れのぶん)
             Preset { band: 15, fv: Some(60), mon: Some([0.87, -0.06, 0.95, -0.02]), pll: None },
+            // 50Hz(313 ライン)は実機で合わせた値が無いので、OUTLAW の MSX2P 192 に
+            // 入力3 で自動で合わせた値(90%・中央、2026-12-06)。192 ラインの絵に合わせてある
+            Preset { band: 15, fv: Some(50), mon: Some([0.8325, -0.0603, 0.6816, -0.0240]), pll: None },
         ],
     },
     Profile {
         key: "vga",
         label: "VGA互換",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         // SVGA / XGA は VESA DMT のドットクロック。
         //
@@ -907,6 +997,7 @@ pub const PROFILES: &[Profile] = &[
         key: "pc98",
         label: "PC-9801",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         // ★**21.0526MHz と 14.318MHz は NEC「PC-9800シリーズ テクニカルデータブック
         //   HARDWARE 編」(1993)の CRT コネクタの CLOCK 出力。** タイミング表の 1 ライン
@@ -973,6 +1064,7 @@ pub const PROFILES: &[Profile] = &[
         label: "FM TOWNS",
         // 入力設定は持たない(入力3 の代表 = X68000 のものを使う。PC-9801 と同じ)
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         // ★**出典は TOWNS エミュレータ Tsugaru の CRTC の実装と、実際の BIOS(EGB)に
         //   画面モードを設定させた直後の CRTC の全レジスタのダンプ。**
@@ -1033,8 +1125,9 @@ pub const PROFILES: &[Profile] = &[
     //   2026-12-05 実測 fH 16.000kHz / fV 60.604Hz / 264 ライン
     Profile {
         key: "arcade_csync",
-        label: "アーケード (HSYNCに複合同期)",
+        label: "アーケード (複合同期)",
         input_regs: REGS_ARCADE_CSYNC,
+        csync: true,
         auto_pick: true,
         oscillators: &[
             Clock { name: "18.432MHz", hz: 18.432e6, dividers: &[3] },
@@ -1080,6 +1173,7 @@ pub const PROFILES: &[Profile] = &[
         key: "tv_rgb",
         label: "TV (RGB 13.5MHz)",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         oscillators: &[Clock { name: "BT.601 13.5MHz", hz: 13.5e6, dividers: &[1] }],
         htotal_multiple: 1,
@@ -1101,40 +1195,10 @@ pub const PROFILES: &[Profile] = &[
         ],
     },
     Profile {
-        // 入力2(ミニDIN8、SOG で CSYNC を受ける)の「MSX」とは別の機種。機種の一覧は
-        // 端子ごとに出るので、同じ名前でも紛れない(設定ファイルではキーで分かれる)
-        key: "msx15",
-        label: "MSX",
-        input_regs: REGS_ARCADE_CSYNC,
-        auto_pick: true,
-        // TMS9918(MSX1)は 21.47727/4、V9938(MSX2)は /2
-        oscillators: &[Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[2, 4] }],
-        htotal_multiple: 1,
-        verified: false,
-        ycbcr: false,
-        palette: crate::palette::Palette::Rgb8,
-        port: Port::Rgb15,
-        modes: &[
-            kmtu("256x192 (MSX1)", 15.700, 59.92, 342, 262),
-            kmtu("512x192 / 512x212 (MSX2)", 15.700, 59.92, 684, 262),
-            kmtu("512x424 インターレース (MSX2)", 15.700, 59.81, 684, 263),
-            kmtu("512x192 / 512x212 50Hz (MSX2)", 15.700, 50.16, 684, 313),
-        ],
-        // ★入力2の MSX(実機の MSX turboR を見て合わせた値)と同じ。管面はモニタの
-        //   つまみに当たるので、192 ラインでも 212 ラインでも同じ値を使う(ブラウン管で
-        //   切り替えると、ドットの比率は変わらずライン数だけが増えて見える)。絵に
-        //   合わせると、入ったときの絵が 192 か 212 かで拡大率が変わってしまう
-        presets: &[
-            Preset { band: 15, fv: Some(60), mon: Some([0.87, -0.06, 0.95, -0.02]), pll: None },
-            // 50Hz(313 ライン)は実機で合わせた値が無いので、OUTLAW の MSX2P 192 に
-            // 自動で合わせた値(90%・中央、2026-12-06)。192 ラインの絵に合わせてある
-            Preset { band: 15, fv: Some(50), mon: Some([0.8325, -0.0603, 0.6816, -0.0240]), pll: None },
-        ],
-    },
-    Profile {
         key: "famicom",
         label: "ファミコン",
         input_regs: REGS_ARCADE_CSYNC,
+        csync: true,
         auto_pick: true,
         // PPU のドットクロックは MSX1 と同じ 21.47727/4 = 5.369MHz(OUTLAW の FAMICOM)
         oscillators: &[Clock { name: "21.47727MHz", hz: 21.477_27e6, dividers: &[4] }],
@@ -1153,6 +1217,7 @@ pub const PROFILES: &[Profile] = &[
         key: "megadrive",
         label: "メガドライブ",
         input_regs: REGS_ARCADE_CSYNC,
+        csync: true,
         auto_pick: true,
         oscillators: &[Clock { name: "53.693175MHz", hz: 53.693_175e6, dividers: &[8] }],
         htotal_multiple: 1,
@@ -1173,6 +1238,7 @@ pub const PROFILES: &[Profile] = &[
         key: "pc8801",
         label: "PC-8801",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         // VSYNC がラインの途中で切り替わる(OUTLAW の VS OFS 168 / 120)。5線で受ければ問題ない
         oscillators: &[
@@ -1200,6 +1266,7 @@ pub const PROFILES: &[Profile] = &[
         key: "x1",
         label: "X1",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         // VSYNC がラインの途中で切り替わる(OUTLAW の VS OFS 184 / 88 / 152)
         oscillators: &[
@@ -1228,6 +1295,7 @@ pub const PROFILES: &[Profile] = &[
         key: "fm7",
         label: "FM-7",
         input_regs: REGS_ARCADE_CSYNC,
+        csync: true,
         auto_pick: true,
         oscillators: &[Clock { name: "16.128MHz", hz: 16.128e6, dividers: &[1] }],
         htotal_multiple: 1,
@@ -1245,6 +1313,7 @@ pub const PROFILES: &[Profile] = &[
         key: "fm16b",
         label: "FM16β",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         oscillators: &[
             Clock { name: "16.128MHz", hz: 16.128e6, dividers: &[1] },
@@ -1271,6 +1340,7 @@ pub const PROFILES: &[Profile] = &[
         key: "mbs1",
         label: "MB-S1",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         oscillators: &[Clock { name: "16.128MHz", hz: 16.128e6, dividers: &[1] }],
         htotal_multiple: 1,
@@ -1288,6 +1358,7 @@ pub const PROFILES: &[Profile] = &[
         key: "fp1100",
         label: "FP-1100",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         oscillators: &[Clock { name: "15.9744MHz", hz: 15.974_4e6, dividers: &[1, 2] }],
         htotal_multiple: 1,
@@ -1309,6 +1380,7 @@ pub const PROFILES: &[Profile] = &[
         key: "mac128k",
         label: "Macintosh 128K",
         input_regs: &[],
+        csync: false,
         auto_pick: true,
         oscillators: &[Clock { name: "15.6672MHz", hz: 15.667_2e6, dividers: &[1] }],
         htotal_multiple: 1,
@@ -1327,6 +1399,7 @@ pub const PROFILES: &[Profile] = &[
         key: "amiga",
         label: "Amiga",
         input_regs: REGS_ARCADE_CSYNC,
+        csync: true,
         auto_pick: true,
         oscillators: &[Clock { name: "28.63636MHz", hz: 28.636_36e6, dividers: &[4] }],
         htotal_multiple: 1,
@@ -1344,6 +1417,7 @@ pub const PROFILES: &[Profile] = &[
         key: "c64",
         label: "Commodore 64",
         input_regs: REGS_ARCADE_CSYNC,
+        csync: true,
         auto_pick: true,
         oscillators: &[Clock { name: "8.18182MHz", hz: 8.181_82e6, dividers: &[1] }],
         htotal_multiple: 1,
@@ -1367,6 +1441,7 @@ pub const PROFILES: &[Profile] = &[
         key: "composite",
         label: "コンポジット",
         input_regs: REGS_COMPOSITE,
+        csync: false,
         auto_pick: false,
         oscillators: &[Clock {
             name: "NTSC 8fsc 28.63636MHz",
@@ -1385,6 +1460,7 @@ pub const PROFILES: &[Profile] = &[
         key: "svideo",
         label: "S端子",
         input_regs: REGS_SVIDEO,
+        csync: false,
         auto_pick: false,
         oscillators: &[Clock {
             name: "NTSC 8fsc 28.63636MHz",
@@ -1403,6 +1479,7 @@ pub const PROFILES: &[Profile] = &[
         key: "component",
         label: "コンポーネント",
         input_regs: REGS_COMPONENT,
+        csync: false,
         auto_pick: false,
         oscillators: &[
             Clock { name: "BT.601 13.5MHz", hz: 13.5e6, dividers: &[1] },
@@ -1435,6 +1512,7 @@ pub const PROFILES: &[Profile] = &[
         key: "pc6001mk2sr",
         label: "PC-6001mkIISR",
         input_regs: &[],
+        csync: false,
         // 汎用の候補には入れない。fH が NTSC そのもの(15.734kHz)なので、
         // アナログ端子の汎用に混ぜるとコンポジット系の値と区別が付かない
         auto_pick: false,
@@ -1478,6 +1556,7 @@ pub const PROFILES: &[Profile] = &[
         key: "pc8801_15k",
         label: "PC-8801 (15kHz)",
         input_regs: &[],
+        csync: false,
         auto_pick: false,
         // ★**予想。** PC-8001 と同じく NTSC 副搬送波の4倍 14.31818MHz、htotal 912 と置いた
         oscillators: &[Clock {
@@ -1501,6 +1580,7 @@ pub const PROFILES: &[Profile] = &[
         key: "ibmcga",
         label: "IBM PC (CGA)",
         input_regs: &[],
+        csync: false,
         auto_pick: false,
         // CGA は 14.31818MHz、1ライン 912 ドット(CRTC の R0 = 113 文字 × 8)、262 ライン
         oscillators: &[Clock {
@@ -2358,14 +2438,17 @@ mod tests {
                 .map(|(_, v, _)| *v)
         };
         for p in PROFILES {
-            let regs = if p.input_regs.is_empty() { p.port.base_profile() } else { Some(p) };
-            let want = match p.port {
-                Port::Video => Some(MUX_ALL1),
-                Port::Rgb21 => Some(MUX_ALL2),
-                Port::Rgb15 => Some(MUX_ALL3),
-                Port::Digital => None,
-            };
-            assert_eq!(regs.and_then(mux_of), want, "{} の端子と 19h が合わない", p.key);
+            for port in Port::ALL.into_iter().filter(|&port| p.on_port(port)) {
+                let regs = regs_profile(port, Some(p));
+                let want = match port {
+                    Port::Video => Some(MUX_ALL1),
+                    Port::Rgb21 => Some(MUX_ALL2),
+                    Port::Rgb15 => Some(MUX_ALL3),
+                    Port::Digital => None,
+                };
+                assert_eq!(regs.and_then(mux_of), want, "{} を {port:?} で受けると 19h が合わない",
+                           p.key);
+            }
             if let Some(b) = p.port.base_profile() {
                 assert_eq!(b.port, p.port, "{} の代表 {} が別の端子", p.key, b.key);
             }
@@ -2517,9 +2600,9 @@ mod tests {
         let cases = [
             ("tv_rgb", 13.5, 858, 262, 858), ("tv_rgb", 13.5, 864, 312, 864),
             ("tv_rgb", 13.5, 858, 263, 858), ("tv_rgb", 13.5, 864, 313, 864),
-            ("msx15", 5.36932, 342, 262, 1368), ("famicom", 5.36932, 341, 262, 1364),
-            ("msx15", 10.7386, 684, 262, 1368), ("msx15", 10.7386, 684, 263, 1368),
-            ("msx15", 10.7386, 684, 313, 1368),
+            ("famicom", 5.36932, 341, 262, 1364),
+            ("msx", 10.7386, 684, 262, 1368), ("msx", 10.7386, 684, 263, 1368),
+            ("msx", 10.7386, 684, 313, 1368),
             ("megadrive", 6.71165, 427, 262, 854),
             ("pc8801", 14.3182, 896, 256, 896), ("pc8801", 21.0526, 848, 448, 848),
             ("x1", 14.3182, 896, 258, 896), ("x1", 7.15909, 448, 258, 896),
@@ -2575,11 +2658,10 @@ mod tests {
     #[test]
     fn table_twins_are_the_ambiguous_ones() {
         let p = |k| by_key(k).unwrap();
-        assert!(table_twins(p("msx15"), 15700.0, 262), "MSX1 と MSX2");
         assert!(table_twins(p("x1"), 15980.0, 258), "X1 の 40桁と 80桁");
         assert!(table_twins(p("fp1100"), 15600.0, 261));
         assert!(!table_twins(p("pc8801"), 15980.0, 256), "PC-8801 の 640x200 は1つ");
-        assert!(!table_twins(p("msx15"), 15700.0, 313), "MSX2 の 50Hz は1つ");
+        assert!(!table_twins(p("msx"), 15700.0, 313), "MSX2 の 50Hz は1つ");
         assert!(!table_twins(p("megadrive"), 15718.0, 262));
     }
 
@@ -2591,12 +2673,7 @@ mod tests {
             (15699.0, 262, "msx"), (31469.0, 525, "vga"), (24830.0, 440, "pc98"),
         ] {
             let (p, _) = best_over_all_vt(fh, vt).expect("候補なし");
-            // 15.7kHz・262 ラインは MSX(入力2)と MSX(15ピン)が同じ表を持つので、どちらでもよい
-            if want == "msx" {
-                assert!(p.key == "msx" || p.key == "msx15", "fH={fh}: {}", p.key);
-            } else {
-                assert_eq!(p.key, want, "fH={fh} vt={vt}");
-            }
+            assert_eq!(p.key, want, "fH={fh} vt={vt}");
         }
     }
 
@@ -2616,6 +2693,71 @@ mod tests {
     fn geo_key_separates_generic_by_port() {
         assert_eq!(geo_key(Port::Rgb15, "x68000"), "x68000");
         assert_ne!(geo_key(Port::Rgb15, ""), geo_key(Port::Rgb21, ""));
+    }
+
+    /// 複合同期の機種は入力2・入力3のどちらでも選べ、HSYNC/VSYNC が別々の機種は
+    /// 入力3 だけ(入力2 に VSYNC の入力が無い)。ビデオ・デジタルの機種は自分の端子だけ
+    #[test]
+    fn csync_profiles_are_on_both_rgb_ports() {
+        let on = |port: Port| port.profiles().map(|p| p.key).collect::<Vec<_>>();
+        let rgb21 = on(Port::Rgb21);
+        let rgb15 = on(Port::Rgb15);
+        for key in ["msx", "arcade_csync", "famicom", "megadrive", "fm7", "amiga", "c64"] {
+            assert!(rgb21.contains(&key), "入力2 に {key} が無い");
+            assert!(rgb15.contains(&key), "入力3 に {key} が無い");
+        }
+        for key in ["x68000", "vga", "pc98", "fmtowns", "pc8801", "x1"] {
+            assert!(!rgb21.contains(&key), "入力2 に別線の {key} がある");
+            assert!(rgb15.contains(&key), "入力3 に {key} が無い");
+        }
+        assert_eq!(rgb21[0], "msx", "入力2 の先頭は実機で確かめた MSX");
+        assert_eq!(on(Port::Video), ["composite", "svideo", "component"]);
+        assert!(on(Port::Digital).iter().all(|k| by_key(k).unwrap().port == Port::Digital));
+    }
+
+    /// 入力設定は端子で決まる。入力2 は機種によらず SOG(MSX の設定)、入力3 の
+    /// 複合同期の機種は4線(アーケードの設定)、別線の機種は5線
+    #[test]
+    fn input_regs_follow_the_port() {
+        let regs = |port, key: &str| {
+            regs_profile(port, if key.is_empty() { None } else { by_key(key) }).map(|p| p.key)
+        };
+        for key in ["", "msx", "famicom", "arcade_csync", "fm7"] {
+            assert_eq!(regs(Port::Rgb21, key), Some("msx"), "入力2 {key}");
+        }
+        assert_eq!(regs(Port::Rgb15, "msx"), Some("arcade_csync"));
+        assert_eq!(regs(Port::Rgb15, "famicom"), Some("famicom"));
+        assert_eq!(regs(Port::Rgb15, "x68000"), Some("x68000"));
+        assert_eq!(regs(Port::Rgb15, "vga"), Some("x68000"));
+        assert_eq!(regs(Port::Rgb15, ""), Some("x68000"));
+        assert_eq!(regs(Port::Video, "svideo"), Some("svideo"));
+        assert_eq!(regs(Port::Digital, "pc6001mk2sr"), None);
+    }
+
+    /// 本来の端子では機種のキーのまま(これまでの値を引き継ぐ)、もう一方の端子では
+    /// 端子付きのキーで別に覚える。端子付きのキーからも既定の管面を引ける
+    #[test]
+    fn geo_key_separates_the_other_port() {
+        assert_eq!(geo_key(Port::Rgb21, "msx"), "msx");
+        assert_eq!(geo_key(Port::Rgb15, "msx"), "msx-rgb15");
+        assert_eq!(geo_key(Port::Rgb15, "famicom"), "famicom");
+        assert_eq!(geo_key(Port::Rgb21, "famicom"), "famicom-rgb21");
+        assert_eq!(geo_key(Port::Rgb21, "u:mine"), "u:mine");
+        for geo in ["msx", "msx-rgb15", "famicom-rgb21", "arcade_csync-rgb21"] {
+            assert!(by_geo_key(geo).is_some(), "{geo}");
+        }
+        assert_eq!(by_geo_key("famicom-rgb21").unwrap().key, "famicom");
+        // 入力2 で選べない機種や、本来の端子を付けたキーは機種ではない
+        assert!(by_geo_key("x68000-rgb21").is_none());
+        assert!(by_geo_key("msx-rgb21").is_none());
+        assert!(by_geo_key("auto-rgb21").is_none());
+    }
+
+    /// 入力2 に機種を増やしても、実機の MSX の推定は MSX のまま
+    #[test]
+    fn rgb21_still_estimates_msx() {
+        assert_eq!(estimate(Port::Rgb21, 15699.0).unwrap().0.key, "msx");
+        assert_eq!(estimate_vt(Port::Rgb21, 15699.0, 262).unwrap().0.key, "msx");
     }
 
     /// FM TOWNS の各系統で、書く pll_divide が Tsugaru のダンプの htotal(HST+1)の整数倍になる
