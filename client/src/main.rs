@@ -1553,6 +1553,12 @@ struct Session {
     jumbo: bool,
     /// ジャンボが届かず、受信スレッドが標準に戻した(チェックも外した)。知らせを出す
     jumbo_fell_back: bool,
+    /// この PC の NIC のジャンボパケットの設定(Windows のみ。調べるまで None)
+    jumbo_nic: Option<netcheck::Jumbo>,
+    /// 「直す」を押したあとに調べ直す時刻(アダプタのリセットが終わるのを待つ)
+    jumbo_nic_recheck_at: Option<std::time::Instant>,
+    /// 「直す」の結果の知らせ
+    jumbo_nic_msg: Option<String>,
     /// 取りこぼしが続いたので間引きを自動で 1/2 にしている(auto_skip.rs)。
     /// 自動では戻さない。手で間引きを変えると外れる。設定には保存しない
     auto_skipped: bool,
@@ -1946,6 +1952,9 @@ impl Session {
             frame_skip_fields: cfg.frame_skip_fields,
             jumbo: cfg.jumbo,
             jumbo_fell_back: false,
+            jumbo_nic: None,
+            jumbo_nic_recheck_at: None,
+            jumbo_nic_msg: None,
             auto_skipped: false,
             auto_skip: auto_skip::Detector::default(),
             ntsc_comb3d: cfg.ntsc_comb3d,
