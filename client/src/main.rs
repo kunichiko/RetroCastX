@@ -6147,6 +6147,53 @@ impl Session {
                 }
                 ui.monospace(format!("{:.0}度", self.tune_phase as f32 * 360.0 / 32.0));
             });
+            // --- TVPの粗ゲイン(入力の振幅に合わせる)---
+            //
+            // ★**強すぎる信号はここで下げる。** 細ゲインは 1.0〜2.0倍で上げる方向にしか
+            //   効かない。一部のアーケード基板のように振幅が大きい映像源では、細ゲインを
+            //   0 にしても白が 255 に張り付くので、粗ゲインを既定の1.2倍(N=7)から下げる。
+            //   0.5倍(N=0)まで下げられる。基板上に減衰器は無いので、それでも飽和する
+            //   信号は基板の外で落とすしかない。
+            //
+            //   G と B は同じレジスタ(1Bh の [7:4]/[3:0])なので、どちらを触っても
+            //   両方の値を詰めて送る。R は 1Ch の [3:0] だけ(ビット割りが違う)。
+            //   変えた値は入力設定の持ち主の機種ごとに覚える(reg_overrides)。FM TOWNS の
+            //   ように X68000 の入力設定を借りる機種は、借り元の値を共有する。
+            //
+            //   **細ゲインより上に置く。** 信号は粗ゲイン(ADC手前のアナログ増幅)→
+            //   細ゲインの順に通り、合わせる手順も同じ順(粗で振幅を収めてから、細で
+            //   白レベルとホワイトバランスを詰める)。粗を後で変えると細の合わせが崩れる。
+            ui.horizontal(|ui| {
+                ui.monospace("粗ゲイン");
+                ui.monospace("ゲイン = 0.5 + N/10");
+            });
+            let coarse_row = |ui: &mut egui::Ui, label: &str, val: &mut i32| -> bool {
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.monospace(format!("{label:<10}"));
+                    if ui.small_button("-").clicked() && *val > 0 {
+                        *val -= 1;
+                        changed = true;
+                    }
+                    changed |= ui.add(egui::DragValue::new(val).range(0..=15).speed(0.1))
+                        .changed();
+                    if ui.small_button("+").clicked() && *val < 15 {
+                        *val += 1;
+                        changed = true;
+                    }
+                    ui.monospace(format!("×{:.1}", 0.5 + *val as f32 / 10.0));
+                });
+                changed
+            };
+            if coarse_row(ui, "  coarse_R", &mut self.tune_coarse_r) {
+                send.push((protocol::CFG_KEY_COARSE_GAIN_R, self.tune_coarse_r as u32));
+            }
+            let g = coarse_row(ui, "  coarse_G", &mut self.tune_coarse_g);
+            let b = coarse_row(ui, "  coarse_B", &mut self.tune_coarse_b);
+            if g || b {
+                send.push((protocol::CFG_KEY_COARSE_GAIN_GB,
+                           ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32));
+            }
             // --- TVPの細ゲイン(白バランスと白レベル)---
             //
             // ★**基板ごとに違う。** アナログ3経路のばらつきを埋める値なので、
@@ -6179,48 +6226,6 @@ impl Session {
                     1.0 + self.tune_gain_g as f32 / 256.0,
                     1.0 + self.tune_gain_b as f32 / 256.0));
             });
-            // --- TVPの粗ゲイン(入力の振幅に合わせる)---
-            //
-            // ★**強すぎる信号はここで下げる。** 細ゲインは 1.0〜2.0倍で上げる方向にしか
-            //   効かない。一部のアーケード基板のように振幅が大きい映像源では、細ゲインを
-            //   0 にしても白が 255 に張り付くので、粗ゲインを既定の1.2倍(N=7)から下げる。
-            //   0.5倍(N=0)まで下げられる。基板上に減衰器は無いので、それでも飽和する
-            //   信号は基板の外で落とすしかない。
-            //
-            //   G と B は同じレジスタ(1Bh の [7:4]/[3:0])なので、どちらを触っても
-            //   両方の値を詰めて送る。R は 1Ch の [3:0] だけ(ビット割りが違う)。
-            //   機種ごとに覚える(reg_overrides)ので、機種を戻せば既定に戻る。
-            ui.horizontal(|ui| {
-                ui.monospace("粗ゲイン");
-                ui.monospace("ゲイン = 0.5 + N/10");
-            });
-            let coarse_row = |ui: &mut egui::Ui, label: &str, val: &mut i32| -> bool {
-                let mut changed = false;
-                ui.horizontal(|ui| {
-                    ui.monospace(format!("{label:<10}"));
-                    if ui.small_button("-").clicked() && *val > 0 {
-                        *val -= 1;
-                        changed = true;
-                    }
-                    changed |= ui.add(egui::DragValue::new(val).range(0..=15).speed(0.1))
-                        .changed();
-                    if ui.small_button("+").clicked() && *val < 15 {
-                        *val += 1;
-                        changed = true;
-                    }
-                    ui.monospace(format!("×{:.1}", 0.5 + *val as f32 / 10.0));
-                });
-                changed
-            };
-            if coarse_row(ui, "  coarse_R", &mut self.tune_coarse_r) {
-                send.push((protocol::CFG_KEY_COARSE_GAIN_R, self.tune_coarse_r as u32));
-            }
-            let g = coarse_row(ui, "  coarse_G", &mut self.tune_coarse_g);
-            let b = coarse_row(ui, "  coarse_B", &mut self.tune_coarse_b);
-            if g || b {
-                send.push((protocol::CFG_KEY_COARSE_GAIN_GB,
-                           ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32));
-            }
             // ★**既定が画面から分からないので、その場で戻せるようにする。**
             //   細ゲインと粗ゲインを、いまの機種の入力設定の値へ戻す。送った値が
             //   プロファイルと同じになるので、機種ごとに覚えた上書き(reg_overrides)も
