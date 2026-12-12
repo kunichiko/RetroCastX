@@ -1682,6 +1682,13 @@ struct Session {
     tune_pixfmt: i32,
     tune_gain_g: i32,
     tune_gain_b: i32,
+    /// TVPの粗ゲイン(レジスタ1Bh/1Ch)の N。ゲイン = 0.5 + N/10(0.5〜2.0倍)。
+    /// 細ゲインは1倍より下げられないので、**信号が強すぎる映像源(一部の
+    /// アーケード基板など)で白が飽和するときはこちらを下げる。**
+    /// G と B は同じキー(1Bh の上下4bit)に載っている。値はボードから読み戻す
+    tune_coarse_r: i32,
+    tune_coarse_g: i32,
+    tune_coarse_b: i32,
     /// 現在のウィンドウ内寸(保存用)
     window_size: egui::Vec2,
     /// ウィンドウ位置(復元用)。並びを戻すのに要る
@@ -2017,6 +2024,10 @@ impl Session {
             tune_pixfmt: protocol::PIXFMT_RGB555 as i32,
             tune_gain_g: 61,
             tune_gain_b: 57,
+            // TVP の既定(1.2倍)。ボードから読み戻して上書きされる
+            tune_coarse_r: 7,
+            tune_coarse_g: 7,
+            tune_coarse_b: 7,
             window_size: egui::vec2(cfg.window_w, cfg.window_h),
             window_pos: cfg.window_x.zip(cfg.window_y).map(|(x, y)| egui::pos2(x, y)),
             viewport_shown: false,
@@ -4112,7 +4123,7 @@ impl Session {
     }
 
     /// 実行時に調整できるキーの一覧。読み戻しと表示の同期に使う
-    const TUNE_KEYS: [u16; 17] = [
+    const TUNE_KEYS: [u16; 19] = [
         protocol::CFG_KEY_VBP,
         protocol::CFG_KEY_HS_OFFSET,
         protocol::CFG_KEY_PLL_DIVIDE,
@@ -4123,6 +4134,8 @@ impl Session {
         protocol::CFG_KEY_GAIN_R,
         protocol::CFG_KEY_GAIN_G,
         protocol::CFG_KEY_GAIN_B,
+        protocol::CFG_KEY_COARSE_GAIN_GB,
+        protocol::CFG_KEY_COARSE_GAIN_R,
         protocol::CFG_KEY_PIXFMT,
         protocol::CFG_KEY_SOG_THRESH,
         protocol::CFG_KEY_SYNC_CTL2,
@@ -4496,6 +4509,11 @@ impl Session {
             protocol::CFG_KEY_GAIN_R => self.tune_gain_r = val as i32,
             protocol::CFG_KEY_GAIN_G => self.tune_gain_g = val as i32,
             protocol::CFG_KEY_GAIN_B => self.tune_gain_b = val as i32,
+            protocol::CFG_KEY_COARSE_GAIN_GB => {
+                self.tune_coarse_g = ((val >> 4) & 0xF) as i32;
+                self.tune_coarse_b = (val & 0xF) as i32;
+            }
+            protocol::CFG_KEY_COARSE_GAIN_R => self.tune_coarse_r = (val & 0xF) as i32,
             protocol::CFG_KEY_SOG_THRESH => self.tune_sog_thresh = (val as i32).min(31),
             protocol::CFG_KEY_SYNC_CTL2 => self.tune_sync_ctl2 = (val as i32).min(255),
             protocol::CFG_KEY_SOG_VTH => self.tune_sog_vth = (val as i32).min(65535),
@@ -6161,6 +6179,48 @@ impl Session {
                     1.0 + self.tune_gain_g as f32 / 256.0,
                     1.0 + self.tune_gain_b as f32 / 256.0));
             });
+            // --- TVPの粗ゲイン(入力の振幅に合わせる)---
+            //
+            // ★**強すぎる信号はここで下げる。** 細ゲインは 1.0〜2.0倍で上げる方向にしか
+            //   効かない。一部のアーケード基板のように振幅が大きい映像源では、細ゲインを
+            //   0 にしても白が 255 に張り付くので、粗ゲインを既定の1.2倍(N=7)から下げる。
+            //   0.5倍(N=0)まで下げられる。基板上に減衰器は無いので、それでも飽和する
+            //   信号は基板の外で落とすしかない。
+            //
+            //   G と B は同じレジスタ(1Bh の [7:4]/[3:0])なので、どちらを触っても
+            //   両方の値を詰めて送る。R は 1Ch の [3:0] だけ(ビット割りが違う)。
+            //   機種ごとに覚える(reg_overrides)ので、機種を戻せば既定に戻る。
+            ui.horizontal(|ui| {
+                ui.monospace("粗ゲイン");
+                ui.monospace("ゲイン = 0.5 + N/10");
+            });
+            let coarse_row = |ui: &mut egui::Ui, label: &str, val: &mut i32| -> bool {
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.monospace(format!("{label:<10}"));
+                    if ui.small_button("-").clicked() && *val > 0 {
+                        *val -= 1;
+                        changed = true;
+                    }
+                    changed |= ui.add(egui::DragValue::new(val).range(0..=15).speed(0.1))
+                        .changed();
+                    if ui.small_button("+").clicked() && *val < 15 {
+                        *val += 1;
+                        changed = true;
+                    }
+                    ui.monospace(format!("×{:.1}", 0.5 + *val as f32 / 10.0));
+                });
+                changed
+            };
+            if coarse_row(ui, "  coarse_R", &mut self.tune_coarse_r) {
+                send.push((protocol::CFG_KEY_COARSE_GAIN_R, self.tune_coarse_r as u32));
+            }
+            let g = coarse_row(ui, "  coarse_G", &mut self.tune_coarse_g);
+            let b = coarse_row(ui, "  coarse_B", &mut self.tune_coarse_b);
+            if g || b {
+                send.push((protocol::CFG_KEY_COARSE_GAIN_GB,
+                           ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32));
+            }
             // --- 同期の切り方(SOGスライス閾値と VSOUT の作り方)---
             //
             // ★**この2つは絵を見ながら振って決めるたぐいの値で、合わせ方が確立している。**
