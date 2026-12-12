@@ -1979,6 +1979,16 @@ fn tick_stats(
     // 毎秒の値は前回の集計との差から出す(組立が作り直されて減ったら 0)
     let pps = asm.stats.packets.saturating_sub(stats.packets) as f32 / secs;
     let lost_per_s = asm.stats.lost_packets.saturating_sub(stats.lost_packets) as f32 / secs;
+    // ★**落としたら端末へ1行残す。** パネルの lost は累計しか見せないので、いつ・どの
+    //   場面で・何個まとめて落ちたかは記録からしか読めない。NIC の統計はドライバ次第で
+    //   当てにならない(Realtek の USB アダプタは捨てた数を数えていなかった、
+    //   2026-12-12)ので、seq の飛びから数えたこちらを正とする
+    let lost_new = asm.stats.lost_packets.saturating_sub(stats.lost_packets);
+    if lost_new > 0 {
+        eprintln!("[{:7}] lost +{lost_new}  ({:.0} pkt/s)  計 {}",
+                  log_ms(), asm.stats.packets.saturating_sub(stats.packets) as f32 / secs,
+                  asm.stats.lost_packets);
+    }
     *stats = StatsSnapshot {
         packets: asm.stats.packets,
         pps,
