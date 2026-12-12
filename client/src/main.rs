@@ -90,10 +90,23 @@ pub(crate) const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android
 /// コンソールから起動されたときだけ、その親コンソールへ標準出力を戻す。
 /// Explorer から起動したときは親が無いので何も起きない(コンソールは出ない)。
 /// **最初の出力より前に呼ぶこと** — 標準ハンドルは初回使用時に決まるため。
+///
+/// ★**出力がファイルなどへ振り向けてあるなら繋ぎ直さない。** `viewer.exe > log 2>&1`
+///   と起動しても、親のコンソールへ繋ぎ直すと出力がそちらへ行き、ファイルは空のまま
+///   になっていた(Windows でログを取ろうとして気づいた、2026-12-12)
 #[cfg(windows)]
 fn attach_parent_console() {
-    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
-    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+    };
+    unsafe {
+        let h = GetStdHandle(STD_ERROR_HANDLE);
+        if !h.is_null() && h as isize != -1 && GetFileType(h) != FILE_TYPE_UNKNOWN {
+            return;
+        }
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
 }
 
 #[cfg(not(windows))]
