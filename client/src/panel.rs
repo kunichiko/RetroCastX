@@ -1045,6 +1045,9 @@ impl Session {
         {
             self.jumbo = on;
             self.jumbo_fell_back = false;
+            // 入れたら NIC を調べ直す
+            self.jumbo_nic = None;
+            self.jumbo_nic_msg = None;
             self.shared.jumbo_want.store(on, Relaxed);
             // 入れ直したら、前に失敗していても試し直す
             self.shared.jumbo_failed.store(false, Relaxed);
@@ -1058,6 +1061,9 @@ impl Session {
             ui.colored_label(theme::AMBER, small(
                 "届かなかったのでオフにしました。この PC の NIC の MTU と、\n\
                  ハブがジャンボフレームに対応しているかを確かめてください".into()));
+        }
+        if self.jumbo || self.jumbo_fell_back {
+            self.jumbo_nic_ui(ui);
         }
         if !self.jumbo {
             return;
@@ -1074,6 +1080,93 @@ impl Session {
             } else {
                 "頼んでいます(まだ大きなパケットは来ていません)".into()
             }).color(MUTED));
+        }
+    }
+
+    /// この PC の NIC のジャンボパケットを調べ、足りなければ「直す(管理者)」を出す。
+    ///
+    /// ★**受信バッファーと同じく、押したら直る**ようにする(`netcheck::run_elevated`。
+    ///   UAC が出て、その1コマンドだけ管理者で走る)。NIC が一瞬切れるので、少し
+    ///   待ってから調べ直し、足りていればジャンボを試し直す。
+    /// ★調べるのは、チェックを入れたとき・届かずにオフにしたときだけ(レジストリを
+    ///   毎フレーム読まない)。Windows 以外は調べられないので案内だけ出す
+    fn jumbo_nic_ui(&mut self, ui: &mut egui::Ui) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let small = |t: String| egui::RichText::new(t).size(11.0);
+        let now = std::time::Instant::now();
+        let recheck = self.jumbo_nic_recheck_at.is_some_and(|t| now >= t);
+        if self.jumbo_nic.is_none() || recheck {
+            let Some(addr) = self.board_addr_for_netcheck() else { return };
+            let j = netcheck::probe_jumbo(&addr);
+            if recheck {
+                self.jumbo_nic_recheck_at = None;
+                if j.ok() {
+                    self.jumbo_nic_msg = Some("ジャンボパケットを有効にしました".into());
+                    // 届かずにオフにしていたなら、もう一度試す
+                    if self.jumbo_fell_back {
+                        self.jumbo = true;
+                        self.jumbo_fell_back = false;
+                        self.shared.jumbo_want.store(true, Relaxed);
+                        self.shared.jumbo_failed.store(false, Relaxed);
+                        self.shared.jumbo_renew_now.store(true, Relaxed);
+                        self.mark_settings_dirty();
+                    }
+                } else {
+                    self.jumbo_nic_msg =
+                        Some("まだ有効になっていません(管理者で拒否した可能性)".into());
+                }
+            }
+            self.jumbo_nic = Some(j);
+        }
+        if let Some(m) = &self.jumbo_nic_msg {
+            ui.label(small(m.clone()).color(MUTED));
+        }
+        let j = self.jumbo_nic.clone().unwrap_or(netcheck::Jumbo::Unknown);
+        match &j {
+            netcheck::Jumbo::Known { adapter, value, max } if !j.ok() => {
+                if j.nic_limited() {
+                    ui.colored_label(theme::AMBER, small(format!(
+                        "この PC の NIC({adapter})はジャンボパケットを {} までしか\n\
+                         選べないので、受けられません", max.unwrap_or(*value))));
+                    return;
+                }
+                ui.colored_label(theme::AMBER, small(format!(
+                    "この PC の NIC({adapter})のジャンボパケットが無効です({value})")));
+                if self.jumbo_nic_recheck_at.is_some() {
+                    ui.label(small("NIC を設定しています…".into()).color(MUTED));
+                    return;
+                }
+                let cmd = j.fix_command();
+                ui.horizontal(|ui| {
+                    if ui.small_button("直す(管理者)")
+                        .on_hover_text("ジャンボパケットを有効にします(UAC が出ます)。\n\
+                                        NIC が数秒切れます")
+                        .clicked()
+                    {
+                        match netcheck::run_elevated(&cmd) {
+                            Ok(()) => {
+                                self.jumbo_nic_msg = None;
+                                self.jumbo_nic_recheck_at =
+                                    Some(now + std::time::Duration::from_secs(8));
+                            }
+                            Err(e) => self.jumbo_nic_msg = Some(e),
+                        }
+                    }
+                    if ui.small_button("コマンドをコピー").clicked() {
+                        ui.ctx().copy_text(cmd.clone());
+                    }
+                });
+            }
+            netcheck::Jumbo::Unsupported => {
+                ui.colored_label(theme::AMBER, small(
+                    "この PC の NIC はジャンボパケットに対応していません".into()));
+            }
+            _ if !cfg!(windows) && self.jumbo_fell_back => {
+                ui.label(small("Mac は「システム設定 › ネットワーク › Ethernet › 詳細 ›\n\
+                                ハードウェア」で MTU を「ジャンボ(9000)」にします".into())
+                         .color(MUTED));
+            }
+            _ => {}
         }
     }
 

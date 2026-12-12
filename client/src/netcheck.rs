@@ -130,6 +130,62 @@ impl Buffers {
     }
 }
 
+/// ジャンボパケットがこれ以上なら、ボードのジャンボ(UDP 8972 = MTU 9000)を受けられる。
+/// `*JumboPacket` の値は Ethernet フレームの大きさ(ヘッダ 14 バイト込み)で、
+/// 「無効」は 1514、I219 は 4088 / 9014 から選ばせる(TS-P330 で確認)
+pub const JUMBO_NEEDED: u32 = 9014;
+
+/// ジャンボパケット(`*JumboPacket`)の設定を調べた結果
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Jumbo {
+    /// 読めた。`max` はドライバが選ばせる最大(読めなければ None)
+    Known { adapter: String, value: u32, max: Option<u32> },
+    /// このアダプタは `*JumboPacket` を公開していない(ジャンボに対応していない)
+    Unsupported,
+    /// 調べられなかった(Windows以外、経路が引けない、レジストリが読めない等)
+    Unknown,
+}
+
+impl Jumbo {
+    /// ボードのジャンボを受けられる大きさになっているか
+    pub fn ok(&self) -> bool {
+        matches!(self, Self::Known { value, .. } if *value >= JUMBO_NEEDED)
+    }
+
+    /// 直せるか。足りなくて、ドライバが足りる大きさを選ばせている(上限が読めない
+    /// ときは試す価値がある)
+    pub fn can_fix(&self) -> bool {
+        matches!(self, Self::Known { value, max, .. }
+                 if *value < JUMBO_NEEDED && max.map_or(true, |m| m >= JUMBO_NEEDED))
+    }
+
+    /// 足りないが、ドライバの上限が足りない(この NIC ではジャンボを受けられない)
+    pub fn nic_limited(&self) -> bool {
+        matches!(self, Self::Known { value, max: Some(m), .. }
+                 if *value < JUMBO_NEEDED && *m < JUMBO_NEEDED)
+    }
+
+    pub fn adapter(&self) -> Option<&str> {
+        match self {
+            Self::Known { adapter, .. } => Some(adapter.as_str()),
+            _ => None,
+        }
+    }
+
+    /// 直すときに設定する値。ドライバの上限か、読めなければ 9014
+    pub fn target(&self) -> u32 {
+        match self {
+            Self::Known { max: Some(m), .. } => (*m).max(JUMBO_NEEDED),
+            _ => JUMBO_NEEDED,
+        }
+    }
+
+    /// 直し方のコマンド(`target` にする)
+    pub fn fix_command(&self) -> String {
+        adv_command(self.adapter(), "*JumboPacket", self.target())
+    }
+}
+
 /// 上限が足りない NIC のときに勧めること。
 /// I219 は TS-P330 で 2048 にでき、取りこぼしが消えることを測ってある
 pub const NIC_ADVICE: &str =
@@ -154,10 +210,15 @@ pub fn param_max(ty: Option<&str>, max: Option<&str>, enum_names: &[String]) -> 
 ///   書く。名前は OS から来る文字列で、こちらが選べない ─ エスケープを省くと、
 ///   引用符を含む名前でコマンドが壊れる(黙って別のことをする方が、動かないより悪い)。
 pub fn fix_command(adapter: Option<&str>, value: u32) -> String {
+    adv_command(adapter, "*ReceiveBuffers", value)
+}
+
+/// NIC の advanced property を1つ書き換えるコマンド(受信バッファー・ジャンボパケット)
+pub fn adv_command(adapter: Option<&str>, keyword: &str, value: u32) -> String {
     let name = adapter.unwrap_or("イーサネット").replace('\'', "''");
     format!(
         "Set-NetAdapterAdvancedProperty -Name '{name}' \
-         -RegistryKeyword '*ReceiveBuffers' -RegistryValue {value}"
+         -RegistryKeyword '{keyword}' -RegistryValue {value}"
     )
 }
 
@@ -190,9 +251,22 @@ pub fn probe(board: &str) -> Buffers {
     }
 }
 
+/// `board` への経路上にある NIC のジャンボパケットの設定を返す(Windows のみ)
+pub fn probe_jumbo(board: &str) -> Jumbo {
+    match board.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => imp::probe_jumbo(ip),
+        Err(_) => Jumbo::Unknown,
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    use super::Buffers;
+    use super::{Buffers, Jumbo};
+
+    pub fn probe_jumbo(_ip: std::net::Ipv4Addr) -> Jumbo {
+        // macOS / Linux は NIC の MTU を OS の設定で変える(ここでは調べない)
+        Jumbo::Unknown
+    }
 
     pub fn probe(_ip: std::net::Ipv4Addr) -> Buffers {
         // 受信バッファーの取りこぼしは Windows 固有の問題。macOS/Linux では
@@ -211,7 +285,7 @@ mod imp {
         GetBestInterfaceEx,
     };
     use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
-    use super::Buffers;
+    use super::{Buffers, Jumbo};
     use crate::winreg::{from_wide, Key, HKEY_LOCAL_MACHINE};
 
     /// ネットワークアダプタのクラスキー。各アダプタが 0000, 0001, ... で並ぶ。
@@ -219,10 +293,20 @@ mod imp {
     const NET_CLASS_KEY: &str =
         r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}";
 
+    pub fn probe_jumbo(ip: Ipv4Addr) -> Jumbo {
+        let Some(index) = best_interface(ip) else { return Jumbo::Unknown };
+        let Some((guid, alias)) = interface_identity(index) else { return Jumbo::Unknown };
+        match adv_prop(&guid, "*JumboPacket") {
+            Some(Some((value, max))) => Jumbo::Known { adapter: alias, value, max },
+            Some(None) => Jumbo::Unsupported,
+            None => Jumbo::Unknown,
+        }
+    }
+
     pub fn probe(ip: Ipv4Addr) -> Buffers {
         let Some(index) = best_interface(ip) else { return Buffers::Unknown };
         let Some((guid, alias)) = interface_identity(index) else { return Buffers::Unknown };
-        match receive_buffers(&guid) {
+        match adv_prop(&guid, "*ReceiveBuffers") {
             Some(Some((value, max))) => Buffers::Known { adapter: alias, value, max },
             // キーは見つかったが *ReceiveBuffers が無い = ドライバが公開していない
             Some(None) => Buffers::Unsupported,
@@ -281,8 +365,8 @@ mod imp {
     /// クラスキーを列挙して `NetCfgInstanceId` が一致するものを探す。
     ///
     /// 戻り値: `None` = キーが見つからない/読めない、`Some(None)` = キーはあるが
-    /// `*ReceiveBuffers` が無い(ドライバが公開していない)、`Some(Some(v))` = 値。
-    fn receive_buffers(guid: &str) -> Option<Option<(u32, Option<u32>)>> {
+    /// `keyword` が無い(ドライバが公開していない)、`Some(Some(v))` = (値, 上限)。
+    fn adv_prop(guid: &str, keyword: &str) -> Option<Option<(u32, Option<u32>)>> {
         let class = Key::open(HKEY_LOCAL_MACHINE, NET_CLASS_KEY)?;
         for name in class.subkeys() {
             // 配下には番号のキー(0000, 0001, ...)のほかに `Properties` が混ざる。
@@ -296,12 +380,13 @@ mod imp {
             if id.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(guid)) {
                 // 値は REG_SZ で入ることが多いが、ドライバによっては REG_DWORD。
                 // どちらでも読めるようにする
-                let Some(value) = sub.u32_or_string("*ReceiveBuffers") else {
+                let Some(value) = sub.u32_or_string(keyword) else {
                     return Some(None);
                 };
-                // 上限。ドライバが書いた選べる範囲(Intel I219-LM: type=int, max=2048。
-                // TS-P330 で確認)。読めなくても値の判定はできるので None で続ける
-                let params = sub.sub(r"Ndi\Params\*ReceiveBuffers");
+                // 上限。ドライバが書いた選べる範囲(Intel I219-LM: *ReceiveBuffers は
+                // type=int, max=2048、*JumboPacket は enum で 1514/4088/9014。TS-P330 で
+                // 確認)。読めなくても値の判定はできるので None で続ける
+                let params = sub.sub(&format!(r"Ndi\Params\{keyword}"));
                 let max = params.as_ref().and_then(|p| {
                     let names = p.sub("enum").map(|e| e.value_names()).unwrap_or_default();
                     super::param_max(p.string("type").as_deref(),
@@ -403,6 +488,28 @@ mod tests {
         assert_eq!(param_max(Some("Enum"), Some("9999"), &names), Some(512), "enum は max を見ない");
         assert_eq!(param_max(Some("int"), None, &[]), None);
         assert_eq!(param_max(Some("enum"), None, &[]), None);
+    }
+
+    #[test]
+    fn jumbo_needs_9014_and_fixes_to_driver_max() {
+        let j = |value, max| Jumbo::Known { adapter: "イーサネット".into(), value, max };
+        // I219: 無効(1514)→ 9014 にできる
+        assert!(!j(1514, Some(9014)).ok());
+        assert!(j(1514, Some(9014)).can_fix());
+        assert_eq!(j(1514, Some(9014)).target(), 9014);
+        assert!(j(9014, Some(9014)).ok());
+        assert!(!j(9014, Some(9014)).can_fix(), "足りているのに直すと言った");
+        // 4088 までの NIC は直せない(ボードの 8972 は収まらない)
+        assert!(j(1514, Some(4088)).nic_limited());
+        assert!(!j(1514, Some(4088)).can_fix());
+        // 上限が読めなければ 9014 を試す
+        assert_eq!(j(1514, None).target(), 9014);
+        assert!(j(1514, None).can_fix());
+        // 9216 まで選べる NIC はその上限にする
+        assert_eq!(j(1514, Some(9216)).target(), 9216);
+        assert!(!Jumbo::Unsupported.ok() && !Jumbo::Unknown.can_fix());
+        let cmd = j(1514, Some(9014)).fix_command();
+        assert!(cmd.contains("'*JumboPacket'") && cmd.ends_with("9014"), "{cmd}");
     }
 
     #[test]
