@@ -1,6 +1,12 @@
 {
   "bitstreams": [
     {
+      "name": "v1.13.0",
+      "file": "retrocastx_v1.13.0.bit",
+      "date": "2026-12-12",
+      "note": "gw-v1.13.0: ジャンボフレームで送れるようにし、送信の診断を足す\n\n- 購読者が頼んだら、映像をジャンボフレーム(UDP 8972 バイトまで)で送る。\n  1ラインが1パケットに収まり、毎秒のパケット数が半分以下になる(RGB888 で\n  毎秒約6万 → 約3.2万)。SUBSCRIBE の offset 14 を max_payload(受けられる\n  UDP ペイロードの最大)にし、ANNOUNCE の caps bit6 を CAP_JUMBO にした。\n  頼まない Viewer(古い Viewer を含む)には従来どおり 1472 で送る(#135)\n- 送信で捨てたフレームの数と、ポートごとに RXC の停止・リンク断を判断した\n  回数を CONFIG 0xB0〜0xB2 で読めるようにした。Viewer の lost が、ボードで\n  捨てたのか外で落ちたのかを分けられる(#132)\n\n★ジャンボフレームを使うには、Viewer 側の対応(次の Viewer)と、受け手の NIC・\n  経路(ハブ)の対応が要ります。古い Viewer でもそのまま動きます(標準で送る)。\n\n\n---\nビルド: seed 5 / oss-cad-suite 2026-09-03 / litex 93c8d230e"
+    },
+    {
       "name": "v1.12.0",
       "file": "retrocastx_v1.12.0.bit",
       "date": "2026-12-12",
