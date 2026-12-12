@@ -139,7 +139,14 @@ pub const JUMBO_NEEDED: u32 = 9014;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Jumbo {
     /// 読めた。`max` はドライバが選ばせる最大(読めなければ None)
-    Known { adapter: String, value: u32, max: Option<u32> },
+    Known {
+        adapter: String,
+        /// NIC の識別子(NetCfgInstanceId)。設定を変えたあとの調べ直しは、この同じ NIC に
+        /// 対して行う(`probe_jumbo_nic`)。Windows 以外では空
+        guid: String,
+        value: u32,
+        max: Option<u32>,
+    },
     /// このアダプタは `*JumboPacket` を公開していない(ジャンボに対応していない)
     Unsupported,
     /// 調べられなかった(Windows以外、経路が引けない、レジストリが読めない等)
@@ -184,7 +191,15 @@ impl Jumbo {
     pub fn fix_command(&self) -> String {
         adv_command(self.adapter(), "*JumboPacket", self.target())
     }
+
+    /// 元に戻すコマンド(ジャンボパケットを無効 = 1514 にする)
+    pub fn restore_command(&self) -> String {
+        adv_command(self.adapter(), "*JumboPacket", JUMBO_OFF)
+    }
 }
+
+/// ジャンボパケットの「無効」の値(標準の Ethernet フレーム 1514 バイト)
+pub const JUMBO_OFF: u32 = 1514;
 
 /// 上限が足りない NIC のときに勧めること。
 /// I219 は TS-P330 で 2048 にでき、取りこぼしが消えることを測ってある
@@ -259,12 +274,25 @@ pub fn probe_jumbo(board: &str) -> Jumbo {
     }
 }
 
+/// 前に調べた NIC(`Jumbo::Known` の guid と表示名)を、もう一度調べる。
+///
+/// ★**NIC の設定を変えたあとは、NIC を探し直さない。** アダプタのリセット中は経路も
+///   ARP 表も当てにならず、探し直すと未接続の Wi-Fi を選んだ(2026-12-12)。
+///   落ち着いているときに特定した同じ NIC のレジストリを読み直す
+pub fn probe_jumbo_nic(guid: &str, adapter: &str) -> Jumbo {
+    imp::probe_jumbo_nic(guid, adapter)
+}
+
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use super::{Buffers, Jumbo};
 
     pub fn probe_jumbo(_ip: std::net::Ipv4Addr) -> Jumbo {
         // macOS / Linux は NIC の MTU を OS の設定で変える(ここでは調べない)
+        Jumbo::Unknown
+    }
+
+    pub fn probe_jumbo_nic(_guid: &str, _adapter: &str) -> Jumbo {
         Jumbo::Unknown
     }
 
@@ -297,7 +325,16 @@ mod imp {
         let Some(index) = best_interface(ip) else { return Jumbo::Unknown };
         let Some((guid, alias)) = interface_identity(index) else { return Jumbo::Unknown };
         match adv_prop(&guid, "*JumboPacket") {
-            Some(Some((value, max))) => Jumbo::Known { adapter: alias, value, max },
+            Some(Some((value, max))) => Jumbo::Known { adapter: alias, guid, value, max },
+            Some(None) => Jumbo::Unsupported,
+            None => Jumbo::Unknown,
+        }
+    }
+
+    pub fn probe_jumbo_nic(guid: &str, adapter: &str) -> Jumbo {
+        match adv_prop(guid, "*JumboPacket") {
+            Some(Some((value, max))) => Jumbo::Known {
+                adapter: adapter.to_string(), guid: guid.to_string(), value, max },
             Some(None) => Jumbo::Unsupported,
             None => Jumbo::Unknown,
         }
@@ -314,9 +351,18 @@ mod imp {
         }
     }
 
-    /// ボードへの経路が使うインターフェース番号。
-    /// 「全アダプタを見る」のではなく経路で選ぶのが要点(Wi-Fiと有線が両方
-    /// 生きている機械で誤判定しないため)。
+    /// ボードと実際にやり取りしているインターフェース番号。
+    /// 「全アダプタを見る」のではなく、ボードの居る NIC を選ぶのが要点(Wi-Fiと有線が
+    /// 両方ある機械で誤判定しないため)。
+    ///
+    /// ★**リンクローカル(169.254.x.x)のボードは経路では引けない。** `GetBestInterfaceEx`
+    ///   は成功しても番号 0(該当なし)を返した(実機、2026-12-12)。そのときは近隣キャッシュ
+    ///   (ARP 表)でボードの IP が載っている NIC を使う。Viewer はボードへ CONFIG などを
+    ///   直接送っているので、映像が届いている NIC に載る。
+    /// ★**NIC が落ち着いているときに1回だけ引き、以後はその NIC(GUID)を使う。**
+    ///   NIC の設定を変えている最中(アダプタのリセット中)に引き直すと、経路も ARP 表も
+    ///   当てにならず、未接続の Wi-Fi を選んで「対応していません」と出た。調べ直しは
+    ///   `probe_jumbo_nic` で同じ NIC に対して行う
     fn best_interface(ip: Ipv4Addr) -> Option<u32> {
         let mut sa: SOCKADDR_IN = unsafe { std::mem::zeroed() };
         sa.sin_family = AF_INET;
@@ -325,7 +371,53 @@ mod imp {
         let rc = unsafe {
             GetBestInterfaceEx(&sa as *const _ as *const _, &mut index)
         };
-        (rc == NO_ERROR).then_some(index)
+        if rc == NO_ERROR && index != 0 {
+            Some(index)
+        } else {
+            neighbor_interface(ip)
+        }
+    }
+
+    /// 近隣キャッシュ(ARP 表)で `ip` が載っている NIC の番号。
+    ///
+    /// ★**つながっている NIC の行だけを使い、Reachable を優先する。** 同じ IP が
+    ///   未接続の Wi-Fi に Stale で残っていることがあり、NIC のリセット中(有線の行が
+    ///   一時的に消える)にそれを拾って「Wi-Fi はジャンボ非対応」と出た(2026-12-12)
+    fn neighbor_interface(ip: Ipv4Addr) -> Option<u32> {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            FreeMibTable, GetIpNetTable2, MIB_IPNET_TABLE2,
+        };
+        use windows_sys::Win32::Networking::WinSock::NlnsReachable;
+        let want = u32::from_ne_bytes(ip.octets());
+        let mut table: *mut MIB_IPNET_TABLE2 = std::ptr::null_mut();
+        if unsafe { GetIpNetTable2(AF_INET, &mut table) } != NO_ERROR || table.is_null() {
+            return None;
+        }
+        // SAFETY: GetIpNetTable2 が成功したので table は NumEntries 個の行を持つ。
+        //   読み終えたら FreeMibTable で返す
+        let rows: Vec<(u32, bool)> = unsafe {
+            let n = (*table).NumEntries as usize;
+            std::slice::from_raw_parts((*table).Table.as_ptr(), n)
+                .iter()
+                .filter(|r| r.Address.si_family == AF_INET
+                            && r.Address.Ipv4.sin_addr.S_un.S_addr == want
+                            && r.PhysicalAddressLength == 6)
+                .map(|r| (r.InterfaceIndex, r.State == NlnsReachable))
+                .collect()
+        };
+        unsafe { FreeMibTable(table as *const _) };
+        let up: Vec<(u32, bool)> = rows.into_iter().filter(|(i, _)| is_up(*i)).collect();
+        up.iter().find(|(_, reach)| *reach).or(up.first()).map(|(i, _)| *i)
+    }
+
+    /// NIC がつながっているか(OperStatus が Up)
+    fn is_up(index: u32) -> bool {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{GetIfEntry2, MIB_IF_ROW2};
+        use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+        let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
+        row.InterfaceIndex = index;
+        let rc = unsafe { GetIfEntry2(&mut row) };
+        rc == NO_ERROR && row.OperStatus == IfOperStatusUp
     }
 
     /// index → (NetCfgInstanceId の GUID 文字列, 表示名)
@@ -492,7 +584,8 @@ mod tests {
 
     #[test]
     fn jumbo_needs_9014_and_fixes_to_driver_max() {
-        let j = |value, max| Jumbo::Known { adapter: "イーサネット".into(), value, max };
+        let j = |value, max| Jumbo::Known {
+            adapter: "イーサネット".into(), guid: String::new(), value, max };
         // I219: 無効(1514)→ 9014 にできる
         assert!(!j(1514, Some(9014)).ok());
         assert!(j(1514, Some(9014)).can_fix());
@@ -549,9 +642,19 @@ pub fn run_elevated(command: &str) -> Result<(), String> {
     imp_fix::apply(&ps_params(command))
 }
 
+/// `run_elevated` と同じだが、**コマンドが終わるまで待つ**(最大 60 秒)。戻り値は
+/// 終了コード。NIC の設定を変えてから接続し直すときに、変わり終わったことを知るため
+pub fn run_elevated_wait(command: &str) -> Result<u32, String> {
+    imp_fix::apply_wait(&ps_params(command))
+}
+
 #[cfg(not(target_os = "windows"))]
 mod imp_fix {
     pub fn apply(_params: &str) -> Result<(), String> {
+        Err("この機能は Windows だけです".into())
+    }
+
+    pub fn apply_wait(_params: &str) -> Result<u32, String> {
         Err("この機能は Windows だけです".into())
     }
 }
@@ -564,6 +667,47 @@ mod imp_fix {
 
     fn wide(s: &str) -> Vec<u16> {
         std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn apply_wait(params: &str) -> Result<u32, String> {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        use windows_sys::Win32::UI::Shell::{
+            ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+        };
+        let op = wide("runas");
+        let file = wide("powershell.exe");
+        let par = wide(params);
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = op.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = par.as_ptr();
+        info.nShow = SW_HIDE as i32;
+        // SAFETY: info の文字列はいずれも NUL 終端で、呼び出し中は生存している
+        if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(match e.raw_os_error() {
+                Some(1223) => "許可されませんでした(UACで拒否)".into(),
+                _ => format!("起動できませんでした ({e})"),
+            });
+        }
+        if info.hProcess.is_null() {
+            return Ok(0);
+        }
+        // SAFETY: SEE_MASK_NOCLOSEPROCESS で受け取ったハンドル。読み終えたら閉じる
+        let code = unsafe {
+            let w = WaitForSingleObject(info.hProcess, 60_000);
+            let mut code = 0u32;
+            let got = GetExitCodeProcess(info.hProcess, &mut code);
+            CloseHandle(info.hProcess);
+            if w != WAIT_OBJECT_0 {
+                return Err("NIC の設定が終わりません(60秒)".into());
+            }
+            if got == 0 { 0 } else { code }
+        };
+        Ok(code)
     }
 
     pub fn apply(params: &str) -> Result<(), String> {
