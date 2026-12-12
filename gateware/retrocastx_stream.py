@@ -68,6 +68,9 @@ CAP_FRAME_CLOCKS = 1 << 3
 # ANNOUNCE caps bit4: 表示遅延の計測(フォトトランジスタ、CONFIG 0xA0〜0xA6)に
 # 対応している
 CAP_PHOTO_LAT = 1 << 4
+# ANNOUNCE caps bit6: ジャンボフレームで送れる。SUBSCRIBE の offset 14(受けられる UDP
+# ペイロードの最大)が jumbo_payload 以上なら、その大きさで断片を切る
+CAP_JUMBO = 1 << 6
 SCROLL_PX   = 4               # テストパターンのカラーバー横スクロール量[px/frame](host pattern.pyと一致必須)
 
 # パケットタイプ(FSM内部コード。プロトコル上のtype値とは別)
@@ -206,7 +209,7 @@ class RetroCastXStreamer(LiteXModule):
                  announce_period=1.0, mode_period=1.0, sub_timeout=10.0,
                  announce_ip=HOST_IP, udp_port_nr=UDP_PORT, my_ip=None,
                  caps=None,
-                 mtu_payload=1472, interlace=False,
+                 mtu_payload=1472, jumbo_payload=None, interlace=False,
                  audio_sources=None, audio_nsamples=240,
                  mac_address=MAC_ADDRESS, capture=None,
                  cfg_vbp=0, cfg_hs_offset=0, cfg_pll_divide=1104,
@@ -325,15 +328,30 @@ class RetroCastXStreamer(LiteXModule):
         #   RGB555 でも4の倍数は2の倍数を満たすため両立する。実行時に切り替える
         #   以上、整列単位を形式で変えると断片の途中で辻褄が合わなくなる。
         PX_ALIGN = 4
-        FRAG_PX_555 = ((mtu_payload - 20) // 2) & ~(PX_ALIGN - 1)
-        FRAG_PX_888 = ((mtu_payload - 20) // 3) & ~(PX_ALIGN - 1)
-        FRAG_PX_1   = (mtu_payload - 20) & ~(PX_ALIGN - 1)
-        FRAG_PX_4   = ((mtu_payload - 20) * 2) & ~7
+        def _frag_px(mp):
+            # (RGB555/YC8, RGB888, CVBS8, RGBI4) の1断片の最大ピクセル数
+            return (((mp - 20) // 2) & ~(PX_ALIGN - 1),
+                    ((mp - 20) // 3) & ~(PX_ALIGN - 1),
+                    (mp - 20) & ~(PX_ALIGN - 1),
+                    ((mp - 20) * 2) & ~7)
+        FRAG_PX_555, FRAG_PX_888, FRAG_PX_1, FRAG_PX_4 = _frag_px(mtu_payload)
         assert min(FRAG_PX_555, FRAG_PX_888) >= PX_ALIGN, "MTU too small"
-        FRAG_PX = Signal(16)           # 1断片の最大ピクセル数(形式で決まる)
-        self.comb += FRAG_PX.eq(Mux(fmt888, FRAG_PX_888,
-                                    Mux(fmt1, FRAG_PX_1,
-                                        Mux(fmt4, FRAG_PX_4, FRAG_PX_555))))
+        # ★**ジャンボフレームは購読者ごとに選ぶ。** SUBSCRIBE で「受けられる UDP
+        #   ペイロードの最大」を申告してもらい、jumbo_payload 以上ならジャンボの大きさ、
+        #   それ未満(古い Viewer の 0 を含む)なら標準の大きさで切る。
+        #   経路のどこかが対応していないと大きなパケットは黙って全部捨てられるので、
+        #   受け手が頼まない限り使わない。
+        #   2段にしたのは実行時の ÷3 を避けるため(どちらもビルド時の定数から選ぶだけ)
+        jumbo = jumbo_payload is not None and jumbo_payload > mtu_payload
+        J_PX = _frag_px(jumbo_payload) if jumbo else (FRAG_PX_555, FRAG_PX_888,
+                                                     FRAG_PX_1, FRAG_PX_4)
+        self.sub_jumbo = sub_jumbo = Signal()   # いまの購読者がジャンボを頼んでいる
+        FRAG_PX = Signal(16)           # 1断片の最大ピクセル数(形式と購読者で決まる)
+        def _pick(i):
+            return Mux(sub_jumbo, J_PX[i], (FRAG_PX_555, FRAG_PX_888, FRAG_PX_1, FRAG_PX_4)[i])
+        self.comb += FRAG_PX.eq(Mux(fmt888, _pick(1),
+                                    Mux(fmt1, _pick(2),
+                                        Mux(fmt4, _pick(3), _pick(0)))))
         def _nw(n):                    # パターン生成側(RGB555固定)用
             return 5 + n // 2
         # パターン生成側(cap_mode でない)は RGB555 固定。断片表はビルド時に作る
@@ -376,8 +394,8 @@ class RetroCastXStreamer(LiteXModule):
         #   width=1024 の実機ビルドは 555 が 367 語で 9bit になり 888 の 368 語が
         #   たまたま収まっていた。偶然で成立していただけなので必ず両方見る。
         px_max = ((width + PX_ALIGN - 1) // PX_ALIGN) * PX_ALIGN
-        nw_555_max = _nw(min(FRAG_PX_555, px_max))
-        nw_888_max = 5 + 3 * min(FRAG_PX_888, px_max) // 4
+        nw_555_max = _nw(min(max(FRAG_PX_555, J_PX[0]), px_max))
+        nw_888_max = 5 + 3 * min(max(FRAG_PX_888, J_PX[1]), px_max) // 4
         max_nwords = max(10, 11, aud_nwords if n_aud else 0,   # ANNOUNCE 10 / MODE 11
                          *(_nw(n) for _, n in frags),
                          nw_555_max, nw_888_max)
@@ -850,6 +868,8 @@ class RetroCastXStreamer(LiteXModule):
             If(sub_hit,
                 sub_ip.eq(rx_src_ip),
                 sub_port.eq(rx_src_port),
+                # offset 14 = 受けられる UDP ペイロードの最大(最終ビートの上位16bit)
+                *([sub_jumbo.eq(rx.data[16:32] >= jumbo_payload)] if jumbo else []),
                 sub_timer.eq(int(sys_clk_freq * sub_timeout) - 1),
             ).Elif(sub_timer != 0,
                 sub_timer.eq(sub_timer - 1),
@@ -1974,7 +1994,7 @@ class RetroCastXStream(SoCMini):
                  green_input=3, red_input=3, blue_input=3,
                  pll_divide=1104, hs_offset=0, vs_row_at_sync=525,
                  measure=True, mclk_out=True, auto_vtotal=True, vbp=0,
-                 interlace_cap=0):
+                 interlace_cap=0, jumbo_payload=8972):
         from litex_boards.platforms import colorlight_i5
         from liteeth.phy.ecp5rgmii import LiteEthPHYRGMII
         from retrocastx_net import RetroCastXUDPIPCore
@@ -2500,6 +2520,9 @@ class RetroCastXStream(SoCMini):
         self.net_port_stat = Signal(16)
         self.streamer = RetroCastXStreamer(
             udp_port, sys_clk_freq, width=2048, height=2048, fps=60.0,
+            # ジャンボフレームで送るときの UDP ペイロードの上限(MTU 9000 → 8972)。
+            # 購読者が SUBSCRIBE で頼んだときだけ使い、それ以外は標準の 1472
+            jumbo_payload=jumbo_payload,
             # ★**ボードの名乗りの MAC を渡す**(電線上のポートごとの MAC ではない)。
             #   SUBSCRIBE/CONFIG の宛先照合と ANNOUNCE はこちらで、Viewer は
             #   これでボードを見分ける。
@@ -2508,7 +2531,8 @@ class RetroCastXStream(SoCMini):
             # bit4 = CAP_PHOTO_LAT / bit5 = CAP_DRGB
             caps=Cat(self.status.mac_valid, C(1, 1), C(1, 1), C(1, 1),
                      C(1 if capture else 0, 1), C(1 if capture else 0, 1),
-                     C(0, 10)),
+                     C(1 if jumbo_payload else 0, 1),    # bit6 = CAP_JUMBO
+                     C(0, 9)),
             audio_sources=[(self.i2s.sources[0], 48000),
                            (self.i2s.sources[1], 48000),
                            (self.spdif.source, self.spdif.rate_hz),
@@ -2824,6 +2848,9 @@ def main():
                          "既定0=VSYNC直後から全行取り込む。水平を hs_offset=0 で"
                          "ラインの頭から取り込むのと同じ方針で、垂直位置は管面の"
                          "V位置で決める。0以外にすると上が切れるモードが出る")
+    ap.add_argument("--jumbo-payload", type=int, default=8972,
+                    help="ジャンボフレームで送るときの UDP ペイロードの上限(MTU 9000 なら 8972)。"
+                         "購読者が SUBSCRIBE で頼んだときだけ使う。0 で無効")
     ap.add_argument("--no-mclk-out", action="store_true",
                     help="P3 147のMCLK出力を0固定にする(音声は止まる)。ノイズ切り分け用")
     args = ap.parse_args()
@@ -2837,7 +2864,8 @@ def main():
                            measure=not args.no_measure,
                            mclk_out=not args.no_mclk_out,
                            auto_vtotal=not args.no_auto_vtotal,
-                           vbp=args.vbp, interlace_cap=args.interlace)
+                           vbp=args.vbp, interlace_cap=args.interlace,
+                           jumbo_payload=args.jumbo_payload or None)
     builder = Builder(soc, output_dir="build/colorlight_i5", compile_software=False)
     builder.build(run=args.build, seed=args.seed)
 
