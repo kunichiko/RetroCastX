@@ -1094,6 +1094,26 @@ impl Session {
         use std::sync::atomic::Ordering::Relaxed;
         let small = |t: String| egui::RichText::new(t).size(11.0);
         let now = std::time::Instant::now();
+        // 「直す」のスレッドが終わったか(終わったら映像は再開済み)
+        if let Some(done) = &self.jumbo_fix_done {
+            let r = done.lock().unwrap().take();
+            if let Some(r) = r {
+                self.jumbo_fix_done = None;
+                match r {
+                    // すぐ調べ直す。つなぎ直した直後の取りこぼしでジャンボを諦めない
+                    Ok(()) => {
+                        self.jumbo_nic_recheck_at = Some(now);
+                        *self.shared.jumbo_hold_until.lock().unwrap() =
+                            Some(now + std::time::Duration::from_secs(10));
+                    }
+                    Err(e) => self.jumbo_nic_msg = Some(e),
+                }
+            }
+        }
+        if self.jumbo_fix_done.is_some() {
+            ui.label(small("NIC を設定しています(映像を止めています)…".into()).color(MUTED));
+            return;
+        }
         let recheck = self.jumbo_nic_recheck_at.is_some_and(|t| now >= t);
         let due = self.jumbo_nic_tried_at
             .map_or(true, |t| now.duration_since(t) >= std::time::Duration::from_secs(2));
@@ -1109,20 +1129,31 @@ impl Session {
                 return;
             };
             self.jumbo_nic_tried_at = Some(now);
-            let j = netcheck::probe_jumbo(&addr);
+            // 設定を変えたあとの調べ直しは、前に特定した同じ NIC を読み直す
+            // (`netcheck::probe_jumbo_nic`)。リセット中に NIC を探し直さない
+            let j = match (&self.jumbo_nic, recheck) {
+                (Some(netcheck::Jumbo::Known { guid, adapter, .. }), true) if !guid.is_empty() =>
+                    netcheck::probe_jumbo_nic(guid, adapter),
+                _ => netcheck::probe_jumbo(&addr),
+            };
+            if recheck && j == netcheck::Jumbo::Unknown {
+                // NIC がまだリセット中で特定できない。少し待ってもう一度調べる
+                self.jumbo_nic_recheck_at = Some(now + std::time::Duration::from_secs(2));
+                return;
+            }
             if recheck {
                 self.jumbo_nic_recheck_at = None;
                 if j.ok() {
                     self.jumbo_nic_msg = Some("ジャンボパケットを有効にしました".into());
-                    // 届かずにオフにしていたなら、もう一度試す
-                    if self.jumbo_fell_back {
-                        self.jumbo = true;
-                        self.jumbo_fell_back = false;
-                        self.shared.jumbo_want.store(true, Relaxed);
-                        self.shared.jumbo_failed.store(false, Relaxed);
-                        self.shared.jumbo_renew_now.store(true, Relaxed);
-                        self.mark_settings_dirty();
-                    }
+                    // ★**直せたらジャンボで受け始める**(チェックも入れる)。直したのは
+                    //   ジャンボで受けるためなので、もう一度チェックを入れさせない
+                    self.jumbo = true;
+                    self.jumbo_fell_back = false;
+                    self.shared.jumbo_want.store(true, Relaxed);
+                    self.shared.jumbo_failed.store(false, Relaxed);
+                    self.shared.jumbo_max_seen.store(0, Relaxed);
+                    self.shared.jumbo_renew_now.store(true, Relaxed);
+                    self.mark_settings_dirty();
                 } else {
                     self.jumbo_nic_msg =
                         Some("まだ有効になっていません(管理者で拒否した可能性)".into());
@@ -1136,7 +1167,7 @@ impl Session {
         }
         let j = self.jumbo_nic.clone().unwrap_or(netcheck::Jumbo::Unknown);
         match &j {
-            netcheck::Jumbo::Known { adapter, value, max } if !j.ok() => {
+            netcheck::Jumbo::Known { adapter, value, max, .. } if !j.ok() => {
                 if j.nic_limited() {
                     ui.colored_label(theme::AMBER, small(format!(
                         "この PC の NIC({adapter})はジャンボパケットを {} までしか\n\
@@ -1159,14 +1190,8 @@ impl Session {
                                         NIC が数秒切れます")
                         .clicked()
                     {
-                        match netcheck::run_elevated(&cmd) {
-                            Ok(()) => {
-                                self.jumbo_nic_msg = None;
-                                self.jumbo_nic_recheck_at =
-                                    Some(now + std::time::Duration::from_secs(8));
-                            }
-                            Err(e) => self.jumbo_nic_msg = Some(e),
-                        }
+                        self.jumbo_nic_msg = None;
+                        self.start_jumbo_fix(cmd.clone());
                     }
                     if ui.small_button("コマンドをコピー").clicked() {
                         ui.ctx().copy_text(cmd.clone());
@@ -1184,6 +1209,33 @@ impl Session {
             }
             _ => {}
         }
+    }
+
+    /// 映像を止めて NIC のジャンボパケットを直し、落ち着いてから接続し直す。
+    ///
+    /// ★**設定の最中に受け続けない。** 変えるとアダプタがリセットされて数秒切れ、その
+    ///   前後の取りこぼしで絵が盛大に崩れた(2026-12-12)。止めて黒にし、管理者の
+    ///   コマンドが終わるのを待ってから、さらに 5 秒(リンクが上がり直すまで)待って
+    ///   接続し直す。UAC は待っている間に出るので、UI は止めない(別スレッド)
+    fn start_jumbo_fix(&mut self, cmd: String) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let done = std::sync::Arc::new(std::sync::Mutex::new(None));
+        self.jumbo_fix_done = Some(done.clone());
+        let shared = self.shared.clone();
+        shared.paused.store(true, Relaxed);
+        std::thread::spawn(move || {
+            let r = match netcheck::run_elevated_wait(&cmd) {
+                Ok(_) => {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            };
+            shared.paused.store(false, Relaxed);
+            // 届かずにオフにしていたなら、ここで試し直すかは UI が調べ直してから決める
+            shared.reconnect.store(true, Relaxed);
+            *done.lock().unwrap() = Some(r);
+        });
     }
 
     /// 受信スレッドがジャンボを諦めていたら、設定のチェックも外す(毎フレーム呼ぶ)。

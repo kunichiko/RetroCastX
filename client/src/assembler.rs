@@ -330,6 +330,11 @@ impl FrameAssembler {
         self.interlace_decay = d;
     }
 
+    /// seq の追跡をやり直す。受けるのを止めていた間に進んだ seq を lost に数えない
+    pub fn resync_seq(&mut self) {
+        self.last_seq = None;
+    }
+
     fn track_seq(&mut self, seq: u16) {
         if let Some(last) = self.last_seq {
             let gap = seq.wrapping_sub(last);

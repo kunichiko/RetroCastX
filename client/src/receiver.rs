@@ -773,6 +773,17 @@ pub struct Shared {
     ///   大きなパケットを送り続け、その間はすべて落ちる(実機で判定から戻るまで
     ///   12秒かかり、その間に毎秒4〜5千個を落とした、2026-12-12)
     pub jumbo_renew_now: AtomicBool,
+    /// UI →受信スレッド: この時刻までは「届かないので戻す」の判定をしない。
+    /// NIC の設定を直している間(アダプタがリセットされて数秒切れる)の取りこぼしを、
+    /// ジャンボの失敗と取り違えないため
+    pub jumbo_hold_until: Mutex<Option<Instant>>,
+    /// UI →受信スレッド: 映像を受けるのを止める(画面は黒、届いたものは組み立てない)。
+    ///
+    /// ★**NIC の設定を変える間に使う。** アダプタがリセットされて数秒切れ、その間と
+    ///   前後の取りこぼしで絵が盛大に崩れた(2026-12-12)。止めて黒にしておき、
+    ///   設定が終わって落ち着いてから接続し直す。解除したら seq の追跡をやり直し、
+    ///   止めていた間を lost に数えない
+    pub paused: AtomicBool,
     pub stop: AtomicBool,
     /// 音声再生の統計(再生器が無い場合は既定値のまま)
     pub audio: Mutex<Option<Arc<crate::audio::AudioStats>>>,
@@ -1248,6 +1259,8 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     let mut audio = open_audio(&cfg, &shared, audio_dev.as_deref());
     let mut last_dev_retry = Instant::now();
     let mut asm = FrameAssembler::new();
+    // `Shared::paused` の前回の値(切り替わりで画面を消す・seq をやり直すため)
+    let mut was_paused = false;
     // コンポジットの復調は常駐スレッドで行う(受信を止めないため)
     asm.enable_decode_worker();
     // 復調へ回したフィールドの到着時刻。復調済みのフレームを受け取ったときに付ける
@@ -1811,6 +1824,20 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             let _ = free_tx.send(buf);
             continue;
         }
+        // NIC の設定中は組み立てない(`Shared::paused`)
+        let paused = shared.paused.load(Ordering::Relaxed);
+        if paused != was_paused {
+            was_paused = paused;
+            if paused {
+                blank_screen(&shared, &repaint);
+            } else {
+                asm.resync_seq();
+            }
+        }
+        if paused {
+            let _ = free_tx.send(buf);
+            continue;
+        }
 
         // UIから残光が変わっていたら取り込む(フレーム完成時だけで十分)
         if let Some(d) = shared.interlace_decay.lock().unwrap().take() {
@@ -1977,6 +2004,10 @@ fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
     if !shared.jumbo_active.load(Ordering::Relaxed)
         || shared.jumbo_failed.load(Ordering::Relaxed)
     {
+        return;
+    }
+    if shared.jumbo_hold_until.lock().unwrap().is_some_and(|t| Instant::now() < t) {
+        shared.jumbo_bad.store(0, Ordering::Relaxed);
         return;
     }
     let total = lost_new + pkts_new;
