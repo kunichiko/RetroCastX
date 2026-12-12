@@ -1563,6 +1563,8 @@ struct Session {
     jumbo_nic_tried_at: Option<std::time::Instant>,
     /// 「直す」を走らせているスレッドの結果(終わるまで None)
     jumbo_fix_done: Option<std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>>,
+    /// 走らせている(走らせた)のが有効にする方か(false = 元に戻す方)
+    jumbo_fix_enable: bool,
     /// 取りこぼしが続いたので間引きを自動で 1/2 にしている(auto_skip.rs)。
     /// 自動では戻さない。手で間引きを変えると外れる。設定には保存しない
     auto_skipped: bool,
@@ -1961,6 +1963,7 @@ impl Session {
             jumbo_nic_msg: None,
             jumbo_nic_tried_at: None,
             jumbo_fix_done: None,
+            jumbo_fix_enable: true,
             auto_skipped: false,
             auto_skip: auto_skip::Detector::default(),
             ntsc_comb3d: cfg.ntsc_comb3d,

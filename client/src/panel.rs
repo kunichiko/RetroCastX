@@ -1062,7 +1062,8 @@ impl Session {
                 "届かなかったのでオフにしました。この PC の NIC の MTU と、\n\
                  ハブがジャンボフレームに対応しているかを確かめてください".into()));
         }
-        if self.jumbo || self.jumbo_fell_back {
+        // Windows では、オフでも NIC を見る(有効なら「元に戻す」を出すため)
+        if cfg!(windows) || self.jumbo || self.jumbo_fell_back {
             self.jumbo_nic_ui(ui);
         }
         if !self.jumbo {
@@ -1141,7 +1142,14 @@ impl Session {
                 self.jumbo_nic_recheck_at = Some(now + std::time::Duration::from_secs(2));
                 return;
             }
-            if recheck {
+            if recheck && !self.jumbo_fix_enable {
+                self.jumbo_nic_recheck_at = None;
+                self.jumbo_nic_msg = Some(if j.ok() {
+                    "まだ元に戻っていません(管理者で拒否した可能性)".into()
+                } else {
+                    "ジャンボパケットを元に戻しました".into()
+                });
+            } else if recheck {
                 self.jumbo_nic_recheck_at = None;
                 if j.ok() {
                     self.jumbo_nic_msg = Some("ジャンボパケットを有効にしました".into());
@@ -1166,6 +1174,32 @@ impl Session {
             ui.label(small(m.clone()).color(MUTED));
         }
         let j = self.jumbo_nic.clone().unwrap_or(netcheck::Jumbo::Unknown);
+        // ★**オフのときは「元に戻す」だけを出す。** 有効にしたまま使わなくなった人が、
+        //   OS に残る設定を Viewer から戻せるように(入れたのが Viewer なので)
+        if !self.jumbo && !self.jumbo_fell_back {
+            if let netcheck::Jumbo::Known { adapter, value, .. } = &j {
+                if j.ok() {
+                    ui.label(small(format!(
+                        "この PC の NIC({adapter})のジャンボパケットは有効です({value})"))
+                        .color(MUTED));
+                    let cmd = j.restore_command();
+                    ui.horizontal(|ui| {
+                        if ui.small_button("元に戻す(管理者)")
+                            .on_hover_text("ジャンボパケットを無効(1514)に戻します\n\
+                                            (UAC が出ます)。NIC が数秒切れます")
+                            .clicked()
+                        {
+                            self.jumbo_nic_msg = None;
+                            self.start_jumbo_fix(cmd.clone(), false);
+                        }
+                        if ui.small_button("コマンドをコピー").clicked() {
+                            ui.ctx().copy_text(cmd.clone());
+                        }
+                    });
+                }
+            }
+            return;
+        }
         match &j {
             netcheck::Jumbo::Known { adapter, value, max, .. } if !j.ok() => {
                 if j.nic_limited() {
@@ -1191,7 +1225,7 @@ impl Session {
                         .clicked()
                     {
                         self.jumbo_nic_msg = None;
-                        self.start_jumbo_fix(cmd.clone());
+                        self.start_jumbo_fix(cmd.clone(), true);
                     }
                     if ui.small_button("コマンドをコピー").clicked() {
                         ui.ctx().copy_text(cmd.clone());
@@ -1217,10 +1251,14 @@ impl Session {
     ///   前後の取りこぼしで絵が盛大に崩れた(2026-12-12)。止めて黒にし、管理者の
     ///   コマンドが終わるのを待ってから、さらに 5 秒(リンクが上がり直すまで)待って
     ///   接続し直す。UAC は待っている間に出るので、UI は止めない(別スレッド)
-    fn start_jumbo_fix(&mut self, cmd: String) {
+    ///
+    /// `enable` は有効にする方か(false = 元に戻す方)。終わったあとの調べ直しで、
+    /// どちらの結果を確かめるかに使う
+    fn start_jumbo_fix(&mut self, cmd: String, enable: bool) {
         use std::sync::atomic::Ordering::Relaxed;
         let done = std::sync::Arc::new(std::sync::Mutex::new(None));
         self.jumbo_fix_done = Some(done.clone());
+        self.jumbo_fix_enable = enable;
         let shared = self.shared.clone();
         shared.paused.store(true, Relaxed);
         std::thread::spawn(move || {
