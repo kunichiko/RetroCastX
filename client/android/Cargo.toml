@@ -19,6 +19,7 @@ path = "../src/main.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+concurrent-queue.workspace = true
 cpal.workspace = true
 # accesskit(デスクトップでは既定で入る)は GameActivity でしか使えないので外す
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "android-native-activity"] }

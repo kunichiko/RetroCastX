@@ -890,7 +890,7 @@ fn run_headless(
                     continue;
                 }
                 last = g;
-                if let Some(f) = shared.frame.lock().unwrap().as_ref() {
+                if let Some(f) = shared.latest_frame() {
                     let mut out = format!("P6\n{} {}\n255\n", f.width, f.height)
                         .into_bytes();
                     for px in f.rgba.chunks_exact(4) {
@@ -907,7 +907,7 @@ fn run_headless(
         // 「絵が出ない」を追うとき、組立・復調までは正しいのか、描画側なのかを
         // ここで切り分けられる(実際にこれで切り分けた)。
         if let Some(path) = dump_frame.as_ref() {
-            if let Some(f) = shared.frame.lock().unwrap().as_ref() {
+            if let Some(f) = shared.latest_frame() {
                 let mut out = format!("P6\n{} {}\n255\n", f.width, f.height).into_bytes();
                 for px in f.rgba.chunks_exact(4) {
                     out.extend_from_slice(&px[..3]);
@@ -2144,20 +2144,14 @@ impl Session {
         if generation == self.seen_gen {
             return;
         }
-        self.seen_gen = generation;
-        let picked = std::time::Instant::now();
         self.pace.rtt_line = self.shared.rtt.lock().unwrap().describe();
         self.pace.on_new_frame();
-        // ★**ロックの順序が逆だった。** 以前はフレームのロックを持ったまま
-        //   `rs.renderer.write()` を取りに行っていた。描画中はレンダラのロックが
-        //   取れないので、paint が 19ms かかる間ずっとフレームのロックを握り続け、
-        //   受信側の `shared.frame.lock()` がその間ブロックされていた。
-        //   レンダラを先に取れば、フレームのロックはGPU転送の間だけで済む。
-        //   (両方を取るのはここだけなので、順序を入れ替えても行き詰まらない)
         if let Some(rs) = self.render_state.as_ref() {
             let mut w = rs.renderer.write();
-            let guard = self.shared.frame.lock().unwrap();
-            let Some(frame) = guard.as_ref() else { return };
+            let (generation, frame) = self.shared.frame_snapshot();
+            self.seen_gen = generation;
+            let Some(frame) = frame else { return };
+            let picked = std::time::Instant::now();
             self.frame_size = (frame.width as u32, frame.height as u32);
             self.mode_switch.on_frame(frame.lines, picked);
             self.deint_rows = frame.deint_rows.clone();
@@ -2172,12 +2166,12 @@ impl Session {
                     frame.width as u32, frame.height as u32);
             }
         } else {
-            let guard = self.shared.frame.lock().unwrap();
-            if let Some(frame) = guard.as_ref() {
-                self.frame_size = (frame.width as u32, frame.height as u32);
-                self.mode_switch.on_frame(frame.lines, picked);
-                self.deint_rows = frame.deint_rows.clone();
-            }
+            let (generation, frame) = self.shared.frame_snapshot();
+            self.seen_gen = generation;
+            let Some(frame) = frame else { return };
+            self.frame_size = (frame.width as u32, frame.height as u32);
+            self.mode_switch.on_frame(frame.lines, std::time::Instant::now());
+            self.deint_rows = frame.deint_rows.clone();
         }
         let _ = ctx;
     }

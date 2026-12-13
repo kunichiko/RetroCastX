@@ -12,7 +12,7 @@
 //! ⌘L(Windows/Linux は Ctrl+L)で表示遅延の計測を開始/停止する(photo_lat.rs)。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,7 +55,8 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
     }
     let hud = Arc::new(AtomicBool::new(hud_given));
     let subscribe_dest = subscribe_to.clone();
-    let (tx, rx): (Sender<()>, Receiver<()>) = std::sync::mpsc::channel();
+    // 描画側は最新フレームと全帯を一度に拾う。未処理の通知は1つで足りる。
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     // ★**ウィンドウと同じ Session を UI なしで動かす(main.rs の `Session::tick`)。**
     //   受信・入力設定・帯域とモードの追従(PLL・位相・管面)・簡易スキャン・設定の
     //   保存はすべて Session が持つ。全画面がするのは表示だけ。以前は全画面が自前で
@@ -66,7 +67,7 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
         slot_id, &egui_ctx, None, port, subscribe_to, target_mac, bind, false, decay,
         interlace_decay, audio, cfg,
         Some(Box::new(move || {
-            let _ = tx.send(());
+            let _ = tx.try_send(());
         })),
     );
     if let Some(e) = &session.rx_error {
@@ -733,7 +734,6 @@ fn render_thread(
         let _ = rx.recv_timeout(Duration::from_millis(if owed { 1 } else { 250 }));
         let generation = shared.frame_gen.load(Ordering::Acquire);
         let fresh = generation != seen_gen;
-        seen_gen = generation;
 
         // リサイズ反映
         let packed = size.load(Ordering::Relaxed);
@@ -747,9 +747,10 @@ fn render_thread(
         // 今回拾ったフレームの時刻(present したら計測に回す)
         let mut picked: Option<(crate::latency::FrameStamps, Instant)> = None;
         if fresh {
-            let guard = shared.frame.lock().unwrap();
+            let (generation, latest) = shared.frame_snapshot();
+            seen_gen = generation;
             // 作れない寸法(高さ 0 など)のフレームは描かない(render::texture_fits)
-            let frame = guard.as_ref().filter(|f| {
+            let frame = latest.as_ref().filter(|f| {
                 render::texture_fits(&gpu.device, &f.rgba, f.width as u32, f.height as u32)
             });
             if let Some(frame) = frame {

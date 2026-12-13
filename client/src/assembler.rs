@@ -5,6 +5,7 @@ use crate::decode_worker::DecodeWorker;
 use crate::ntsc;
 use crate::protocol::{self as proto, Packet};
 
+#[derive(Clone)]
 pub struct CompletedFrame {
     pub frame_idx: u16,
     pub width: usize,
@@ -13,7 +14,7 @@ pub struct CompletedFrame {
     pub fill_ratio: f32,
     /// 遅延計測用の時刻。受信側が Shared へ渡す直前に埋める
     pub stamps: Option<crate::latency::FrameStamps>,
-    /// このフレームで届いた最大のライン番号 + 1(受信側が埋める)。
+    /// このフレームで届いた最大のライン番号 + 1。
     /// モードの切り替わりを MODE より早く知るのに使う(modeswitch.rs)
     pub lines: u32,
     /// デインターレースの行ごとの内訳(`DeintRows`)。調査表示を出しているときだけ
@@ -71,6 +72,9 @@ pub struct FrameAssembler {
     cur_frame: Option<u16>,
     px_filled: usize,
     last_seq: Option<u16>,
+    // bit 0 は最新の seq。窓から出た欠番だけを lost に確定する。
+    seen_seq: u64,
+    line_clock: crate::latency::LineClock,
     line_seen: Vec<bool>, // このフレームで各lineを受信したか
     /// 太らせても埋まらなかった行数(診断用)
     pub unfilled_rows: u32,
@@ -186,11 +190,11 @@ pub struct FrameAssembler {
     pending_seen: Vec<bool>,
     /// まだ復調へ渡せていないフィールドの仕上げの条件
     pending: Option<Pending>,
-    /// 直前の feed() でフィールドを閉じて復調へ回した
-    field_end: bool,
 }
 
 struct Pending {
+    stamps: Option<crate::latency::FrameStamps>,
+    lines: u32,
     interlaced: bool,
     decay: f32,
     frame_idx: u16,
@@ -215,12 +219,13 @@ impl FrameAssembler {
             worker: None,
             pending_seen: Vec::new(),
             pending: None,
-            field_end: false,
             width: 0,
             height: 0,
             cur_frame: None,
             px_filled: 0,
             last_seq: None,
+            seen_seq: u64::MAX,
+            line_clock: Default::default(),
             line_seen: Vec::new(),
             unfilled_rows: 0,
             last_frame_lines: 0,
@@ -333,15 +338,27 @@ impl FrameAssembler {
     /// seq の追跡をやり直す。受けるのを止めていた間に進んだ seq を lost に数えない
     pub fn resync_seq(&mut self) {
         self.last_seq = None;
+        self.seen_seq = u64::MAX;
     }
 
     fn track_seq(&mut self, seq: u16) {
         if let Some(last) = self.last_seq {
-            let gap = seq.wrapping_sub(last);
-            if gap == 0 || gap > 0x8000 {
-                return; // duplicate or reordered
+            let step = u32::from(seq.wrapping_sub(last));
+            if step >= 0x8000 || step == 0 {
+                let age = u32::from(last.wrapping_sub(seq));
+                if age < u64::BITS {
+                    self.seen_seq |= 1 << age;
+                }
+                return;
             }
-            self.stats.lost_packets += (gap - 1) as u64;
+            if step >= u64::BITS {
+                self.stats.lost_packets += u64::from(self.seen_seq.count_zeros() + step - u64::BITS);
+                self.seen_seq = 1;
+            } else {
+                let expired = !self.seen_seq >> (u64::BITS - step);
+                self.stats.lost_packets += u64::from(expired.count_ones());
+                self.seen_seq = (self.seen_seq << step) | 1;
+            }
         }
         self.last_seq = Some(seq);
     }
@@ -406,7 +423,12 @@ impl FrameAssembler {
         *slot
     }
 
-    pub fn feed(&mut self, datagram: &[u8]) -> Option<CompletedFrame> {
+    #[cfg(test)]
+    fn feed(&mut self, datagram: &[u8]) -> Option<CompletedFrame> {
+        self.feed_at(datagram, std::time::Instant::now())
+    }
+
+    pub fn feed_at(&mut self, datagram: &[u8], rx: std::time::Instant) -> Option<CompletedFrame> {
         let pkt = proto::parse(datagram).ok()?;
         self.stats.packets += 1;
         self.stats.bytes += datagram.len() as u64;
@@ -469,6 +491,7 @@ impl FrameAssembler {
                     self.ycc_ref = vec![[16, 128, 128]; self.height];
                     self.last_x = vec![usize::MAX; self.height];
                     self.cur_frame = None;
+                    self.line_clock = Default::default();
                     self.px_filled = 0;
                     self.slice_next = 0;
                 }
@@ -510,15 +533,24 @@ impl FrameAssembler {
                     }
                 };
                 let vactive = mode.vactive;
-                let mut completed = None;
-                if let Some(cur) = self.cur_frame {
-                    if l.frame != cur {
-                        completed = self.emit();
-                    }
+                // 休止中に基板が再起動してフレーム番号が戻った場合も受信を再開する。
+                if self.line_clock.idle_at(rx) {
+                    self.cur_frame = None;
+                    self.line_clock = Default::default();
+                    self.frame_max_line = 0;
+                    self.slice_next = 0;
+                    self.px_filled = 0;
+                    self.line_seen.fill(false);
                 }
-                if self.cur_frame.is_none() {
-                    self.cur_frame = Some(l.frame);
+                if self.cur_frame.is_some_and(|cur| l.frame.wrapping_sub(cur) >= 0x8000) {
+                    return None;
                 }
+                let boundary = self.cur_frame.is_some_and(|cur| cur != l.frame);
+                let stamps = self.line_clock.on_line(rx, boundary).map(|(first, last, trigger)| {
+                    crate::latency::FrameStamps { first, last, trigger, published: trigger }
+                });
+                let completed = if boundary { self.emit(stamps) } else { None };
+                self.cur_frame = Some(l.frame);
                 // 前のフレームを閉じてから、このラインの形式に生サンプルの置き場を合わせる
                 // (先に合わせると、閉じるフレームを新しい形式で扱ってしまう)
                 self.match_raw_to(l.pixfmt == proto::PIXFMT_YC8);
@@ -782,7 +814,7 @@ impl FrameAssembler {
         self.slice_next = y1;
     }
 
-    fn emit(&mut self) -> Option<CompletedFrame> {
+    fn emit(&mut self, stamps: Option<crate::latency::FrameStamps>) -> Option<CompletedFrame> {
         self.slice_next = 0;
         // --- YC8 なら、まず復調して fb を RGB に置き換える ---
         //
@@ -839,8 +871,7 @@ impl FrameAssembler {
             for s in self.line_seen.iter_mut() {
                 *s = false;
             }
-            self.pending = Some(Pending { interlaced, decay: d, frame_idx, fill_ratio });
-            self.field_end = true;
+            self.pending = Some(Pending { stamps, lines: self.last_frame_lines, interlaced, decay: d, frame_idx, fill_ratio });
             self.dispatch();
             return None;
         }
@@ -893,8 +924,8 @@ impl FrameAssembler {
             height: self.height,
             rgba: out,
             fill_ratio,
-            stamps: None,
-            lines: 0,
+            stamps,
+            lines: self.last_frame_lines,
             deint_rows,
         })
     }
@@ -904,11 +935,6 @@ impl FrameAssembler {
         if self.worker.is_none() {
             self.worker = Some(DecodeWorker::spawn());
         }
-    }
-
-    /// 直前の feed() でフィールドが閉じ、復調へ回したか(遅延計測の区切り用)
-    pub fn take_field_end(&mut self) -> bool {
-        std::mem::take(&mut self.field_end)
     }
 
     /// 常駐スレッドの復調が終わっていれば、そのフレームを返す。
@@ -991,6 +1017,8 @@ impl FrameAssembler {
         job.deint = self.deint;
         job.deint_debug = self.deint_debug;
         job.deint_tint = self.deint_tint;
+        job.stamps = p.stamps;
+        job.lines = p.lines;
         job.frame_idx = p.frame_idx;
         job.fill_ratio = p.fill_ratio;
         job.out = self.spare.take().unwrap_or_default();
@@ -1648,16 +1676,84 @@ mod tests {
         assert_eq!(asm.stats.lost_packets, 0);
         assert_eq!(asm.stats.orphan_lines, 0);
 
-        // seqを2飛ばすと1ロス
+        // 欠番は遅着を待つ窓の外へ出た時点で確定する
         seq += 2;
         let px: Vec<u8> = (0..4).flat_map(|_| rgb555(0, 0, 0)).collect();
         send(&mut asm, pack_line(1, seq, 1, 0, PIXFMT_RGB555, 1, 0, &px));
+        assert_eq!(asm.stats.lost_packets, 0);
+        for _ in 0..63 {
+            seq += 1;
+            asm.track_seq(seq);
+        }
         assert_eq!(asm.stats.lost_packets, 1);
 
         // 未知mode_idのLINEは迷子扱い
         seq += 1;
         send(&mut asm, pack_line(1, seq, 0, 0, PIXFMT_RGB555, 9, 0, &px));
         assert_eq!(asm.stats.orphan_lines, 1);
+    }
+
+    #[test]
+    fn late_line_at_wrap_does_not_close_or_retimestamp_the_new_frame() {
+        use std::time::{Duration, Instant};
+        let mut asm = FrameAssembler::new();
+        asm.feed(&pack_mode(&test_mode(), 0, 65532));
+        let start = Instant::now();
+        let mut line = |frame, seq, row, ms| {
+            let packet = pack_line(frame, seq, row, 0, PIXFMT_RGB555, 1, 0, &[0; 8]);
+            asm.feed_at(&packet, start + Duration::from_millis(ms))
+        };
+        assert!(line(65535, 65533, 0, 0).is_none());
+        assert_eq!(line(0, 65535, 0, 1).unwrap().frame_idx, 65535);
+        assert!(line(0, 0, 1, 2).is_none());
+        assert!(line(65535, 65534, 1, 3).is_none());
+        let frame = line(1, 1, 0, 4).unwrap();
+        assert_eq!((frame.frame_idx, frame.fill_ratio), (0, 1.0));
+        let stamps = frame.stamps.unwrap();
+        assert_eq!(stamps.last, start + Duration::from_millis(2));
+        // 再起動で番号が戻ったときは、古い画を出さず新しい番号から再開する。
+        assert!(line(0, 0, 0, 2000).is_none());
+        assert_eq!(line(1, 1, 0, 2010).unwrap().frame_idx, 0);
+    }
+
+    #[test]
+    fn seq_window_counts_only_expired_holes() {
+        let mut asm = FrameAssembler::new();
+        for seq in [65533, 0, 65535, 65535, 1, 64] {
+            asm.track_seq(seq);
+        }
+        assert_eq!(asm.stats.lost_packets, 1); // 65534 だけが窓から出た
+        asm.track_seq(200); // 2..199 のうち 64 は受信済み、137..199 はまだ窓内
+        assert_eq!(asm.stats.lost_packets, 135);
+        asm.resync_seq();
+        asm.track_seq(0);
+        asm.track_seq(64);
+        assert_eq!(asm.stats.lost_packets, 135);
+    }
+
+    #[test]
+    fn queued_decode_returns_its_own_line_times_and_count() {
+        use std::time::{Duration, Instant};
+        let mut asm = FrameAssembler::new();
+        asm.enable_decode_worker();
+        asm.feed(&pack_mode(&test_mode(), 0, 0));
+        let start = Instant::now();
+        // 2枚目が閉じるまで1枚目の結果を取り出さず、ジョブを確実に保留させる。
+        for (i, (frame, row)) in [(0, 0), (0, 1), (1, 0), (2, 0)].into_iter().enumerate() {
+            let packet = pack_line(frame, i as u16 + 1, row, 0, proto::PIXFMT_YC8, 1, 0, &[0; 8]);
+            asm.feed_at(&packet, start + Duration::from_millis(i as u64));
+        }
+        for (idx, lines, first, last, trigger) in [(0, 2, 0, 1, 2), (1, 1, 2, 2, 3)] {
+            let frame = loop {
+                if let Some(frame) = asm.take_decoded() { break frame; }
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::yield_now();
+            };
+            assert_eq!((frame.frame_idx, frame.lines), (idx, lines));
+            let stamps = frame.stamps.unwrap();
+            assert_eq!([stamps.first, stamps.last, stamps.trigger],
+                       [first, last, trigger].map(|ms| start + Duration::from_millis(ms)));
+        }
     }
 
     /// 帯(届いたラインから順に描く用)。高さは前のフレームのライン数 / slices で、
@@ -1926,7 +2022,7 @@ mod tests {
                     let f = asm.feed(&pack_line(frame, seq, line, 0, PIXFMT_YC8, 1, 0, &px));
                     if let Some(f) = f {
                         out.push(f.rgba);
-                    } else if asm.take_field_end() {
+                    } else if worker && frame > 0 && line == 0 {
                         let t = std::time::Instant::now();
                         loop {
                             if let Some(f) = asm.take_decoded() {

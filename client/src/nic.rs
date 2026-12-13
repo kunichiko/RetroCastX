@@ -21,8 +21,8 @@
 //!   だけなので、NIC ごとにソケットを分けている。Linux / Android は `IP_PKTINFO` で
 //!   送る(ソケットを NIC に縛るには特権が要る)。
 //!
-//! ★**Windows はこれをしない。** 宛先ごとに `send_to` する以前の動きのまま。
-//!   受けた NIC も分からない(None)ので、`Paths` は空のまま全宛先へ出す。
+//! Windows は探索用ソケットを NIC の IPv4 に bind し、制御パケットの送信元を
+//! WSASendMsg の IP_PKTINFO で指定する。映像の返信ポートは受信ソケットのまま。
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 
@@ -146,7 +146,7 @@ pub fn send(sock: &UdpSocket, t: &Target, port: u16, pkt: &[u8]) -> std::io::Res
     };
     // macOS は IP_PKTINFO の NIC 指定がブロードキャストに効かない(ソケットを
     // bind_to_if で縛る)。Linux / Android はこれで NIC を選ぶ
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     if let (Some(ifindex), SocketAddr::V4(d)) = (t.ifindex, dest) {
         return send_pinned(sock, d, ifindex, t.local.map(|l| l.0), pkt);
     }
@@ -189,7 +189,7 @@ pub struct Prober {
 impl Prober {
     /// NIC の増減に合わせてソケットを作り直す。NIC を指定できない宛先は扱わない
     pub fn sync(&mut self, targets: &[Target]) {
-        if !cfg!(unix) {
+        if !cfg!(any(unix, windows)) {
             return;
         }
         self.socks.retain(|(t, _)| targets.contains(t));
@@ -197,7 +197,11 @@ impl Prober {
             if self.socks.iter().any(|(have, _)| have == t) {
                 continue;
             }
-            let Ok(s) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { continue };
+            #[cfg(windows)]
+            let Some((bind_ip, _)) = t.local else { continue };
+            #[cfg(not(windows))]
+            let bind_ip = Ipv4Addr::UNSPECIFIED;
+            let Ok(s) = UdpSocket::bind((bind_ip, 0)) else { continue };
             if s.set_broadcast(true).is_err() || s.set_nonblocking(true).is_err() {
                 continue;
             }
@@ -226,6 +230,59 @@ impl Prober {
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn send_pinned(
+    sock: &UdpSocket, dest: SocketAddrV4, ifindex: u32, local: Option<Ipv4Addr>, pkt: &[u8],
+) -> std::io::Result<usize> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::*;
+
+    // repr(C) で WSACMSGHDR の直後に IN_PKTINFO を置き、末尾も自然境界に揃える。
+    #[repr(C)]
+    struct Control {
+        header: CMSGHDR,
+        info: IN_PKTINFO,
+    }
+    let mut control = Control {
+        header: CMSGHDR {
+            cmsg_len: size_of::<CMSGHDR>() + size_of::<IN_PKTINFO>(),
+            cmsg_level: IPPROTO_IP, cmsg_type: IP_PKTINFO,
+        },
+        info: IN_PKTINFO {
+            ipi_addr: IN_ADDR { S_un: IN_ADDR_0 {
+                S_addr: u32::from_ne_bytes(local.unwrap_or(Ipv4Addr::UNSPECIFIED).octets()),
+            } },
+            ipi_ifindex: ifindex,
+        },
+    };
+    let addr = socket2::SockAddr::from(dest);
+    let mut payload = WSABUF { len: pkt.len() as u32, buf: pkt.as_ptr().cast_mut() };
+    let msg = WSAMSG {
+        name: addr.as_ptr().cast_mut().cast(), namelen: addr.len(),
+        lpBuffers: &mut payload, dwBufferCount: 1, dwFlags: 0,
+        Control: WSABUF {
+            len: size_of::<Control>() as u32,
+            buf: (&raw mut control).cast(),
+        },
+    };
+    let mut sent = 0;
+    // 同期呼び出し。宛先・データ・制御メッセージは戻るまで有効。
+    let rc = unsafe { WSASendMsg(sock.as_raw_socket() as SOCKET, &msg, 0, &mut sent,
+                                 std::ptr::null_mut(), None) };
+    if rc == SOCKET_ERROR {
+        return Err(std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+    }
+    Ok(sent as usize)
+}
+
+#[cfg(windows)]
+pub fn is_wifi_index(index: Option<u32>) -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetIfEntry2, IF_TYPE_IEEE80211, MIB_IF_ROW2};
+    let Some(index) = index else { return false };
+    let mut row = MIB_IF_ROW2 { InterfaceIndex: index, ..Default::default() };
+    unsafe { GetIfEntry2(&mut row) == 0 && row.Type == IF_TYPE_IEEE80211 }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -320,7 +377,7 @@ pub fn wifi_names() -> Vec<String> {
         .collect()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn wifi_names() -> Vec<String> {
     Vec::new()
 }
@@ -392,10 +449,21 @@ impl Paths {
     }
 }
 
-/// `via` の NIC へ出す宛先。NIC が決まっていない・もう無ければ全部
-pub fn only_via(targets: &[Target], via: Option<u32>) -> Vec<Target> {
-    let picked: Vec<Target> = targets.iter().filter(|t| via.is_some() && t.ifindex == via).cloned().collect();
-    if picked.is_empty() { targets.to_vec() } else { picked }
+/// 選んだ NIC へ購読・設定を送る。手入力 IP にも同じ送信元を使う。
+/// 別経路からも TAKE を送ると、後から届いた方に映像の送り先が変わってしまう。
+pub fn control_targets(targets: &[Target], via: Option<u32>, extra: Option<&str>) -> Vec<Target> {
+    let mut picked: Vec<Target> = targets.iter()
+        .filter(|t| via.is_some() && t.ifindex == via).cloned().collect();
+    let route = picked.first().cloned();
+    if picked.is_empty() {
+        picked.extend_from_slice(targets);
+    }
+    if let Some(ip) = extra.filter(|ip| !picked.iter().any(|t| t.dest == *ip)) {
+        let mut target = route.unwrap_or_else(|| Target::plain(ip));
+        target.dest = ip.to_owned();
+        picked.push(target);
+    }
+    picked
 }
 
 #[cfg(test)]
@@ -430,6 +498,36 @@ mod tests {
             nic("en0", 15, "192.168.11.13", "255.255.255.0", "192.168.11.255", true),
             nic("en7", 31, "169.254.49.117", "255.255.0.0", "169.254.255.255", false),
         ]
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_probe_and_subscription_use_selected_local_address() {
+        let index = if_addrs::get_if_addrs().unwrap().into_iter()
+            .find(|i| i.ip() == Ipv4Addr::LOCALHOST).unwrap().index.unwrap();
+        let t = nic("loopback", index, "127.0.0.1", "255.0.0.0", "127.0.0.1", false);
+        let board = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        board.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let port = board.local_addr().unwrap().port();
+        let mut prober = Prober::default();
+        prober.sync(std::slice::from_ref(&t));
+        assert_eq!(prober.send(port, b"probe"), 1);
+        let mut buf = [0; 32];
+        let (_, src) = board.recv_from(&mut buf).unwrap();
+        assert_eq!(src.ip(), Ipv4Addr::LOCALHOST);
+        board.send_to(b"reply", src).unwrap();
+        let mut seen = None;
+        let start = Instant::now();
+        while seen.is_none() && start.elapsed() < Duration::from_secs(2) {
+            prober.poll(&mut buf, |pkt, _, via| { assert_eq!(pkt, b"reply"); seen = Some(via); });
+            std::thread::yield_now();
+        }
+        assert_eq!(seen, Some(index));
+
+        let viewer = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        send(&viewer, &t, port, b"subscribe").unwrap();
+        let (_, src) = board.recv_from(&mut buf).unwrap();
+        assert_eq!(src, SocketAddr::from((Ipv4Addr::LOCALHOST, viewer.local_addr().unwrap().port())));
     }
 
     #[test]
@@ -488,8 +586,11 @@ mod tests {
     #[test]
     fn only_via_falls_back_to_all() {
         let t = wifi_and_direct();
-        assert_eq!(only_via(&t, Some(31)).len(), 1);
-        assert_eq!(only_via(&t, Some(99)).len(), 2);
-        assert_eq!(only_via(&t, None).len(), 2);
+        assert_eq!(control_targets(&t, Some(31), None).len(), 1);
+        assert_eq!(control_targets(&t, Some(99), None).len(), 2);
+        assert_eq!(control_targets(&t, None, None).len(), 2);
+        let ctl = control_targets(&t, Some(31), Some("169.254.247.111"));
+        assert_eq!(ctl.len(), 2);
+        assert!(ctl.iter().all(|target| target.ifindex == Some(31) && target.local == t[1].local));
     }
 }
