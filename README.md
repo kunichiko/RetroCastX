@@ -31,7 +31,6 @@ RetroCastX は「変換器は馬鹿に徹し、知性はPC側に置く」:
 
 - [入力2・入力3の使い分けについて](docs/rgb-input-guide.md) — アナログRGB の機種を入力2・入力3の
   どちらにつなぐか。うまく映らないときのつなぎ方も
-- [同期信号の種類と、入力2・入力3の受け方](docs/sync-inputs.md) — 上の詳細編(回路と確認の記録)
 - [Viewer の入力端子と機種](client/README.md#入力端子と機種プロファイル) — 端子ごとに選べる機種
 
 ## リポジトリ構成
@@ -39,7 +38,6 @@ RetroCastX は「変換器は馬鹿に徹し、知性はPC側に置く」:
 ```
 docs/
   rgb-input-guide.md  入力2・入力3の使い分け(利用者向け)
-  sync-inputs.md    同期信号の種類と、入力2・入力3の受け方(詳細)
   protocol-v0.md    伝送プロトコル仕様 v0(ドラフト)
   research/         部品・ボード調査レポート
 gateware/           FPGA側(LiteX / Colorlight i5)※sim検証済み、実機未検証
