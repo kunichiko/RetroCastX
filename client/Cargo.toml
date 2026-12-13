@@ -17,7 +17,6 @@ windows-sys = { version = "0.61", features = [
     # ConvertInterface* は LUID 型が Ndis 側にあるため、この feature の配下にある
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
-    "Win32_System_IO",  # WSASendMsg
     "Win32_Foundation",
     # 受信バッファーを**その場で直す**ための昇格実行(ShellExecuteW の runas)
     "Win32_UI_Shell",

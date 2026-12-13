@@ -1072,15 +1072,11 @@ pub(crate) fn broadcast_targets(bind: &str) -> Vec<crate::nic::Target> {
         .ok()
         .filter(|a| !a.is_unspecified());
     let ifs = if_addrs::get_if_addrs().unwrap_or_default();
-    #[cfg(not(windows))]
     let wifi = crate::nic::wifi_names();
     pick_targets(
         ifs.into_iter().filter_map(|i| match i.addr {
             if_addrs::IfAddr::V4(v4) => Some(Nic {
-                #[cfg(not(windows))]
                 wifi: wifi.contains(&i.name),
-                #[cfg(windows)]
-                wifi: crate::nic::is_wifi_index(i.index),
                 name: i.name,
                 index: i.index,
                 ip: v4.ip,
@@ -1406,8 +1402,8 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 //   突き止めるのに何度も時間を使った。1つも出せていないなら言う。
                 // ★**映像を受ける NIC だけへ出す**(nic::Paths)。全 NIC へ出すと、
                 //   どの NIC で映像を受けるかが届いた順で決まる
-                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
-                let ok = send_all(&send_sock, cfg.port, &ctl, None, &pkt);
+                let ctl = crate::nic::only_via(&targets, via);
+                let ok = send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
                 *shared.net_error.lock().unwrap() = if ok == 0 {
                     Some(format!("SUBSCRIBE を送信できません(宛先 {})。\n{}",
                                  crate::nic::labels(&ctl), SEND_FAIL_HINT))
@@ -1426,8 +1422,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if last_probe.map_or(true, |t: Instant| t.elapsed() >= Duration::from_secs(3)) {
                 last_probe = Some(Instant::now());
                 let pkt = proto::pack_subscribe(sub_seq, true, &proto::WILDCARD_MAC);
-                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
-                send_all(&send_sock, cfg.port, &ctl, None, &pkt);
+                send_all(&send_sock, cfg.port, &targets, extra.as_deref(), &pkt);
                 // NIC ごとにも問う。ボードがどの NIC の先に居るかを知るため(nic::Paths)
                 prober.send(cfg.port, &pkt);
                 sub_seq = sub_seq.wrapping_add(1);
@@ -1556,7 +1551,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                     eprintln!("映像を受ける NIC: {} → {}", name(via), name(pick));
                     // 送信元のアドレスが変わるので、延長(RENEW)は受け付けられない。
                     // 通常の SUBSCRIBE で送り先を移す
-                    if linked_mac.is_some() {
+                    if via.is_some() && pick.is_some() {
                         link.retake();
                     }
                     // ★**映像を受けるソケットごと NIC に縛る。** macOS は NIC の指定が
@@ -1601,10 +1596,10 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             let items: Vec<(u16, u32)> = std::mem::take(&mut *shared.config_queue.lock().unwrap());
             if !items.is_empty() && !((targets.is_empty() && extra.is_none()) || quiet) {
                 let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
-                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
+                let ctl = crate::nic::only_via(&targets, via);
                 for (key, value) in items {
                     let pkt = proto::pack_config(sub_seq, 0, 0, key, value, &mac);
-                    send_all(&send_sock, cfg.port, &ctl, None, &pkt);
+                    send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
                     sub_seq = sub_seq.wrapping_add(1);
                 }
             }
@@ -1634,10 +1629,10 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             let keys: Vec<u16> = shared.config_get_queue.lock().unwrap().drain(..).collect();
             if !keys.is_empty() && !((targets.is_empty() && extra.is_none()) || quiet) {
                 let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
-                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
+                let ctl = crate::nic::only_via(&targets, via);
                 for key in keys {
                     let pkt = proto::pack_config(sub_seq, 0, 1, key, 0, &mac);
-                    send_all(&send_sock, cfg.port, &ctl, None, &pkt);
+                    send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
                     sub_seq = sub_seq.wrapping_add(1);
                 }
             }
@@ -1658,8 +1653,8 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if due {
                 let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
                 let pkt = proto::pack_config(sub_seq, 0, 1, proto::CFG_KEY_BUILD_ID, 0, &mac);
-                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
-                send_all(&send_sock, cfg.port, &ctl, None, &pkt);
+                let ctl = crate::nic::only_via(&targets, via);
+                send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
                 sub_seq = sub_seq.wrapping_add(1);
             }
         }
@@ -1695,6 +1690,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 v
             }
             Err(_) => {
+                asm.finish_seq_if_idle(Instant::now());
                 tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
                    &mut bytes_since, &mut frames_since,
                    &mut publish_wait_us, &mut publish_wait_max_us);
@@ -1930,6 +1926,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                     if let Ok(f) = Arc::try_unwrap(retired.swap_remove(i)) {
                         asm.recycle(f.rgba);
                     }
+                    retired.retain(|frame| Arc::strong_count(frame) > 1);
                 }
             }
         }
@@ -2035,8 +2032,8 @@ fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
 ///   出しているので、組立の側だけ戻すと次の集計が負になり(saturating_sub で 0)、
 ///   1回ぶん 0pps と出る
 fn reset_counters(shared: &Shared, asm: &mut FrameAssembler) {
-    asm.stats = crate::assembler::Stats::default();
     asm.resync_seq();
+    asm.stats = crate::assembler::Stats::default();
     shared.queue_drops.store(0, Ordering::Relaxed);
     let mut s = shared.stats.lock().unwrap();
     s.packets = 0;
