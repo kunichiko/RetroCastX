@@ -45,6 +45,10 @@ pub struct LineClock {
 }
 
 impl LineClock {
+    pub fn idle_at(&self, rx: Instant) -> bool {
+        self.last.is_some_and(|last| rx.saturating_duration_since(last) >= Duration::from_secs(1))
+    }
+
     /// LINE パケットを受け取ったら呼ぶ。`completed` はこのパケットで前の
     /// フレームが確定したか(組立が返したか)。確定したら前フレームの
     /// (first, last, trigger) を返し、このパケットを次フレームの先頭とする。

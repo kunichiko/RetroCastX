@@ -47,6 +47,8 @@ pub struct Job {
     /// 補間した画素に色を重ねるか(assembler の deint_tint)
     pub deint_tint: bool,
     pub frame_idx: u16,
+    pub lines: u32,
+    pub stamps: Option<crate::latency::FrameStamps>,
     pub fill_ratio: f32,
     /// 公開用バッファ(組立側が UI から戻してもらったもの)
     pub out: Vec<u8>,
@@ -160,8 +162,8 @@ fn run(fb: &mut Vec<u8>, deint_hist: &mut DeintHist, mut job: Job) -> Done {
             height: h,
             rgba: out,
             fill_ratio: job.fill_ratio,
-            stamps: None,
-            lines: 0,
+            stamps: job.stamps,
+            lines: job.lines,
             deint_rows,
         },
         info,

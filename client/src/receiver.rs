@@ -697,7 +697,7 @@ pub struct Shared {
     /// デジタルRGB(RGBI4)の色の方式(`Palette::to_u8`)。UI が選んでいる
     /// 機種から毎フレーム書く(詳細は assembler の palette)
     pub palette: std::sync::atomic::AtomicU8,
-    pub frame: Mutex<Option<CompletedFrame>>,
+    frame: Mutex<Option<Arc<CompletedFrame>>>,
     /// 1フレームを何本の帯に分けて渡すか(0 = 分けない)。低遅延全画面が書く
     /// (assembler の `slices`)。帯は `slices_q` に積み、frame と同じく repaint で知らせる
     pub slices: AtomicU32,
@@ -1002,18 +1002,16 @@ fn rx_thread(
     tx: std::sync::mpsc::SyncSender<RxPacket>,
     free_rx: std::sync::mpsc::Receiver<Vec<u8>>,
 ) {
-    // バッファは使い回す。1パケットは MTU 以下なので 2048 で足りる
-    let mut spare: Vec<Vec<u8>> = Vec::new();
+    // 返却済みバッファは1回の受信に1個だけ取る。組立側がまとめて返しても recv を後回しにしない。
+    let mut spare = None;
     while !stop.stop.load(Ordering::Relaxed) {
-        // 組立側が返してきたバッファを回収
-        while let Ok(b) = free_rx.try_recv() {
-            spare.push(b);
-        }
         // ★**大きなバッファはジャンボを頼んでいるときだけ。** キューは最大 16384 個
         //   持てるので、常に 9KB にすると組立が詰まったとき 150MB 食う
         let want = if stop.jumbo_active.load(Ordering::Relaxed) { proto::MAX_DGRAM } else { 2048 };
-        let mut buf = spare.pop().filter(|b| b.len() >= want)
-            .unwrap_or_else(|| vec![0u8; want]);
+        let mut buf = spare.take().or_else(|| free_rx.try_recv().ok()).unwrap_or_default();
+        if buf.len() < want {
+            buf.resize(want, 0);
+        }
         match crate::nic::recv(&sock, &mut buf) {
             Ok((n, addr, ifindex)) => {
                 // 受け取った時刻。描画遅延の基準(latency.rs)。キューで待つ前に取る
@@ -1038,10 +1036,10 @@ fn rx_thread(
                         std::sync::mpsc::TrySendError::Full(v) => v,
                         std::sync::mpsc::TrySendError::Disconnected(v) => v,
                     };
-                    spare.push(b);
+                    spare = Some(b);
                 }
             }
-            Err(_) => spare.push(buf), // タイムアウト。バッファは戻す
+            Err(_) => spare = Some(buf), // タイムアウト。バッファは戻す
         }
     }
 }
@@ -1074,11 +1072,15 @@ pub(crate) fn broadcast_targets(bind: &str) -> Vec<crate::nic::Target> {
         .ok()
         .filter(|a| !a.is_unspecified());
     let ifs = if_addrs::get_if_addrs().unwrap_or_default();
+    #[cfg(not(windows))]
     let wifi = crate::nic::wifi_names();
     pick_targets(
         ifs.into_iter().filter_map(|i| match i.addr {
             if_addrs::IfAddr::V4(v4) => Some(Nic {
+                #[cfg(not(windows))]
                 wifi: wifi.contains(&i.name),
+                #[cfg(windows)]
+                wifi: crate::nic::is_wifi_index(i.index),
                 name: i.name,
                 index: i.index,
                 ip: v4.ip,
@@ -1168,19 +1170,33 @@ fn why_waiting(sel: crate::settings::BoardSel, macs: &[[u8; 6]]) -> Option<Wait>
     }
 }
 
+impl Shared {
+    pub fn frame_snapshot(&self) -> (u64, Option<Arc<CompletedFrame>>) {
+        let frame = self.frame.lock().unwrap();
+        (self.frame_gen.load(Ordering::Relaxed), frame.clone())
+    }
+
+    pub fn latest_frame(&self) -> Option<Arc<CompletedFrame>> {
+        self.frame.lock().unwrap().clone()
+    }
+}
+
 /// 画面を黒にする(切断・奪われたとき)。
 ///
 /// ★**フレームを消すのではなく黒で上書きする。** 描画側は新しいフレームが来た
 ///   ときだけテクスチャを差し替えるので、None にしても最後の絵が残る。
 fn blank_screen(shared: &Shared, repaint: &impl Fn()) {
-    if let Some(f) = shared.frame.lock().unwrap().as_mut() {
+    let mut latest = shared.frame.lock().unwrap();
+    if let Some(f) = latest.as_mut() {
+        let f = Arc::make_mut(f);
         for px in f.rgba.chunks_exact_mut(4) {
             px.copy_from_slice(&[0, 0, 0, 255]);
         }
         f.stamps = None;
     }
-    *shared.mode.lock().unwrap() = None;
     shared.frame_gen.fetch_add(1, Ordering::Release);
+    drop(latest);
+    *shared.mode.lock().unwrap() = None;
     repaint();
 }
 
@@ -1263,10 +1279,6 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     let mut was_paused = false;
     // コンポジットの復調は常駐スレッドで行う(受信を止めないため)
     asm.enable_decode_worker();
-    // 復調へ回したフィールドの到着時刻。復調済みのフレームを受け取ったときに付ける
-    let mut decode_edges = None;
-    // ラインの到着時刻を追う(描画遅延の基準)
-    let mut line_clock = crate::latency::LineClock::default();
     asm.set_decay(cfg.decay);
     asm.set_interlace_decay(cfg.interlace_decay);
     let mut sub_seq: u16 = 0;
@@ -1290,6 +1302,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     let mut noise = NoiseMeter::default();
     // 解析の間引き(下の METER_EVERY)
     let mut meter_tick = 0u32;
+    let mut retired = Vec::new();
     let mut abox = ActiveBox::default();
     let mut tune = TuneMeter::default();
     let mut weave = WeaveMeter::default();
@@ -1393,8 +1406,8 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 //   突き止めるのに何度も時間を使った。1つも出せていないなら言う。
                 // ★**映像を受ける NIC だけへ出す**(nic::Paths)。全 NIC へ出すと、
                 //   どの NIC で映像を受けるかが届いた順で決まる
-                let ctl = crate::nic::only_via(&targets, via);
-                let ok = send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
+                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
+                let ok = send_all(&send_sock, cfg.port, &ctl, None, &pkt);
                 *shared.net_error.lock().unwrap() = if ok == 0 {
                     Some(format!("SUBSCRIBE を送信できません(宛先 {})。\n{}",
                                  crate::nic::labels(&ctl), SEND_FAIL_HINT))
@@ -1413,7 +1426,8 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if last_probe.map_or(true, |t: Instant| t.elapsed() >= Duration::from_secs(3)) {
                 last_probe = Some(Instant::now());
                 let pkt = proto::pack_subscribe(sub_seq, true, &proto::WILDCARD_MAC);
-                send_all(&send_sock, cfg.port, &targets, extra.as_deref(), &pkt);
+                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
+                send_all(&send_sock, cfg.port, &ctl, None, &pkt);
                 // NIC ごとにも問う。ボードがどの NIC の先に居るかを知るため(nic::Paths)
                 prober.send(cfg.port, &pkt);
                 sub_seq = sub_seq.wrapping_add(1);
@@ -1542,7 +1556,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                     eprintln!("映像を受ける NIC: {} → {}", name(via), name(pick));
                     // 送信元のアドレスが変わるので、延長(RENEW)は受け付けられない。
                     // 通常の SUBSCRIBE で送り先を移す
-                    if via.is_some() && pick.is_some() {
+                    if linked_mac.is_some() {
                         link.retake();
                     }
                     // ★**映像を受けるソケットごと NIC に縛る。** macOS は NIC の指定が
@@ -1587,10 +1601,10 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             let items: Vec<(u16, u32)> = std::mem::take(&mut *shared.config_queue.lock().unwrap());
             if !items.is_empty() && !((targets.is_empty() && extra.is_none()) || quiet) {
                 let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
-                let ctl = crate::nic::only_via(&targets, via);
+                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
                 for (key, value) in items {
                     let pkt = proto::pack_config(sub_seq, 0, 0, key, value, &mac);
-                    send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
+                    send_all(&send_sock, cfg.port, &ctl, None, &pkt);
                     sub_seq = sub_seq.wrapping_add(1);
                 }
             }
@@ -1620,10 +1634,10 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             let keys: Vec<u16> = shared.config_get_queue.lock().unwrap().drain(..).collect();
             if !keys.is_empty() && !((targets.is_empty() && extra.is_none()) || quiet) {
                 let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
-                let ctl = crate::nic::only_via(&targets, via);
+                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
                 for key in keys {
                     let pkt = proto::pack_config(sub_seq, 0, 1, key, 0, &mac);
-                    send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
+                    send_all(&send_sock, cfg.port, &ctl, None, &pkt);
                     sub_seq = sub_seq.wrapping_add(1);
                 }
             }
@@ -1644,8 +1658,8 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if due {
                 let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
                 let pkt = proto::pack_config(sub_seq, 0, 1, proto::CFG_KEY_BUILD_ID, 0, &mac);
-                let ctl = crate::nic::only_via(&targets, via);
-                send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
+                let ctl = crate::nic::control_targets(&targets, via, extra.as_deref());
+                send_all(&send_sock, cfg.port, &ctl, None, &pkt);
                 sub_seq = sub_seq.wrapping_add(1);
             }
         }
@@ -1860,8 +1874,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         asm.deint = crate::assembler::Deint::from_u8(shared.deint.load(Ordering::Relaxed));
         asm.deint_debug = shared.deint_debug.load(Ordering::Relaxed);
         asm.deint_tint = shared.deint_tint.load(Ordering::Relaxed);
-        let is_line = n >= 3 && buf[2] == proto::TYPE_LINE;
-        let fed = asm.feed(&buf[..n]);
+        let fed = asm.feed_at(&buf[..n], rx_t);
         if let Some(sl) = asm.take_slice() {
             let mut q = shared.slices_q.lock().unwrap();
             // 描画側が止まっている(画面が隠れている等)なら溜めない。
@@ -1873,37 +1886,21 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             drop(q);
             repaint();
         }
-        let field_end = asm.take_field_end();
-        let edges = if is_line { line_clock.on_line(rx_t, fed.is_some() || field_end) } else { None };
-        if field_end {
-            decode_edges = edges;
-        }
-        // 復調済みのフレームは次のパケットの処理で受け取る(遅れは1パケット分)
-        let (fed, edges) = match fed {
-            Some(f) => (Some(f), edges),
-            None => match asm.take_decoded() {
-                Some(f) => (Some(f), decode_edges.take()),
-                None => (None, None),
-            },
-        };
-        if let Some(mut frame) = fed {
+        if let Some(mut frame) = fed.or_else(|| asm.take_decoded()) {
             frames_since += 1;
             *shared.mode.lock().unwrap() = asm.mode.clone();
-            // 差し替えて、UIが使い終わった前のバッファを組立側へ返す。
-            // ロックはUIがテクスチャ転送を終えるまで取れないので、返した時点で
-            // もう誰も参照していない。これで毎フレームの4.8MB確保が消える。
-            // 生産側がUIを待った時間。**落ちる原因を切り分けるために測る。**
-            // ここが長いと、その間フレームを差し替えられず受信側が詰まる。
+            // UI は Arc を受け取るだけ。GPU 転送と並行して次のフレームを公開できる。
             let t_wait = Instant::now();
-            frame.lines = asm.last_frame_lines;
-            frame.stamps = edges.map(|(first, last, trigger)| crate::latency::FrameStamps {
-                first, last, trigger, published: t_wait,
-            });
-            let old = shared.frame.lock().unwrap().replace(frame);
+            let mut latest = shared.frame.lock().unwrap();
+            if let Some(stamps) = frame.stamps.as_mut() {
+                stamps.published = Instant::now();
+            }
+            let old = latest.replace(Arc::new(frame));
+            shared.frame_gen.fetch_add(1, Ordering::Release);
+            drop(latest);
             let us = t_wait.elapsed().as_micros() as u64;
             publish_wait_us = publish_wait_us.saturating_add(us);
             if us > publish_wait_max_us { publish_wait_max_us = us; }
-            shared.frame_gen.fetch_add(1, Ordering::Release);
             repaint();
             // ★**計測は渡した後に、1つ前のフレームで行う。** 以前は渡す前に新しい
             //   フレームで計測していた。計測は2〜8フレームに1回ずつ重く(最大約5ms)、
@@ -1927,7 +1924,13 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                     }
                     weave.feed(&old.rgba, old.width, old.height);
                 }
-                asm.recycle(old.rgba);
+                // 転送中なら次回以降に回収。新たな読み手は最新フレームだけを取る。
+                retired.push(old);
+                if let Some(i) = retired.iter().position(|f| Arc::strong_count(f) == 1) {
+                    if let Ok(f) = Arc::try_unwrap(retired.swap_remove(i)) {
+                        asm.recycle(f.rgba);
+                    }
+                }
             }
         }
         // 使い終わったバッファを受信スレッドへ返す。返さないと毎パケット
@@ -2033,6 +2036,7 @@ fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
 ///   1回ぶん 0pps と出る
 fn reset_counters(shared: &Shared, asm: &mut FrameAssembler) {
     asm.stats = crate::assembler::Stats::default();
+    asm.resync_seq();
     shared.queue_drops.store(0, Ordering::Relaxed);
     let mut s = shared.stats.lock().unwrap();
     s.packets = 0;
@@ -2154,6 +2158,19 @@ fn tick_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blanking_publishes_black_while_the_renderer_holds_the_previous_frame() {
+        let shared = Shared::default();
+        *shared.frame.lock().unwrap() = Some(Arc::new(CompletedFrame {
+            frame_idx: 0, width: 1, height: 1, rgba: vec![255; 4], fill_ratio: 1.0,
+            stamps: None, lines: 1, deint_rows: None,
+        }));
+        let drawing = shared.latest_frame().unwrap();
+        blank_screen(&shared, &|| {});
+        assert_eq!(drawing.rgba, [255; 4]);
+        assert_eq!(shared.latest_frame().unwrap().rgba, [0, 0, 0, 255]);
+    }
 
     /// 1行が「左の裾 60、本体 640 列(200)、右の裾 60」の絵。裾だけが落ちて 640 になる。
     /// 縁ごと暗い絵(本体が 50 一色)は削らない

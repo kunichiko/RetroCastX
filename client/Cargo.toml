@@ -17,6 +17,7 @@ windows-sys = { version = "0.61", features = [
     # ConvertInterface* は LUID 型が Ndis 側にあるため、この feature の配下にある
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_System_IO",  # WSASendMsg
     "Win32_Foundation",
     # 受信バッファーを**その場で直す**ための昇格実行(ShellExecuteW の runas)
     "Win32_UI_Shell",
@@ -77,6 +78,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 [dependencies]
+concurrent-queue.workspace = true
 cpal.workspace = true
 # 既定機能そのまま(workspace 側で切ってあるので列挙する)。既定に含まれる
 # winit/default は列挙できないが、下で winit を既定機能付きで直接引いているので同じになる
@@ -106,6 +108,7 @@ members = ["android", "devsim"]
 
 # 両パッケージで同じ src/ をコンパイルするので、版はここ1か所で持つ
 [workspace.dependencies]
+concurrent-queue = "2.5"
 cpal = "0.18.1"
 # 既定機能の accesskit が Android の NativeActivity と両立しないので、既定は切って
 # 各パッケージで選ぶ

@@ -15,7 +15,8 @@
 //! 必要な歩幅は 0.00125% なので、可聴域から桁で下にある。
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use concurrent_queue::ConcurrentQueue;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -191,9 +192,12 @@ fn track_ratio(ratio: f64, base: f64, have: f64, target: f64) -> f64 {
     ratio + (want - ratio) * 0.05
 }
 
+// 左右を1要素として渡す。上限に達して古い音を捨てても左右がずれない。
+type PcmQueue = Arc<ConcurrentQueue<[i16; 2]>>;
+
+#[derive(Clone)]
 struct Ring {
-    /// s16 のインターリーブ列(L,R,L,R,...)
-    buf: std::collections::VecDeque<i16>,
+    buf: PcmQueue,
     /// プリバッファ達成後に true
     started: bool,
     // --- 非同期サンプルレート変換(ASRC)の状態 ---
@@ -218,9 +222,9 @@ struct Ring {
 }
 
 impl Ring {
-    fn new(cap: usize) -> Self {
+    fn new(buf: PcmQueue) -> Self {
         Ring {
-            buf: std::collections::VecDeque::with_capacity(cap),
+            buf,
             started: false,
             a: (0.0, 0.0),
             b: (0.0, 0.0),
@@ -235,7 +239,9 @@ impl Ring {
     /// 鳴らすのをやめた系統を空にする。**溜めたまま残さない。** 次に選んだとき、
     /// 何秒も前の音から鳴り始めてしまう
     fn clear(&mut self) {
-        self.buf.clear();
+        for _ in 0..self.buf.len() {
+            if self.buf.pop().is_err() { break; }
+        }
         self.started = false;
         self.primed = false;
         self.dry = false;
@@ -291,8 +297,7 @@ impl Ring {
     }
 
     fn pop_frame(&mut self) -> Option<(f32, f32)> {
-        let l = self.buf.pop_front()?;
-        let r = self.buf.pop_front()?;
+        let [l, r] = self.buf.pop().ok()?;
         Some((l as f32 / 32768.0, r as f32 / 32768.0))
     }
 }
@@ -305,12 +310,10 @@ impl Ring {
 ///   限らないので再生器ごとは渡さず、リングと統計だけを持つこれを渡す。
 #[derive(Clone)]
 pub struct AudioFeed {
-    /// 系統ごとのリング(添字 = source)。1つのロックで守る(出力側は毎回全部を読む)
-    rings: Arc<Mutex<[Ring; N_SOURCES]>>,
+    queues: [PcmQueue; N_SOURCES],
     pub stats: Arc<AudioStats>,
     /// どれを鳴らすか。再生器より長生きする(`MixCtl`)
     mix: Arc<MixCtl>,
-    max_frames: usize,
 }
 
 pub struct AudioPlayer {
@@ -397,14 +400,12 @@ impl AudioPlayer {
 
         // 系統ごとのリング。鳴らさない系統の分も確保しておく——選んだ瞬間から
         // 積めるようにしておかないと、切り替えでデバイスを開き直すことになる。
-        let rings = Arc::new(Mutex::new(std::array::from_fn::<_, N_SOURCES, _>(
-            |_| Ring::new(max_frames * 2 + 4096))));
+        let queues = std::array::from_fn(|_| Arc::new(ConcurrentQueue::bounded(max_frames.max(1))));
+        let mut rings = queues.clone().map(Ring::new);
         let stats = Arc::new(AudioStats::default());
         stats.device_rate.store(device_rate as u64, Ordering::Relaxed);
-
-        let rings_cb = rings.clone();
-        let mix_cb = mix.clone();
         let stats_cb = stats.clone();
+        let mix_cb = mix.clone();
         let err_fn = |e| eprintln!("audio stream error: {e}");
 
         // 出力は f32 に限定(macOS/CoreAudioの既定。他形式は必要になったら追加)
@@ -427,7 +428,6 @@ impl AudioPlayer {
                     stats_cb.out_latency_us.store(
                         ts.playback.duration_since(ts.callback).as_micros() as u64,
                         Ordering::Relaxed);
-                    let mut rings = rings_cb.lock().unwrap();
                     // 音量と混ぜ方はコールバックの頭で1回読む(ブロック内で一定にする)
                     let gain = f32::from_bits(stats_cb.gain_bits.load(Ordering::Relaxed));
                     let mask = mix_cb.mask();
@@ -450,7 +450,7 @@ impl AudioPlayer {
         stream.play().ok()?;
 
         Some(Self {
-            feed: AudioFeed { rings, stats: stats.clone(), mix, max_frames },
+            feed: AudioFeed { queues, stats: stats.clone(), mix },
             stats,
             device_name: dev_name,
             _stream: Some(stream),
@@ -484,20 +484,22 @@ fn mix_into(
     // ★**系統ごとに独立に待つ。** 選んだ系統のどれかが繋がっていない(S/PDIF は
     //   機器が無いことが普通)とき、そちらの充填を待つと他の系統まで鳴らなくなる。
     for (s, r) in rings.iter_mut().enumerate() {
+        let rate = stats.src[s].rate.load(Ordering::Relaxed) as u32;
+        r.set_source_rate(rate, stats.device_rate.load(Ordering::Relaxed) as u32);
         if !on(s) {
             if r.started || !r.buf.is_empty() {
                 r.clear();
             }
-        } else if !r.started && r.buf.len() >= prebuffer_frames * 2 {
+        } else if !r.started && r.buf.len() >= prebuffer_frames {
             r.started = true;
         }
     }
     let store_buffered = |rings: &[Ring; N_SOURCES]| {
         for (s, r) in rings.iter().enumerate() {
-            stats.src[s].buffered.store((r.buf.len() / 2) as u64, Ordering::Relaxed);
+            stats.src[s].buffered.store(r.buf.len() as u64, Ordering::Relaxed);
         }
         if let Some(l) = lead {
-            stats.buffered.store((rings[l].buf.len() / 2) as u64, Ordering::Relaxed);
+            stats.buffered.store(rings[l].buf.len() as u64, Ordering::Relaxed);
         }
     };
     if !rings.iter().enumerate().any(|(s, r)| on(s) && r.started) {
@@ -513,7 +515,7 @@ fn mix_into(
     //     12.5ppm を打ち消すのに必要なのは滞留が目標より 1.25% 多い状態
     //     (80msなら+1ms)。系統ごとに水晶もレートも違う(S/PDIF は別機材)ので別々に追う。
     for r in rings.iter_mut() {
-        let have = (r.buf.len() / 2) as f64;
+        let have = r.buf.len() as f64;
         r.ratio = track_ratio(r.ratio, r.base_ratio, have, prebuffer_frames as f64);
         // ★**枯渇は「回数」で数える。** 以前はサンプルフレームごとに +1 していたので、
         //   1回の枯渇でコールバックの残り全部(512フレームなら最大512)が加算され、
@@ -569,8 +571,8 @@ impl AudioFeed {
         let mix = Arc::new(MixCtl::default());
         mix.set(mask, [1.0; N_SOURCES]);
         Self {
-            rings: Arc::new(Mutex::new(std::array::from_fn(|_| Ring::new(0)))),
-            stats, mix, max_frames: 48_000,
+            queues: std::array::from_fn(|_| Arc::new(ConcurrentQueue::bounded(48_000))),
+            stats, mix,
         }
     }
 
@@ -605,22 +607,18 @@ impl AudioFeed {
                 self.stats.arrival_gap_max_us.fetch_max(now - prev, Ordering::Relaxed);
             }
         }
-        let mut rings = self.rings.lock().unwrap();
-        let r = &mut rings[s];
-        r.set_source_rate(rate_hz, self.stats.device_rate.load(Ordering::Relaxed) as u32);
-        for c in samples.chunks_exact(2) {
-            r.buf.push_back(i16::from_le_bytes([c[0], c[1]]));
-        }
-        // 溜まりすぎ(遅延の蓄積)は古い方を捨てて上限内に保つ
-        let max = self.max_frames * 2;
-        if r.buf.len() > max {
-            let excess = r.buf.len() - max;
-            r.buf.drain(..excess);
-            if lead {
-                self.stats.dropped.fetch_add((excess / 2) as u64, Ordering::Relaxed);
+        let queue = &self.queues[s];
+        let mut dropped = 0;
+        for c in samples.chunks_exact(4) {
+            let frame = [i16::from_le_bytes([c[0], c[1]]), i16::from_le_bytes([c[2], c[3]])];
+            if let Ok(Some(_)) = queue.force_push(frame) {
+                dropped += 1;
             }
         }
-        let buffered = (r.buf.len() / 2) as u64;
+        if lead && dropped > 0 {
+            self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
+        }
+        let buffered = queue.len() as u64;
         st.buffered.store(buffered, Ordering::Relaxed);
         if lead {
             self.stats.packets.fetch_add(1, Ordering::Relaxed);
@@ -637,8 +635,20 @@ mod mix_tests {
         (0..frames).flat_map(|_| [l.to_le_bytes(), r.to_le_bytes()].concat()).collect()
     }
 
-    fn take(feed: &AudioFeed) -> std::sync::MutexGuard<'_, [Ring; N_SOURCES]> {
-        feed.rings.lock().unwrap()
+    fn consumers(feed: &AudioFeed) -> [Ring; N_SOURCES] {
+        feed.queues.clone().map(Ring::new)
+    }
+
+    #[test]
+    fn overflowing_input_keeps_recent_stereo_frames() {
+        let mut feed = AudioFeed::for_test(1);
+        feed.queues[0] = Arc::new(ConcurrentQueue::bounded(2));
+        for i in 1..=4 {
+            feed.push(0, &pcm(i, -i, 1), 48_000);
+        }
+        assert_eq!(feed.stats.dropped.load(Ordering::Relaxed), 2);
+        assert_eq!(feed.queues[0].pop().unwrap(), [3, -3]);
+        assert_eq!(feed.queues[0].pop().unwrap(), [4, -4]);
     }
 
     /// 2系統を選べば、系統ごとの音量を掛けて足した音が出る
@@ -650,7 +660,7 @@ mod mix_tests {
         }
         let mut out = vec![0.0f32; 2 * 64];
         let gains = [1.0, 1.0, 1.0, 0.5];
-        mix_into(&mut out, 2, &mut take(&feed), 0b1001, gains, 1.0, 16, &feed.stats);
+        mix_into(&mut out, 2, &mut consumers(&feed), 0b1001, gains, 1.0, 16, &feed.stats);
         // 0.25 × 1.0 + 0.25 × 0.5 = 0.375(MSX と S/PDIF は混ざらない)
         assert!((out[0] - 0.375).abs() < 1e-3, "L {}", out[0]);
         assert!((out[1] + 0.375).abs() < 1e-3, "R {}", out[1]);
@@ -663,7 +673,7 @@ mod mix_tests {
         feed.push(2, &pcm(1000, 1000, 240), 44_100);
         assert_eq!(feed.stats.src[2].packets.load(Ordering::Relaxed), 1);
         assert_eq!(feed.stats.src[2].rate.load(Ordering::Relaxed), 44_100);
-        assert!(take(&feed)[2].buf.is_empty());
+        assert!(feed.queues[2].is_empty());
     }
 
     /// 選んだ系統の片方が来ていなくても、もう片方は鳴る(S/PDIF の機器が無いのは普通)
@@ -672,7 +682,7 @@ mod mix_tests {
         let feed = AudioFeed::for_test(0b0101); // RGB と S/PDIF、S/PDIF は来ない
         feed.push(0, &pcm(16384, 16384, 256), 48_000);
         let mut out = vec![0.0f32; 2 * 32];
-        mix_into(&mut out, 2, &mut take(&feed), 0b0101, [1.0; 4], 1.0, 16, &feed.stats);
+        mix_into(&mut out, 2, &mut consumers(&feed), 0b0101, [1.0; 4], 1.0, 16, &feed.stats);
         assert!((out[0] - 0.5).abs() < 1e-3, "{}", out[0]);
         assert!(feed.stats.playing.load(Ordering::Relaxed));
     }
@@ -682,10 +692,10 @@ mod mix_tests {
     fn deselected_ring_is_cleared() {
         let feed = AudioFeed::for_test(0b0011);
         feed.push(1, &pcm(1, 1, 128), 48_000);
-        assert!(!take(&feed)[1].buf.is_empty());
+        assert!(!feed.queues[1].is_empty());
         let mut out = vec![0.0f32; 2 * 8];
-        mix_into(&mut out, 2, &mut take(&feed), 0b0001, [1.0; 4], 1.0, 16, &feed.stats);
-        assert!(take(&feed)[1].buf.is_empty());
+        mix_into(&mut out, 2, &mut consumers(&feed), 0b0001, [1.0; 4], 1.0, 16, &feed.stats);
+        assert!(feed.queues[1].is_empty());
     }
 
     /// メーターは全体の音量(ミュート)を掛ける前を見る
@@ -694,7 +704,7 @@ mod mix_tests {
         let feed = AudioFeed::for_test(0b0001);
         feed.push(0, &pcm(16384, 0, 256), 48_000);
         let mut out = vec![0.0f32; 2 * 32];
-        mix_into(&mut out, 2, &mut take(&feed), 0b0001, [1.0; 4], 0.0, 16, &feed.stats);
+        mix_into(&mut out, 2, &mut consumers(&feed), 0b0001, [1.0; 4], 0.0, 16, &feed.stats);
         assert_eq!(out[0], 0.0, "ミュートなのに鳴った");
         let [l, _] = feed.stats.take_peaks();
         assert!((l - 0.5).abs() < 1e-3, "{l}");
@@ -778,11 +788,7 @@ mod rate_tests {
     use super::*;
 
     fn ring() -> Ring {
-        Ring {
-            buf: Default::default(), started: false,
-            a: (0.0, 0.0), b: (0.0, 0.0), frac: 0.0,
-            ratio: 1.0, base_ratio: 1.0, primed: false, dry: false,
-        }
+        Ring::new(Arc::new(ConcurrentQueue::bounded(1)))
     }
 
     /// ★**44.1kHz の入力を 48kHz のデバイスへ出せること。**
@@ -947,11 +953,7 @@ mod low_latency_tests {
         let pkt = 240usize;            // 5ms/パケット
         let cb = 128usize;
         let drift = 100e-6;            // 入力が 100ppm 遅い = PCが速い
-        let mut r = Ring {
-            buf: Default::default(), started: false,
-            a: (0.0, 0.0), b: (0.0, 0.0), frac: 0.0,
-            ratio: 1.0, base_ratio: 1.0, primed: false, dry: false,
-        };
+        let mut r = Ring::new(Arc::new(ConcurrentQueue::bounded(pre * 3)));
         let mut next_pkt = 0.0f64;     // 次のパケット到着[出力フレーム時刻]
         let mut underruns = 0;
         let (mut lo, mut hi) = (usize::MAX, 0usize);
@@ -960,12 +962,12 @@ mod low_latency_tests {
         for i in 0..cbs {
             let t = (i * cb) as f64;
             while next_pkt <= t {
-                for _ in 0..pkt { r.buf.push_back(0); r.buf.push_back(0); }
+                for _ in 0..pkt { r.buf.push([0; 2]).unwrap(); }
                 next_pkt += pkt as f64 * (1.0 + drift);
             }
-            if !r.started && r.buf.len() >= pre * 2 { r.started = true; }
+            if !r.started && r.buf.len() >= pre { r.started = true; }
             if !r.started { continue; }
-            let have = (r.buf.len() / 2) as f64;
+            let have = r.buf.len() as f64;
             r.ratio = track_ratio(r.ratio, r.base_ratio, have, pre as f64);
             r.dry = false;
             for _ in 0..cb {
@@ -973,8 +975,8 @@ mod low_latency_tests {
             }
             if r.dry { underruns += 1; }
             if i > cbs / 10 {           // 立ち上がりを除いて溜めの幅を見る
-                lo = lo.min(r.buf.len() / 2);
-                hi = hi.max(r.buf.len() / 2);
+                lo = lo.min(r.buf.len());
+                hi = hi.max(r.buf.len());
             }
         }
         assert_eq!(underruns, 0, "溜め20msで枯渇した");

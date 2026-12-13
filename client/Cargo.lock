@@ -3001,6 +3001,7 @@ dependencies = [
 name = "retrocastx-android"
 version = "0.0.0"
 dependencies = [
+ "concurrent-queue",
  "cpal",
  "eframe",
  "if-addrs",
@@ -3030,6 +3031,7 @@ name = "retrocastx-viewer"
 version = "1.1.2"
 dependencies = [
  "block2 0.6.2",
+ "concurrent-queue",
  "cpal",
  "eframe",
  "if-addrs",
