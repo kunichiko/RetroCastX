@@ -72,6 +72,7 @@ pub struct FrameAssembler {
     cur_frame: Option<u16>,
     px_filled: usize,
     last_seq: Option<u16>,
+    last_seq_rx: Option<std::time::Instant>,
     // bit 0 は最新の seq。窓から出た欠番だけを lost に確定する。
     seen_seq: u64,
     line_clock: crate::latency::LineClock,
@@ -224,6 +225,7 @@ impl FrameAssembler {
             cur_frame: None,
             px_filled: 0,
             last_seq: None,
+            last_seq_rx: None,
             seen_seq: u64::MAX,
             line_clock: Default::default(),
             line_seen: Vec::new(),
@@ -337,11 +339,22 @@ impl FrameAssembler {
 
     /// seq の追跡をやり直す。受けるのを止めていた間に進んだ seq を lost に数えない
     pub fn resync_seq(&mut self) {
+        self.stats.lost_packets += u64::from(self.seen_seq.count_zeros());
+        self.last_seq_rx = None;
         self.last_seq = None;
         self.seen_seq = u64::MAX;
     }
 
-    fn track_seq(&mut self, seq: u16) {
+    /// 最後のパケットまでに見つけた穴を確定する。休止中に進んだ番号は数えない。
+    pub fn finish_seq_if_idle(&mut self, rx: std::time::Instant) {
+        if self.last_seq_rx.is_some_and(|last| rx.saturating_duration_since(last) >= std::time::Duration::from_secs(1)) {
+            self.resync_seq();
+        }
+    }
+
+    fn track_seq(&mut self, seq: u16, rx: std::time::Instant) {
+        self.finish_seq_if_idle(rx);
+        self.last_seq_rx = Some(rx);
         if let Some(last) = self.last_seq {
             let step = u32::from(seq.wrapping_sub(last));
             if step >= 0x8000 || step == 0 {
@@ -435,15 +448,15 @@ impl FrameAssembler {
         match pkt {
             // 音声は receiver 側で再生器へ渡す。ここでは共通seq空間の追跡だけ。
             Packet::Audio(a) => {
-                self.track_seq(a.seq);
+                self.track_seq(a.seq, rx);
                 None
             }
             Packet::Announce(a) => {
-                self.track_seq(a.seq); // ANNOUNCEも共通seq空間を消費する
+                self.track_seq(a.seq, rx); // ANNOUNCEも共通seq空間を消費する
                 None
             }
             Packet::Mode(m) => {
-                self.track_seq(m.seq);
+                self.track_seq(m.seq, rx);
                 // フレームバッファの作り直しは解像度が変わった時だけ(毎秒のMODEで
                 // 描画中フレームを捨てないため)。
                 // 幅は hactive ではなく htotal に絞る。
@@ -502,7 +515,7 @@ impl FrameAssembler {
                 None
             }
             Packet::Line(mut l) => {
-                self.track_seq(l.seq);
+                self.track_seq(l.seq, rx);
                 // 帯域を減らす形式は、既存の形式に展開してから同じ処理に流す
                 // (YCC422 → RGB888 の Pr/Y/Pb、CVBS8 → YC8)。復調・色変換・黒の
                 // 基準取りを形式ごとに複製しないため
@@ -753,7 +766,7 @@ impl FrameAssembler {
                     || (ptype == proto::TYPE_CONFIG
                         && flags & proto::CFG_FLAG_REPLY != 0)
                 {
-                    self.track_seq(seq);
+                    self.track_seq(seq, rx);
                 }
                 None
             }
@@ -1683,7 +1696,7 @@ mod tests {
         assert_eq!(asm.stats.lost_packets, 0);
         for _ in 0..63 {
             seq += 1;
-            asm.track_seq(seq);
+            asm.track_seq(seq, std::time::Instant::now());
         }
         assert_eq!(asm.stats.lost_packets, 1);
 
@@ -1720,15 +1733,35 @@ mod tests {
     fn seq_window_counts_only_expired_holes() {
         let mut asm = FrameAssembler::new();
         for seq in [65533, 0, 65535, 65535, 1, 64] {
-            asm.track_seq(seq);
+            asm.track_seq(seq, std::time::Instant::now());
         }
         assert_eq!(asm.stats.lost_packets, 1); // 65534 だけが窓から出た
-        asm.track_seq(200); // 2..199 のうち 64 は受信済み、137..199 はまだ窓内
+        asm.track_seq(200, std::time::Instant::now()); // 2..199 のうち 64 は受信済み、137..199 はまだ窓内
         assert_eq!(asm.stats.lost_packets, 135);
         asm.resync_seq();
-        asm.track_seq(0);
-        asm.track_seq(64);
-        assert_eq!(asm.stats.lost_packets, 135);
+        assert_eq!(asm.stats.lost_packets, 198);
+        asm.track_seq(0, std::time::Instant::now());
+        asm.track_seq(64, std::time::Instant::now());
+        assert_eq!(asm.stats.lost_packets, 198);
+    }
+
+    #[test]
+    fn idle_stream_finishes_pending_loss_before_restarted_board_sends_mode() {
+        use std::time::{Duration, Instant};
+        for old_seq in [1200, 40000] {
+            let mut asm = FrameAssembler::new();
+            let now = Instant::now();
+            let later = now + Duration::from_secs(2);
+            asm.feed_at(&pack_mode(&test_mode(), 0, old_seq), now);
+            asm.feed_at(&pack_mode(&test_mode(), 0, old_seq + 2), now);
+            assert_eq!(asm.stats.lost_packets, 0);
+            asm.feed_at(&pack_mode(&test_mode(), 0, 0), later);
+            assert_eq!(asm.stats.lost_packets, 1);
+            asm.feed_at(&pack_mode(&test_mode(), 0, 2), later);
+            asm.finish_seq_if_idle(later + Duration::from_secs(1));
+            asm.resync_seq();
+            assert_eq!(asm.stats.lost_packets, 2);
+        }
     }
 
     #[test]
