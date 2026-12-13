@@ -341,7 +341,9 @@ EEPROMの空き領域(~250B)は個体設定(IP・ボード名等)の保存に使
   緑は追加で 1nF → SOGIN_3(Sync-on-Green対応)
 - **同期入力**: HS/VS → ESD → SN74LVC2G17(シュミット、5Vトレラント)→ HSYNC_A/VSYNC_A。
   VSYNC側は 220Ω+1nF のRC遅延(データシート推奨: VSYNCエッジとHSYNCの完全一致を回避)。
-  複合同期(csync)はHSYNCピンに入れれば内部セパレータが分離する(4線モード)
+  複合同期(csync)はHSYNCピンに入れれば内部セパレータが分離する(4線モード)。
+  入力2(ミニDIN8 の CSYNC → SOG)と入力3 の同期の受け方、J14 を使わない理由は
+  `docs/sync-inputs.md`
 - **H-PLLループフィルタ**(唯一の必須外付け): FILT1→1.5kΩ+100nF→PLL_F、FILT2→4.7nF→PLL_F
 - **27MHz発振器** → EXT_CLK(モード検出の安定化用。動作自体は同期駆動で可)
 - **電源**: **本基板が電源マスター(既定)**。J10 USB-C(CCにRd 5.1kΩ実装 → PD充電器+
