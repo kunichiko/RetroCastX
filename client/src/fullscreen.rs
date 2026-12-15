@@ -445,10 +445,12 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                     return;
                 }
-                if !self.remote.enabled() && code == Some(KeyCode::KeyF)
+                let fit_key = code == Some(KeyCode::KeyF)
+                    || matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("f"));
+                if !self.remote.enabled() && fit_key
                     && event.state.is_pressed() && !event.repeat && !self.any_modifier
                 {
-                    self.session.fit_geometry(self.session.fit_full_next);
+                    self.session.toggle_fit();
                     return;
                 }
                 // S で簡易スキャン(ウィンドウの S と同じ)。キー転送中は実機の S として送る

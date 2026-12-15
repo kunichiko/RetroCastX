@@ -2319,7 +2319,10 @@ impl Session {
             // 配信出力にも無信号の絵を流さない(`no_signal`)
             has_video: self.frame_size.0 > 0 && !self.no_signal(),
         };
-        let keep = cleanout::show(ctx, &opts, |ui, rect| self.paint_tube(ui, rect));
+        let keep = cleanout::show(ctx, &opts, |ui, rect| {
+            self.fit_shortcut(ui.ctx());
+            self.paint_tube(ui, rect);
+        });
         self.clean_size_applied = self.clean_size;
         self.clean_undecorated_applied = self.clean_undecorated;
         if !keep {
@@ -4355,35 +4358,43 @@ impl Session {
     /// 10.13サンプル/周期になっていた(絵は出るので気づきにくい)。
     ///
     /// 入力方式ごとの値は `retrocastx.videoin` が入れる。Viewer は触らない。
+    /// 本体と配信窓は別々のイベントを受け取る。長押しと修飾付きは除く。
+    fn fit_shortcut(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() || self.remote.active() {
+            return;
+        }
+        let presses = ctx.input(|i| i.events.iter().filter(|event| matches!(event,
+            egui::Event::Key { key: egui::Key::F, pressed: true, repeat: false,
+                               modifiers, .. } if modifiers.is_none()
+        )).count());
+        for _ in 0..presses {
+            self.toggle_fit();
+        }
+    }
+
+    fn toggle_fit(&mut self) {
+        self.fit_geometry(self.fit_full_next);
+    }
+
     /// 「画に合わせる」。H幅/H位置/V幅/V位置を一度だけ決める。
-    ///
-    /// ★**コンポジット/S端子は既定の窓に戻すだけ。** NTSC の窓は規格と
-    ///   ビデオデッキで決まっている(MON_NTSC)。絵の中身から決めると、黒い
-    ///   縁のある番組で窓が縮む。
-    /// ★**RGB は映っている絵の範囲に合わせる。** 機種ごとに有効期間が違い、
-    ///   決め打ちの既定値([1,0,1,0] = 帰線期間まで全部)では小さく映る。
     fn fit_geometry(&mut self, full: bool) {
-        if self.mon_key == MON_KEY_NTSC {
-            self.mon = MON_NTSC;
-            self.toasts.info("管面をビデオデッキと同じ既定の範囲に戻しました");
+        let fill = if full { 1.0 } else { geometry::FIT_FILL };
+        self.mon = if self.mon_key == MON_KEY_NTSC {
+            // 番組の黒縁で窓が縮まないよう、規格の窓を100%として中心を保つ。
+            let [w, x, h, y] = MON_NTSC;
+            [w / fill, x, h / fill, y]
         } else if !self.tube_time_based {
             self.toasts.notice("管面が時間基準でないので合わせられません");
             return;
+        } else if let Some(m) = geometry::fit_mon_fill(&self.render_params(), fill) {
+            m
         } else {
-            let fill = if full { 1.0 } else { geometry::FIT_FILL };
-            match geometry::fit_mon_fill(&self.render_params(), fill) {
-                Some(m) => {
-                    self.mon = m;
-                    self.fit_full_next = !full;
-                    self.toasts.info(format!("管面の {:.0}% に合わせました", fill * 100.0));
-                }
-                None => {
-                    self.toasts.notice(
-                        "絵の範囲が測れていません(信号が来ていないか、画面が暗すぎます)");
-                    return;
-                }
-            }
-        }
+            self.toasts.notice(
+                "絵の範囲が測れていません(信号が来ていないか、画面が暗すぎます)");
+            return;
+        };
+        self.fit_full_next = !full;
+        self.toasts.info(format!("管面の {:.0}% に合わせました", fill * 100.0));
         self.mon_autofit = None;
         self.mark_settings_dirty();
     }
@@ -8249,6 +8260,7 @@ impl Session {
             self.bezel_off = !self.bezel_off;
             self.mark_settings_dirty();
         }
+        self.fit_shortcut(root.ctx());
         // S で簡易スキャン。モードが変わるたびに走らせるものなので、パネルを
         // 開かずに叩けるようにする。実行中は無視する(中止はボタンから)。
         //
@@ -8256,16 +8268,6 @@ impl Session {
         //   だけでスキャンが始まると事故になる(Tab/B は従来どおりの挙動)。
         {
             let typing = root.memory(|m| m.focused().is_some());
-            // F 単独の押下だけを数える。長押しのリピートでは切り替えない。
-            if !typing {
-                let presses = root.input(|i| i.events.iter().filter(|event| matches!(event,
-                    egui::Event::Key { key: egui::Key::F, pressed: true, repeat: false,
-                                       modifiers, .. } if modifiers.is_none()
-                )).count());
-                for _ in 0..presses {
-                    self.fit_geometry(self.fit_full_next);
-                }
-            }
             if !typing
                 && root.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::S))
                 && self.auto.is_none()
@@ -8578,16 +8580,51 @@ mod tests {
         for fill in [geometry::FIT_FILL, 1.0, geometry::FIT_FILL] {
             s.shared.stats.lock().unwrap().span_w = 0;
             let before = s.mon;
-            s.fit_geometry(s.fit_full_next);
+            s.toggle_fit();
             assert_eq!(s.mon, before);
             {
                 let mut stats = s.shared.stats.lock().unwrap();
                 stats.span_w = 640;
                 stats.span_h = 960;
             }
-            s.fit_geometry(s.fit_full_next);
+            s.toggle_fit();
             assert_eq!(s.mon, geometry::fit_mon_fill(&s.render_params(), fill).unwrap());
         }
+    }
+
+    #[test]
+    fn fit_buttons_and_shortcut_share_the_same_scale() {
+        let cfg = settings::Settings::default();
+        let audio = audio_opts(&cfg, &CliOverrides::default());
+        let mut s = Session::new(0, &Default::default(), None, 0, None, None,
+            "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+        s.mon_key = MON_KEY_NTSC;
+        let [w, x, h, y] = MON_NTSC;
+        let inset = [w / 0.9, x, h / 0.9, y];
+        s.fit_geometry(true);
+        assert_eq!(s.mon, MON_NTSC);
+        // 配信窓と本体の共通入力経路。長押し・修飾付き・解放では切り替えない。
+        let ctx = egui::Context::default();
+        let key = |pressed, modifiers| egui::Event::Key {
+            key: egui::Key::F, physical_key: Some(egui::Key::F),
+            pressed, repeat: false, modifiers,
+        };
+        let input = egui::RawInput {
+            events: vec![
+                key(true, egui::Modifiers::NONE),
+                key(true, egui::Modifiers::NONE),
+                key(false, egui::Modifiers::NONE),
+                key(true, egui::Modifiers::SHIFT),
+                key(false, egui::Modifiers::SHIFT),
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| s.fit_shortcut(ui.ctx()));
+        assert_eq!(s.mon, inset);
+        s.fit_geometry(false);
+        assert_eq!(s.mon, inset);
+        s.toggle_fit();
+        assert_eq!(s.mon, MON_NTSC);
     }
 
     #[test]
