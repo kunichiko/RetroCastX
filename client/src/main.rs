@@ -1852,6 +1852,8 @@ struct Session {
     /// 自動で管面を合わせる予定(この時刻以降、絵が測れたら一度だけ)。
     /// 合わせた値も初期値も無いモードに入ったときに立つ(`autofit_tick`)
     mon_autofit: Option<std::time::Instant>,
+    /// 次の F で管面いっぱいにする。モードを替えたら 90% から。
+    fit_full_next: bool,
     /// パネルに出す有効画素の、いまのモードでの最大(モードのキー, 幅, 高さ,
     /// そのキーになった時刻)。`shown_size` が描画のたびに更新する
     shown_max: std::cell::Cell<(u64, u32, u32, std::time::Instant)>,
@@ -2110,6 +2112,7 @@ impl Session {
             pll_key: 0,
             mon_loaded: [1.0, 0.0, 1.0, 0.0],
             mon_autofit: None,
+            fit_full_next: false,
             shown_max: std::cell::Cell::new((0, 0, 0, std::time::Instant::now())),
             pll_loaded: [0, 0],
             mon_key: 0,
@@ -4359,7 +4362,7 @@ impl Session {
     ///   縁のある番組で窓が縮む。
     /// ★**RGB は映っている絵の範囲に合わせる。** 機種ごとに有効期間が違い、
     ///   決め打ちの既定値([1,0,1,0] = 帰線期間まで全部)では小さく映る。
-    fn fit_geometry(&mut self) {
+    fn fit_geometry(&mut self, full: bool) {
         if self.mon_key == MON_KEY_NTSC {
             self.mon = MON_NTSC;
             self.toasts.info("管面をビデオデッキと同じ既定の範囲に戻しました");
@@ -4367,11 +4370,12 @@ impl Session {
             self.toasts.notice("管面が時間基準でないので合わせられません");
             return;
         } else {
-            // 実CRTと同じく四辺に余白を残して中央へ(機種の初期値と同じ 90%)
-            match geometry::fit_mon_fill(&self.render_params(), geometry::FIT_FILL) {
+            let fill = if full { 1.0 } else { geometry::FIT_FILL };
+            match geometry::fit_mon_fill(&self.render_params(), fill) {
                 Some(m) => {
                     self.mon = m;
-                    self.toasts.info("いま映っている絵が管面の 90% で中央に来るように合わせました");
+                    self.fit_full_next = !full;
+                    self.toasts.info(format!("管面の {:.0}% に合わせました", fill * 100.0));
                 }
                 None => {
                     self.toasts.notice(
@@ -4380,6 +4384,7 @@ impl Session {
                 }
             }
         }
+        self.mon_autofit = None;
         self.mark_settings_dirty();
     }
 
@@ -4441,6 +4446,7 @@ impl Session {
         self.mon_bands.remove(&(geo.clone(), self.mon_key));
         // 帯域ごとの以前の値も消す(残すと次に読み直したときに下から出てくる)
         self.mon_bands.remove(&(geo, geometry::key_band(self.mon_key)));
+        self.fit_full_next = false;
         self.mon = def;
         self.mon_loaded = def;
         self.mon_autofit = None;
@@ -5081,6 +5087,7 @@ impl Session {
             // 合わせた値(帯域 × fV → 帯域)、無ければ初期値(同じ順)
             let known = lookup_with_band(&self.mon_bands, &geo, mk)
                 .or(self.preset_for(&geo, mk).0);
+            self.fit_full_next = false;
             self.mon = known.unwrap_or(default);
             // ★**合わせた値も初期値も無いモードは、絵が測れたら一度だけ自動で合わせる。**
             //   既定の [1,0,1,0] は帰線期間まで全部映すので、同期+バックポーチの長い
@@ -8249,6 +8256,16 @@ impl Session {
         //   だけでスキャンが始まると事故になる(Tab/B は従来どおりの挙動)。
         {
             let typing = root.memory(|m| m.focused().is_some());
+            // F 単独の押下だけを数える。長押しのリピートでは切り替えない。
+            if !typing {
+                let presses = root.input(|i| i.events.iter().filter(|event| matches!(event,
+                    egui::Event::Key { key: egui::Key::F, pressed: true, repeat: false,
+                                       modifiers, .. } if modifiers.is_none()
+                )).count());
+                for _ in 0..presses {
+                    self.fit_geometry(self.fit_full_next);
+                }
+            }
             if !typing
                 && root.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::S))
                 && self.auto.is_none()
@@ -8543,6 +8560,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn fit_shortcut_alternates_only_after_success() {
+        let cfg = settings::Settings::default();
+        let audio = audio_opts(&cfg, &CliOverrides::default());
+        let mut s = Session::new(0, &Default::default(), None, 0, None, None,
+            "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+        s.tube_time_based = true;
+        s.mon_key = 31;
+        *s.shared.mode.lock().unwrap() = Some(protocol::Mode {
+            mode_id: 1, pixfmt: 0, mflags: 0, hactive: 640, htotal: 800,
+            vactive: 480, vtotal: 525, dotclk_hz: 0, hfreq_mhz_x1000: 0,
+            vfreq_mhz_x1000: 0, frame_clocks: 0, frame_lines: 0,
+            frame_vsyncs: 0, sys_clk_hz: 0, seq: 0,
+        });
+        for fill in [geometry::FIT_FILL, 1.0, geometry::FIT_FILL] {
+            s.shared.stats.lock().unwrap().span_w = 0;
+            let before = s.mon;
+            s.fit_geometry(s.fit_full_next);
+            assert_eq!(s.mon, before);
+            {
+                let mut stats = s.shared.stats.lock().unwrap();
+                stats.span_w = 640;
+                stats.span_h = 960;
+            }
+            s.fit_geometry(s.fit_full_next);
+            assert_eq!(s.mon, geometry::fit_mon_fill(&s.render_params(), fill).unwrap());
+        }
+    }
 
     #[test]
     fn arcade_manual_gains_follow_board_and_port() {
