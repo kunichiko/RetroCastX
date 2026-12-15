@@ -619,7 +619,7 @@ impl Session {
                     .on_hover_text("H幅/H位置/V幅/V位置を一度だけ合わせます")
                     .clicked()
                 {
-                    self.fit_geometry();
+                    self.fit_geometry(false);
                 }
             } else {
                 let r = tile_button(ui, w, "低遅延全画面", false, self.only_window);
@@ -1723,6 +1723,7 @@ impl Session {
                     .changed();
             });
             if ch {
+                self.fit_full_next = false;
                 self.mark_settings_dirty();
             }
             // 有効映像が管面のどれだけを占めるか。モードごとに違って当然で、
@@ -2165,10 +2166,11 @@ impl Session {
                 .on_hover_text("H幅/H位置/V幅/V位置を一度だけ合わせます。\n\
                                 コンポジット/S端子: ビデオデッキと同じ既定の窓に戻す\n\
                                 RGB: いま映っている絵が管面の 90% で中央に来るようにする\n\
+                                RGBでは F キーで 90% と 100% を交互に切り替えます。\n\
                                 (ウィンドウの大きさは変えません)")
                 .clicked()
             {
-                self.fit_geometry();
+                self.fit_geometry(false);
             }
             // ★**既定があるモードでは、その場で戻せるようにする。** 実機の MSX で
             //   周辺色まで含めて合わせてある既定は、黒い画面で「画に合わせる」を押すと

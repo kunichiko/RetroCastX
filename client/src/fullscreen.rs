@@ -105,6 +105,7 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
                         size: Arc::new(AtomicU64::new(0)), params, vsync,
                         remote: remote_input::RemoteInput::default(),
                         remote_toggle: Default::default(), remote_mods: Default::default(),
+                        any_modifier: false,
                         awake: crate::awake::KeepAwake::new() };
     // 最初の1回は窓を作る前に回して、最初のフレームから幾何が入っているようにする
     app.tick();
@@ -217,6 +218,7 @@ struct App {
     remote_toggle: remote_input::ToggleDetect,
     /// いまの修飾(⌘ / Shift)。転送ON/OFFの組み合わせ判定に使う
     remote_mods: remote_input::Mods,
+    any_modifier: bool,
     /// 前面にある間は OS のスリープを止める(awake.rs)。全画面は映像を見るための
     /// 起動形態なので、受信の有無は見ずにフォーカスだけで決める
     awake: crate::awake::KeepAwake,
@@ -363,6 +365,7 @@ impl ApplicationHandler for App {
             // ⌘の状態。転送ON/OFFの組み合わせ(⌘+ESC)の判定に使う
             WindowEvent::ModifiersChanged(m) => {
                 let s = m.state();
+                self.any_modifier = !s.is_empty();
                 self.remote_mods = remote_input::Mods {
                     command: if cfg!(target_os = "macos") {
                         s.super_key()
@@ -442,6 +445,12 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                     return;
                 }
+                if !self.remote.enabled() && code == Some(KeyCode::KeyF)
+                    && event.state.is_pressed() && !event.repeat && !self.any_modifier
+                {
+                    self.session.fit_geometry(self.session.fit_full_next);
+                    return;
+                }
                 // S で簡易スキャン(ウィンドウの S と同じ)。キー転送中は実機の S として送る
                 if !self.remote.enabled() && code == Some(KeyCode::KeyS)
                     && event.state.is_pressed() && !event.repeat
@@ -483,6 +492,7 @@ impl ApplicationHandler for App {
                 if !focused {
                     self.remote_toggle.reset();
                     self.remote_mods = Default::default();
+                    self.any_modifier = false;
                 }
                 self.remote.update(focused);
                 self.awake.set(focused);
