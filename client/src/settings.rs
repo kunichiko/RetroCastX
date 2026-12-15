@@ -107,7 +107,7 @@ impl BoardSel {
 ///
 /// ※以前の既定 0.28 は RGB555 時代に pll_div=1104(1.5倍オーバーサンプリング)
 ///   で詰めた値で、前提が崩れた状態での調整だった。
-fn default_dot_a() -> u32 { 200 }
+pub fn default_dot_a() -> u32 { 200 }
 
 /// 音声の溜めの既定値[ms]。
 ///
@@ -589,25 +589,75 @@ impl Default for Settings {
 /// Profile and local settings share the same payload. Keep phase when disabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DotSettings {
-    pub enabled: bool,
+    pub mode: crate::dots::Mode,
     pub phase: u32,
     pub inverse: u32,
+    pub native_enabled: bool,
+    pub native_right: u32,
+    pub tail_enabled: bool,
+    pub tail: crate::tail::Controls,
 }
 
 impl DotSettings {
     pub fn parse(v: &str) -> Option<Self> {
         let mut fields = v.split(',').map(str::trim);
-        let enabled = match fields.next()? { "0" => false, "1" => true, _ => return None };
+        use crate::dots::Mode;
+        let mode = match fields.next()? {
+            "0" => Mode::Off, "1" => Mode::Four, "2" => Mode::Two, "3" => Mode::Auto,
+            _ => return None,
+        };
         let phase = fields.next()?.parse().ok()?;
         let inverse = fields.next()?.parse().ok()?;
-        ((1..=4).contains(&phase) && inverse <= 900 && fields.next().is_none())
-            .then_some(Self { enabled, phase, inverse })
+        if !(1..=4).contains(&phase) || (mode==Mode::Two && phase>2) || inverse>900 {return None;}
+        let field=fields.next().unwrap_or("0");
+        let (tail_enabled,tail)=if matches!(field,"rgb"|"linked") {
+            use crate::tail::{Coeff,Controls};
+            let enabled=match fields.next()? {"1"=>true,"0"=>false,_=>return None};
+            let mut value=|max:u8|fields.next()?.parse::<u8>().ok().filter(|v|*v<=max);
+            let mut tail=Controls::default();
+            for k in &mut tail.two {*k=Coeff(value(80)?,value(45)?);}
+            for k in &mut tail.four {*k=Coeff(value(80)?,0);}
+            if field=="rgb" {
+                tail.migrate_rgb();
+            }else{
+                tail.common=[Coeff(value(80)?,value(45)?),Coeff(value(80)?,0)];
+                tail.individual=[value(1)?==1,value(1)?==1];
+            }
+            (enabled,tail)
+        } else {
+            // Migrate the old shared slider into effective coefficients.
+            let active=field.parse::<u32>().ok()?;
+            let percent=if active==0 {fields.next().unwrap_or("80").parse().ok()?}else{active};
+            if !(1..=100).contains(&percent){return None;}
+            (active!=0,crate::tail::Controls::legacy(percent))
+        };
+        // Older profiles encoded the native off state as a zero coefficient.
+        let native_enabled = match fields.next() {
+            None => inverse != 0,
+            Some("0") if field=="linked" => false,
+            Some("1") if field=="linked" => true,
+            _ => return None,
+        };
+        let native_right = fields.next().unwrap_or("0").parse::<u32>().ok()?;
+        if native_right>450 {return None;}
+        fields.next().is_none().then_some(Self{mode,phase,inverse,native_enabled,native_right,tail_enabled,tail})
     }
 }
 
 impl std::fmt::Display for DotSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{},{},{}", self.enabled as u8, self.phase, self.inverse)
+        write!(f, "{},{},{}", self.mode as u8, self.phase, self.inverse)?;
+        let save_switch = self.native_enabled != (self.inverse != 0) || self.native_right != 0;
+        if self.tail_enabled || self.tail!=Default::default() || save_switch {
+            write!(f,",linked,{}",self.tail_enabled as u8)?;
+            for k in self.tail.two {write!(f,",{},{}",k.0,k.1)?;}
+            for k in self.tail.four {write!(f,",{}",k.0)?;}
+            let [two,four]=self.tail.common;
+            write!(f,",{},{},{},{},{}",two.0,two.1,four.0,self.tail.individual[0] as u8,self.tail.individual[1] as u8)?;
+            if save_switch { write!(f,",{}",self.native_enabled as u8)?; }
+            if self.native_right != 0 { write!(f,",{}",self.native_right)?; }
+        }
+        Ok(())
     }
 }
 
@@ -1363,6 +1413,33 @@ mod tests {
         s.mon_bands.insert(("vga".into(), 31), [0.95, 0.01, 1.0, 0.0]);
         s.dots.insert(("u:msx.test".into(), Port::Rgb21, 1368), DotSettings::parse("1,3,120").unwrap());
         s.dots.insert(("u:msx.test".into(), Port::Rgb15, 1368), DotSettings::parse("0,4,0").unwrap());
+        for payload in ["1,4,100", "2,2,50", "3,3,0", "3,2,0,80", "2,1,250,100"] {
+            let parsed=DotSettings::parse(payload).unwrap();
+            assert_eq!(DotSettings::parse(&parsed.to_string()),Some(parsed));
+        }
+        for payload in ["0,2,0","0,2,305"] {
+            let mut parsed=DotSettings::parse(payload).unwrap();
+            assert_eq!(parsed.native_enabled,parsed.inverse!=0);
+            assert_eq!(parsed.native_right,0);
+            parsed.native_enabled=!parsed.native_enabled;
+            parsed.native_right=85;
+            assert_eq!(DotSettings::parse(&parsed.to_string()),Some(parsed));
+        }
+        let mut dots=DotSettings::parse("3,2,0,0,63").unwrap();
+        assert!(!dots.tail_enabled);
+        assert_eq!(dots.tail.two[0],crate::tail::Coeff(35,12));
+        dots.tail.two[1]=crate::tail::Coeff(51,7);
+        dots.tail.four[2]=crate::tail::Coeff(33,0);
+        dots.tail.individual=[false,true];
+        let legacy=DotSettings::parse("3,2,0,rgb,1,50,9,43,11,44,15,20,20,20").unwrap();
+        assert_eq!(legacy.tail.common[0],crate::tail::Coeff(46,12));
+        assert_eq!(legacy.tail.individual,[false,false]);
+        assert_eq!(legacy.tail.two[0],crate::tail::Coeff(50,9));
+        assert_eq!(DotSettings::parse(&dots.to_string()),Some(dots));
+        assert!(DotSettings::parse("3,2,0,rgb,1,81,0,0,0,0,0,0,0,0").is_none());
+        assert!(DotSettings::parse("3,2,0,0,101").is_none());
+        assert!(DotSettings::parse("2,3,0").is_none());
+        assert!(DotSettings::parse("3,1,0,101").is_none());
         assert!(DotSettings::parse("1,5,0").is_none());
         assert!(DotSettings::parse("0,2,901").is_none());
         s.band_pll.insert(("auto-rgb15".into(), 24), [848, 7]);

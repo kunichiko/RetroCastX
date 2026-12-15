@@ -170,7 +170,7 @@ pub struct Live {
     raw: bool,
     include_edges: bool,
     pub depth: Option<Depth>,
-    dot4_start: Option<usize>,
+    grid: Option<crate::dots::Grid>,
 }
 
 impl Default for Live {
@@ -181,7 +181,7 @@ impl Default for Live {
             raw: false,
             include_edges: false,
             depth: Some(Depth::Three),
-            dot4_start: None,
+            grid: None,
         }
     }
 }
@@ -190,7 +190,7 @@ impl Live {
     pub fn clear_frame(&mut self) {
         self.updated = None;
         self.data = None;
-        self.dot4_start = None;
+        self.grid = None;
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, shared: &crate::receiver::Shared, idle: bool) {
@@ -199,7 +199,7 @@ impl Live {
         ui.ctx().request_repaint_after(interval);
         let frame = shared.latest_frame();
         let raw = frame.as_ref().and_then(|f| f.raw_rgb.as_ref());
-        let start = raw.and_then(|r| r.dot4_start);
+        let start = raw.and_then(|r| r.grid);
         let previous = self.raw;
         if start.is_none() { self.raw = false; }
         ui.horizontal_wrapped(|ui| {
@@ -208,7 +208,10 @@ impl Live {
                 ui.selectable_value(&mut self.raw, false, "復元後");
                 ui.selectable_value(&mut self.raw, true, "受信値");
                 if !self.raw {
-                    ui.label(format!("採用位置 {}", (s + 1) % 4 + 1));
+                    ui.label(format!("{}倍・採用位置 {}", s.step, s.pos));
+                    if raw.is_some_and(|r| r.tail.is_some()) {
+                        ui.label("にじみ軽減あり");
+                    }
                 }
             }
         });
@@ -218,9 +221,9 @@ impl Live {
             ui.selectable_value(&mut self.include_edges, false, "平坦部のみ")
                 .on_hover_text("左右の隣とRGBの差が各4以内（RGB555では1以内）の画素を集計。復元後は隣の復元ドットと比較します。");
         });
-        if previous_include_edges != self.include_edges || previous != self.raw || self.dot4_start != start
+        if previous_include_edges != self.include_edges || previous != self.raw || self.grid != start
             || self.updated.is_none_or(|at| at.elapsed() >= interval) {
-            self.dot4_start = start;
+            self.grid = start;
             self.updated = Some(std::time::Instant::now());
             self.data = raw.map(|r| r.histogram(!self.raw, !self.include_edges));
         }

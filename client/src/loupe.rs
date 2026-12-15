@@ -11,14 +11,16 @@ pub struct RawFrame {
     valid: Vec<bool>,
     rows: Vec<bool>,
     pub progressive: bool,
-    pub(crate) dot4_start: Option<usize>,
+    pub(crate) grid: Option<crate::dots::Grid>,
+    pub(crate) tail: Option<crate::tail::Controls>,
 }
 
 impl RawFrame {
     pub fn begin(&mut self, width: usize, height: usize, format: u8) {
         self.size = [width, height];
         self.format = format;
-        self.dot4_start = None;
+        self.grid = None;
+        self.tail = None;
         self.bytes.resize(width * height * self.bpp(), 0);
         self.valid.resize(width * height, false);
         self.valid.fill(false);
@@ -26,18 +28,26 @@ impl RawFrame {
         self.rows.fill(false);
     }
 
+    pub(crate) fn tail_samples(&self) -> Result<crate::tail::Samples, String> {
+        if self.format != p::PIXFMT_RGB888 {
+            return Err("通信をRGB888に切り替えてください。".into());
+        }
+        let grid = self.grid.unwrap_or(crate::tail::NATIVE);
+        Ok(crate::tail::Samples::read(grid, self.size[0], &self.bytes, &self.valid))
+    }
+
     pub(crate) fn histogram(&self, restored: bool, flat: bool) -> (usize, [[u32; 256]; 3]) {
         let mut bins = [[0; 256]; 3];
         let rgb888 = self.format == p::PIXFMT_RGB888;
         // Count each adopted sample once. Keep the original row coordinates
         // even for cropped lines, missing packets and progressive duplication.
-        let start = self.dot4_start.filter(|_| restored);
+        let start = self.grid.filter(|_| restored);
         let bpp = self.bpp();
         let width = self.size[0];
-        let step = if start.is_some() { 4 } else { 1 };
-        let first = start.map_or(0, |s| s + 1);
-        let end = if start.is_some() { width.saturating_sub(2) } else { width };
-        let read = |i: usize| {
+        let step = start.map_or(1, |g| g.step);
+        let first = start.map_or(0, |g| g.start() + g.offset());
+        let end = start.map_or(width, |g| width.saturating_sub(g.step - g.offset() - 1));
+        let sample = |i: usize| {
             let px = &self.bytes[i * bpp..];
             if rgb888 {
                 [px[0], px[1], px[2]]
@@ -45,6 +55,21 @@ impl RawFrame {
                 let word = u16::from_le_bytes([px[0], px[1]]);
                 [10, 5, 0].map(|n| ((word >> n) & 31) as u8)
             }
+        };
+        let coeffs = start.zip(self.tail).map(|(g,t)| (g,t.rgb(g)));
+        let read = |i: usize| {
+            let center = sample(i);
+            let Some((grid,rgb)) = coeffs else { return center };
+            // Never invent neighboring measurements across line or packet gaps.
+            if i % width == 0 || i % width + 1 == width || !self.valid[i-1]
+                || (grid.step == 2 && !self.valid[i+1]) { return center; }
+            let left = sample(i-1);
+            let right = sample(i+1);
+            let expand = |v: u8| if rgb888 { v } else { (v << 3) | (v >> 2) };
+            std::array::from_fn(|c| {
+                let v = rgb[c].corrected(expand(left[c]), expand(center[c]), expand(right[c]));
+                if rgb888 { v } else { v >> 3 }
+            })
         };
         for y in 0..self.size[1] {
             if !self.rows[y] { continue; }
@@ -447,7 +472,7 @@ mod tests {
     fn restored_histogram_uses_only_valid_centers_and_resets_on_recycle() {
         let mut raw = RawFrame::default();
         raw.begin(12, 2, p::PIXFMT_RGB888);
-        raw.dot4_start = Some(3);
+        raw.grid = crate::dots::Grid::manual(1);
         raw.line(2, 0, 4, &[9, 0, 0, 7, 0, 0, 42, 0, 0, 8, 0, 0]);
         raw.line(0, 1, 1, &[99, 0, 0]);
         raw.line(8, 1, 1, &[42, 0, 0]);
@@ -456,17 +481,45 @@ mod tests {
         assert_eq!(bins[0].iter().sum::<u32>(), 2);
         assert_eq!(raw.histogram(false, false).1[0].iter().sum::<u32>(), 6);
         raw.begin(8, 1, p::PIXFMT_RGB555);
-        assert_eq!(raw.dot4_start, None);
-        raw.dot4_start = Some(0);
+        assert_eq!(raw.grid, None);
+        raw.grid = crate::dots::Grid::manual(2);
         raw.line(1, 0, 1, &(17u16 << 10).to_le_bytes());
         assert_eq!(raw.histogram(true, false).1[0][17], 1);
+    }
+
+    #[test]
+    fn inverse_affects_only_restored_histogram() {
+        let mut raw = RawFrame::default();
+        raw.begin(8, 1, p::PIXFMT_RGB888);
+        raw.grid = crate::dots::Grid::manual(5);
+        raw.tail = Some(Default::default());
+        let rgb: Vec<u8> = [249,249,233,119,38,8,2,0].into_iter().flat_map(|v| [v,0,0]).collect();
+        raw.line(0,0,8,&rgb);
+        let h = raw.histogram(true,false).1;
+        assert_eq!([h[0][244], h[0][8], h[0][38]], [1,1,0]);
+        assert_eq!(raw.histogram(false,false).1[0][38],1);
+        raw.begin(8,1,p::PIXFMT_RGB888);
+        assert!(raw.tail.is_none());
+    }
+
+    #[test]
+    fn two_sample_histogram_matches_display_and_skips_partial_pairs() {
+        let mut raw = RawFrame::default();
+        raw.begin(8, 1, p::PIXFMT_RGB888);
+        raw.line(0, 0, 8, &[1,0,0, 2,0,0, 3,0,0, 4,0,0, 5,0,0, 6,0,0, 7,0,0, 8,0,0]);
+        raw.grid = crate::dots::Grid::manual(6);
+        let h = raw.histogram(true, false).1;
+        assert_eq!(h[0].iter().sum::<u32>(), 3);
+        assert_eq!([h[0][2],h[0][4],h[0][6]], [1;3]);
+        assert_eq!(raw.histogram(true, true).1[0][4], 1);
+        assert_eq!(raw.histogram(false, false).1[0].iter().sum::<u32>(), 8);
     }
 
     #[test]
     fn flat_histogram_checks_true_neighbors_and_missing_samples() {
         let mut raw = RawFrame::default();
         raw.begin(16, 2, p::PIXFMT_RGB888);
-        raw.dot4_start = Some(0);
+        raw.grid = crate::dots::Grid::manual(2);
         for (x, g) in [(1, 100), (5, 104), (9, 100), (13, 105)] {
             raw.line(x, 0, 1, &[20, g, 50]);
         }

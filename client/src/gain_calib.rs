@@ -1074,6 +1074,7 @@ impl crate::Session {
     }
 
     fn begin_gain(&mut self, action: Action) -> Result<(), &'static str> {
+        if self.dot_scanning() { return Err("復元スキャンの終了を待ってください。"); }
         let points = match action {
             Action::Auto(p) => p,
             Action::White(p, _) => p,
@@ -1726,6 +1727,32 @@ mod tests {
             seq: 0,
         });
         (session, ctx)
+    }
+
+    #[test]
+    fn dot_scan_blocks_gain_changes_and_restores_phase_on_abort() {
+        let (mut session, _) = live_session();
+        session.tune_phase = 28;
+        for timeout in [false, true] {
+            session.start_dot_scan(4);
+            assert!(session.dot_scanning());
+            assert!(session.begin_gain(Action::White(None, true)).is_err());
+            if timeout {
+                session.auto.as_mut().unwrap().wait_until = Instant::now() - Duration::from_secs(4);
+                session.auto_step();
+            } else {
+                session.cancel_scan();
+            }
+            assert!(session.auto.is_none());
+            assert_eq!(session.tune_phase, 28);
+            let queue = session.shared.config_queue.lock().unwrap();
+            assert!(queue.ends_with(&[(p::CFG_KEY_PHASE, 0), (p::CFG_KEY_PHASE, 28)]));
+        }
+        session.start_dot_scan(2);
+        *session.shared.claimed.lock().unwrap() = None;
+        session.auto_step();
+        assert!(session.auto.is_none());
+        assert_eq!(session.shared.config_queue.lock().unwrap().last(), Some(&(p::CFG_KEY_PHASE, 0)));
     }
 
     #[test]
