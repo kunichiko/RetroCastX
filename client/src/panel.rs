@@ -615,12 +615,7 @@ impl Session {
                 }
             }
             if MOBILE {
-                if tile_button(ui, w, "画に合わせる", false, true)
-                    .on_hover_text("H幅/H位置/V幅/V位置を一度だけ合わせます")
-                    .clicked()
-                {
-                    self.fit_geometry(false);
-                }
+                self.fit_buttons(ui, Some((w - gap) / 2.0));
             } else {
                 let r = tile_button(ui, w, "低遅延全画面", false, self.only_window);
                 let r = if self.only_window {
@@ -2153,6 +2148,20 @@ impl Session {
         });
     }
 
+    fn fit_buttons(&mut self, ui: &mut egui::Ui, tile_width: Option<f32>) {
+        for (label, full) in [("90%", false), ("100%", true)] {
+            let button = match tile_width {
+                Some(w) => tile_button(ui, w, label, false, true),
+                None => ui.button(label),
+            };
+            if button.on_hover_text(format!(
+                "映像を管面の {label} に合わせ、中央に配置します。\nF キーで 90% と 100% を切り替えられます。"
+            )).clicked() {
+                self.fit_geometry(full);
+            }
+        }
+    }
+
     /// 「画に合わせる」
     fn fit_button_ui(&mut self, ui: &mut egui::Ui) {
         // 縦倍率(と 4:3 / 1.0 / integer scaling)は撤去した。表示の形は
@@ -2162,16 +2171,7 @@ impl Session {
         //   合わせるボタンだったが、窓は利用者が決めるもの(#45)。いまは
         //   実CRTの技術者が一度だけつまみを回すのと同じく、管面の幾何を合わせる
         ui.horizontal(|ui| {
-            if ui.button("画に合わせる")
-                .on_hover_text("H幅/H位置/V幅/V位置を一度だけ合わせます。\n\
-                                コンポジット/S端子: ビデオデッキと同じ既定の窓に戻す\n\
-                                RGB: いま映っている絵が管面の 90% で中央に来るようにする\n\
-                                RGBでは F キーで 90% と 100% を交互に切り替えます。\n\
-                                (ウィンドウの大きさは変えません)")
-                .clicked()
-            {
-                self.fit_geometry(false);
-            }
+            self.fit_buttons(ui, None);
             // ★**既定があるモードでは、その場で戻せるようにする。** 実機の MSX で
             //   周辺色まで含めて合わせてある既定は、黒い画面で「画に合わせる」を押すと
             //   小さくなる。戻すのに「機種」ページまで行くのは不便だった(2026-12-05)
