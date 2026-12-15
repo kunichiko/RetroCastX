@@ -151,10 +151,15 @@ impl Measurement {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Tab {
     #[default]
-    Auto,
+    Adjust,
     Manual,
-    Direct,
     Analysis,
+}
+
+#[derive(Clone, Copy)]
+pub enum Destination {
+    Tab(Tab),
+    Close,
 }
 
 use ladder::SignalScale;
@@ -164,7 +169,7 @@ pub struct Live {
     data: Option<(usize, Bins)>,
     raw: bool,
     include_edges: bool,
-    guide: usize,
+    pub depth: Option<Depth>,
     dot4_start: Option<usize>,
 }
 
@@ -175,14 +180,20 @@ impl Default for Live {
             data: None,
             raw: false,
             include_edges: false,
-            guide: 3,
+            depth: Some(Depth::Three),
             dot4_start: None,
         }
     }
 }
 
 impl Live {
-    pub fn show(&mut self, ui: &mut egui::Ui, shared: &crate::receiver::Shared) {
+    pub fn clear_frame(&mut self) {
+        self.updated = None;
+        self.data = None;
+        self.dot4_start = None;
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, shared: &crate::receiver::Shared, idle: bool) {
         use std::time::Duration;
         let interval = Duration::from_millis(100);
         ui.ctx().request_repaint_after(interval);
@@ -213,25 +224,32 @@ impl Live {
             self.updated = Some(std::time::Instant::now());
             self.data = raw.map(|r| r.histogram(!self.raw, !self.include_edges));
         }
+        let max_bits = self.data.as_ref().map_or(8, |(n, _)| n.ilog2() as usize);
+        if idle && self.depth.is_some_and(|d| d.bits() > max_bits) {
+            self.depth = None;
+        }
+        ui.add_enabled_ui(idle, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("階調ガイド・自動調整").on_hover_text("黒と白の間を等分し、隣り合う理想値の中点を境界にします。");
+                ui.selectable_value(&mut self.depth, None, "なし");
+                for d in [Depth::Three, Depth::Four, Depth::Five, Depth::Six] {
+                    if d.bits() <= max_bits {
+                        ui.selectable_value(&mut self.depth, Some(d), format!("{}bit", d.bits()));
+                    }
+                }
+            });
+        });
         let Some((levels, bins)) = &self.data else {
             ui.small("RGB888またはRGB555の受信映像を待っています。");
             return;
         };
         let levels = *levels;
-        let max_bits = levels.ilog2() as usize;
-        if self.guide > max_bits { self.guide = 0; }
-        ui.horizontal_wrapped(|ui| {
-            ui.label("階調ガイド").on_hover_text("上の数字は階調番号です。黒と白の間を等分し、隣り合う理想値の中点を境界にします。");
-            ui.selectable_value(&mut self.guide, 0, "なし");
-            for bits in 3..=max_bits.min(6) {
-                ui.selectable_value(&mut self.guide, bits, format!("{bits}bit"));
-            }
-        });
-        let count = 1usize << self.guide;
+        let guide = self.depth.map_or(0, Depth::bits);
+        let count = 1usize << guide;
         let gold = Color32::from_rgb(255, 218, 108);
         let gutter = 22.;
         let scale = SignalScale { count, levels };
-        if self.guide != 0 {
+        if guide != 0 {
             ui.horizontal_wrapped(|ui| {
                 ui.small("灰色の実線は境界");
                 ui.colored_label(gold, egui::RichText::new("黄色の点線は理想値").small());
@@ -285,7 +303,7 @@ impl Live {
                 2.,
                 Color32::from_gray(15),
             );
-            if self.guide == 0 {
+            if guide == 0 {
                 for i in 1..4 {
                     painter.vline(
                         left + dx * (levels * i / 4) as f32,
@@ -308,7 +326,7 @@ impl Live {
                     color,
                 );
             }
-            if self.guide != 0 {
+            if guide != 0 {
                 for k in 1..count {
                     painter.vline(left + (scale.boundary(k) as f32 + 0.5) * dx, r.y_range(),
                         egui::Stroke::new(1., Color32::from_gray(120)));
@@ -324,7 +342,7 @@ impl Live {
                 let v = (((pos.x - left) / dx) as usize).min(levels - 1);
                 painter.vline(pos.x, r.y_range(), egui::Stroke::new(1., Color32::WHITE));
                 let n = bins[c][v];
-                let detail = if self.guide == 0 {
+                let detail = if guide == 0 {
                     String::new()
                 } else {
                     let (k, lo, hi) = scale.interval(v);
@@ -340,11 +358,11 @@ impl Live {
 #[derive(Default)]
 pub struct Sweep {
     pub live: Live,
-    pub depth: Option<Depth>,
     pub protect: bool,
     pub marker: bool,
     pub full_white: bool,
     pub tab: Tab,
+    pub pending_exit: Option<Destination>,
     pub analysis_axis: Option<Axis>,
     pub axis: Axis,
     pub open: bool,
@@ -487,6 +505,8 @@ impl Sweep {
         }
         Ok(())
     }
+
+    pub fn has_chart(&self) -> bool { !self.plots.is_empty() }
 
     pub fn clear_chart(&mut self) {
         self.plots.clear();
@@ -721,7 +741,7 @@ mod tests {
     #[test]
     fn live_starts_with_three_bit_guide_and_flat_pixels() {
         let live = Live::default();
-        assert_eq!(live.guide, 3);
+        assert_eq!(live.depth, Some(Depth::Three));
         assert!(!live.include_edges);
     }
 

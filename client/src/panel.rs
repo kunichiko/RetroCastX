@@ -197,6 +197,7 @@ impl Session {
     pub(crate) fn panel_ui(&mut self, ui: &mut egui::Ui) {
         // Esc でホームへ戻る(入力欄に打っている最中は欄の方に渡す)
         if self.page != Page::Home
+            && self.gain_sweep.pending_exit.is_none()
             && ui.memory(|m| m.focused().is_none())
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {

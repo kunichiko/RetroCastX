@@ -533,7 +533,7 @@ impl Run {
     fn uses_histogram(&self) -> bool {
         self.manual.is_some() || self.auto.is_some() || self.white.is_some() || self.sweep
     }
-    fn preview(&self) -> bool {
+    pub(crate) fn preview(&self) -> bool {
         if self.restoring.is_some() {
             return false;
         }
@@ -547,7 +547,45 @@ impl Run {
 
 pub const TIMEOUT: Duration = Duration::from_secs(16);
 
+use crate::gain_hist::Destination;
+
+#[derive(Clone, Copy)]
+enum PreviewChoice {
+    Save,
+    Revert,
+    Stay,
+}
+
 impl crate::Session {
+    fn request_gain_exit(&mut self, destination: Destination) {
+        if self.gain_run.as_ref().is_some_and(Run::preview) {
+            self.gain_sweep.pending_exit = Some(destination);
+            return;
+        }
+        match destination {
+            Destination::Tab(tab) if self.gain_run.is_none() => self.gain_sweep.tab = tab,
+            Destination::Tab(_) => {}
+            Destination::Close => {
+                self.gain_sweep.open = false;
+                self.gain_sweep.live.clear_frame();
+                self.stop_chart();
+            }
+        }
+    }
+
+    fn resolve_gain_exit(&mut self, choice: PreviewChoice) {
+        let Some(destination) = self.gain_sweep.pending_exit.take() else { return };
+        if !self.gain_run.as_ref().is_some_and(Run::preview) {
+            return;
+        }
+        match choice {
+            PreviewChoice::Save => self.accept_gain(),
+            PreviewChoice::Revert => self.cancel_gain(),
+            PreviewChoice::Stay => return,
+        }
+        self.request_gain_exit(destination);
+    }
+
     pub(crate) fn histogram_window(&mut self, ctx: &eframe::egui::Context) {
         use eframe::egui;
         if !self.gain_sweep.open {
@@ -557,12 +595,34 @@ impl crate::Session {
         egui::Window::new("ゲイン調整とRGBヒストグラム")
             .open(&mut open)
             .default_width(720.)
-            .vscroll(true)
+            .default_height(780.)
             .show(ctx, |ui| self.chart_controls(ui));
-        self.gain_sweep.open = open;
         if !open {
-            self.gain_sweep.live = Default::default();
-            self.stop_chart();
+            self.request_gain_exit(Destination::Close);
+        }
+        if self.gain_sweep.pending_exit.is_some() {
+            let modal = egui::Modal::new(egui::Id::new("gain_preview_exit")).show(ctx, |ui| {
+                ui.set_width(320.);
+                ui.heading("調整結果を保存しますか？");
+                ui.label("現在のゲインは試し表示中です。");
+                ui.add_space(8.);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("採用して保存").clicked() {
+                        Some(PreviewChoice::Save)
+                    } else if ui.button("元に戻す").clicked() {
+                        Some(PreviewChoice::Revert)
+                    } else if ui.button("キャンセル").clicked() {
+                        Some(PreviewChoice::Stay)
+                    } else {
+                        None
+                    }
+                }).inner
+            });
+            if let Some(choice) = modal.inner {
+                self.resolve_gain_exit(choice);
+            } else if modal.should_close() {
+                self.resolve_gain_exit(PreviewChoice::Stay);
+            }
         }
     }
 
@@ -570,31 +630,14 @@ impl crate::Session {
         use crate::gain_hist::Depth;
         let profile = self.base_profile().map(|p| p.key);
         let sweep = &mut self.gain_sweep;
-        if sweep.depth.is_none() {
-            sweep.depth = match profile {
-                Some("msx") => Some(Depth::Three),
-                Some(profiles::ARCADE) => None,
-                _ => Some(Depth::Five),
-            };
-        }
         ui.horizontal_wrapped(|ui| {
             ui.strong("調整方式");
             ui.radio_value(&mut sweep.protect, false, "階調に合わせる");
             ui.radio_value(&mut sweep.protect, true, "白飛びを防ぐ");
         });
         if !sweep.protect {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("各色の階調深度");
-                for depth in [Depth::Three, Depth::Four, Depth::Five, Depth::Six] {
-                    ui.selectable_value(
-                        &mut sweep.depth,
-                        Some(depth),
-                        format!("{}bit", depth.bits()),
-                    );
-                }
-            });
-            if let Some(depth) = sweep.depth {
-                ui.label(format!("各色{}階調を想定し、白と多くの色を含む画像で、階調の山を黒0から白251まで等間隔に並ぶ理想値に近づけます。",depth.max_code()+1));
+            if let Some(depth) = sweep.live.depth {
+                ui.label(format!("白と多くの色を含む静止画で、各色{}階調の山を黄色の点線に近づけます。", depth.max_code() + 1));
                 if depth == Depth::Three {
                     ui.small("青だけ4階調の場合は、山の並びから判別できるときに対応します。");
                 }
@@ -604,7 +647,7 @@ impl crate::Session {
                     );
                 }
             } else {
-                ui.label("基板の各色の階調深度を選んでください。不明な場合は「白飛びを防ぐ」を使えます。");
+                ui.label("ヒストグラムの上で階調深度を選んでください。不明な場合は「白飛びを防ぐ」を使えます。");
             }
         } else {
             ui.label("フルカラーなど、階調数を問わず使えます。白い面を含む静止画で明部の色の差を確認します。");
@@ -641,7 +684,7 @@ impl crate::Session {
         if sweep.protect && !full {
             ui.small("白の目標は250～253です。明部の差を残すため、さらに抑えることがあります。");
         }
-        let ready = sweep.protect || sweep.depth.is_some();
+        let ready = sweep.protect || sweep.live.depth.is_some();
         let action = if sweep.protect {
             Action::White(point, !full)
         } else {
@@ -653,7 +696,7 @@ impl crate::Session {
         {
             self.chart_start(action);
         }
-        ui.small("調整結果は試し表示されます。「採用して保存」で確定します。");
+        ui.small("調整後はスライダーで微調整し、「採用して保存」で確定できます。");
         ui.collapsing(
             "その他の調整方法（テストパターン・動画など）",
             |ui| self.calibration_ui(ui),
@@ -702,42 +745,75 @@ impl crate::Session {
             profiles::Port::Rgb15 | profiles::Port::Rgb21
         );
         if !analog {
-            self.gain_sweep.tab = Tab::Direct;
+            self.manual_gain_ui(ui);
+            return;
         }
-        ui.add_enabled_ui(idle, |ui| {
+        let preview = self.gain_run.as_ref().is_some_and(Run::preview);
+        ui.add_enabled_ui(idle || preview, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (tab, label) in [
-                    (Tab::Auto, "自動調整"),
+                    (Tab::Adjust, "ゲイン調整"),
                     (Tab::Manual, "チャート調整"),
-                    (Tab::Direct, "直接調整"),
                     (Tab::Analysis, "測定・分析"),
                 ] {
-                    if analog || tab == Tab::Direct {
-                        ui.selectable_value(&mut self.gain_sweep.tab, tab, label);
+                    let selected = self.gain_sweep.tab == tab;
+                    if ui.selectable_label(selected, label).clicked() && !selected {
+                        self.request_gain_exit(Destination::Tab(tab));
                     }
                 }
             });
         });
         ui.separator();
         let tab = self.gain_sweep.tab;
-        if idle && tab == Tab::Direct {
-            ui.strong("粗ゲインと細ゲインを直接指定");
-            ui.label("スライダー、数値入力、±ボタンで変更すると、すぐに映像に反映し、この機種の設定として保存します。");
+        let pinned = tab == Tab::Adjust && ui.available_height() >= 480.;
+        if pinned {
+            self.gain_sweep.live.show(ui, &self.shared, idle);
+            ui.separator();
+        }
+        eframe::egui::ScrollArea::vertical()
+            .id_salt(("gain_controls", tab as u8))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if tab == Tab::Adjust && !pinned {
+                    self.gain_sweep.live.show(ui, &self.shared, idle);
+                    ui.separator();
+                }
+                self.gain_controls_body(ui);
+            });
+    }
+
+    fn gain_controls_body(&mut self, ui: &mut eframe::egui::Ui) {
+        use crate::gain_hist::Tab;
+        let tab = self.gain_sweep.tab;
+        let idle = self.gain_run.is_none();
+        if tab == Tab::Adjust {
+            if idle {
+                ui.strong("自動調整");
+                ui.small("先にドットクロックと位相を合わせ、RGB888で静止画を表示してください。");
+                self.auto_controls(ui);
+            }
+            let preview = self.gain_run.as_ref().is_some_and(Run::preview);
+            if self.gain_sweep.result_tab == Some(tab) {
+                self.gain_result_controls(ui, !preview);
+            }
+            ui.separator();
+            ui.strong("直接調整");
+            if self.gain_run.is_none() {
+                ui.small("スライダー、数値入力、±ボタンの変更はすぐに反映・保存されます。");
+            }
             self.manual_gain_ui(ui);
-            if analog && *self.shared.link.lock().unwrap() == crate::link::State::Live {
-                ui.separator();
-                self.gain_sweep.live.show(ui, &self.shared);
-            } else {
-                self.gain_sweep.live = Default::default();
+            if preview && self.gain_run.is_some() {
+                ui.label(&self.gain_message);
+            }
+            if self.gain_sweep.result_tab == Some(tab) && self.gain_sweep.has_chart() {
+                ui.collapsing("測定時のヒストグラムを確認", |ui| self.gain_sweep.chart(ui, false));
             }
             return;
         }
-        self.gain_sweep.live = Default::default();
         if idle {
-            ui.small("先に「同期の調整」でドットクロックと位相を合わせてください。動画からの推定を除き、RGB888で静止画を表示してください。");
+            ui.small("先に「同期の調整」でドットクロックと位相を合わせ、RGB888で静止画を表示してください。");
             match tab {
-                Tab::Direct => return,
-                Tab::Auto => self.auto_controls(ui),
+                Tab::Adjust => unreachable!(),
                 Tab::Manual => {
                     ui.strong("RGBごとに、階調を残せるゲインを選ぶ");
                     ui.label("現在の設定と、ゲインを上下させた設定の分布を並べます。測定後に各色の行を選び、実際の映像で確認できます。");
@@ -767,26 +843,7 @@ impl crate::Session {
         if self.gain_sweep.result_tab != Some(tab) {
             return;
         }
-        ui.separator();
-        if let Some(run) = &self.gain_run {
-            if run.preview() {
-                ui.horizontal(|ui| {
-                    if ui.button("採用して保存").clicked() {
-                        self.accept_gain();
-                    } else if ui.button("元に戻す").clicked() {
-                        self.cancel_gain();
-                    }
-                });
-            } else if run.restoring.is_none()
-                && !self.gain_sweep.restoring
-                && ui.button("中止して元に戻す").clicked()
-            {
-                self.stop_chart();
-            }
-        }
-        if !self.gain_message.is_empty() {
-            ui.label(&self.gain_message);
-        }
+        self.gain_result_controls(ui, true);
         if idle && let Some(g) = self.gain_sweep.selection() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("選択中（RGB）　粗 {:?}　細 {:?}", g.coarse, g.fine));
@@ -801,6 +858,49 @@ impl crate::Session {
         }
         self.gain_sweep.chart(ui, self.gain_run.is_none());
     }
+    fn gain_result_controls(&mut self, ui: &mut eframe::egui::Ui, show_message: bool) {
+        ui.separator();
+        if let Some(run) = &self.gain_run {
+            if run.preview() {
+                use eframe::egui;
+                let gold = egui::Color32::from_rgb(255, 211, 96);
+                egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1., gold)).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if self.gain_sweep.tab == crate::gain_hist::Tab::Adjust {
+                        ui.colored_label(gold, "自動調整が完了しました（未保存）");
+                        ui.label("映像を確認し、必要に応じて下のスライダーで微調整してください。");
+                    } else {
+                        ui.colored_label(gold, "選択したゲインを試し表示中です（未保存）");
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("採用して保存").clicked() {
+                            self.accept_gain();
+                        } else if ui.button("元に戻す").clicked() {
+                            self.cancel_gain();
+                        }
+                    });
+                });
+            } else if run.restoring.is_none()
+                && !self.gain_sweep.restoring
+                && ui.button("中止して元に戻す").clicked()
+            {
+                self.stop_chart();
+            }
+        }
+        if show_message && !self.gain_message.is_empty() {
+            ui.label(&self.gain_message);
+        }
+    }
+
+    pub(crate) fn adjust_preview(&mut self, gains: Gains) {
+        let Some(run) = self.gain_run.as_mut().filter(|r| r.preview()) else { return };
+        run.trial = gains;
+        *self.shared.gain_write.lock().unwrap() = Some((run.mac, gains));
+        self.shared.gain_pending.store(true, std::sync::atomic::Ordering::Release);
+        self.gain_sweep.clear_chart();
+        self.gain_message = format!("微調整中（未保存）　粗 {:?}　細 {:?}", gains.coarse, gains.fine);
+    }
+
     fn accept_gain(&mut self) {
         if !self.gain_run.as_ref().is_some_and(Run::preview) {
             return;
@@ -979,7 +1079,14 @@ impl crate::Session {
             Action::White(p, _) => p,
             _ => None,
         };
-        let center = matches!(action, Action::Auto(_) | Action::Estimate);
+        let auto = match action {
+            Action::Auto(_) => {
+                let depth = self.gain_sweep.live.depth.ok_or("階調ガイドで階調深度を選択してください")?;
+                Some(crate::gain_hist::auto::Search::at_depth(points, depth))
+            }
+            Action::Estimate => Some(crate::gain_hist::auto::Search::experiment()),
+            _ => None,
+        };
         let sweep = matches!(action, Action::Sweep);
         let manual = if let Action::Trial(g) = action {
             Some(g)
@@ -1050,16 +1157,7 @@ impl crate::Session {
             } else {
                 None
             },
-            auto: center.then(|| {
-                if matches!(action, Action::Estimate) {
-                    crate::gain_hist::auto::Search::experiment()
-                } else {
-                    crate::gain_hist::auto::Search::at_depth(
-                        points,
-                        self.gain_sweep.depth.unwrap_or_default(),
-                    )
-                }
-            }),
+            auto,
             deadline: Instant::now() + TIMEOUT,
             retry_at: Instant::now() + Duration::from_secs(1),
         };
@@ -1077,6 +1175,7 @@ impl crate::Session {
     }
 
     pub(crate) fn cancel_gain(&mut self) {
+        self.gain_sweep.pending_exit = None;
         let Some(run) = self.gain_run.take() else {
             return;
         };
@@ -1697,6 +1796,79 @@ mod tests {
             assert!((250..=253).contains(&white));
             assert!(session.reg_overrides.is_empty());
             session.cancel_gain();
+        }
+    }
+
+    #[test]
+    fn preview_exit_waits_for_a_choice_before_switching_or_closing() {
+        use crate::gain_hist::Tab;
+        for destination in [Destination::Tab(Tab::Manual), Destination::Close] {
+            for choice in [PreviewChoice::Save, PreviewChoice::Revert] {
+                let (mut session, _) = live_session();
+                session.gain_sweep.open = true;
+                let trial = Gains { coarse: [9; 3], fine: [19; 3] };
+                session.begin_gain(Action::Trial(trial)).unwrap();
+                session.request_gain_exit(Destination::Tab(Tab::Analysis));
+                assert!(session.gain_sweep.pending_exit.is_none());
+                assert!(session.gain_sweep.tab == Tab::Adjust);
+                let run = session.gain_run.as_mut().unwrap();
+                run.reading_initial = false;
+                run.trial = run.manual.unwrap();
+                run.applied = true;
+                let initial = run.initial;
+                let mac = run.mac;
+                session.request_gain_exit(destination);
+                assert!(session.gain_sweep.pending_exit.is_some());
+                session.resolve_gain_exit(PreviewChoice::Stay);
+                assert!(session.gain_sweep.open && session.gain_sweep.tab == Tab::Adjust);
+                assert!(session.gain_run.as_ref().unwrap().preview());
+                assert!(session.reg_overrides.is_empty());
+
+                session.request_gain_exit(destination);
+                session.resolve_gain_exit(choice);
+                assert!(session.gain_sweep.pending_exit.is_none() && session.gain_run.is_none());
+                match destination {
+                    Destination::Close => assert!(!session.gain_sweep.open),
+                    Destination::Tab(tab) => assert!(session.gain_sweep.open && session.gain_sweep.tab == tab),
+                }
+                if matches!(choice, PreviewChoice::Save) {
+                    let regs = session.input_regs_with_overrides(session.regs_profile().unwrap());
+                    assert_eq!(Gains::read(&regs), Some(trial));
+                } else {
+                    assert!(session.reg_overrides.is_empty());
+                    assert_eq!(*session.shared.gain_write.lock().unwrap(), Some((mac, initial)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gain_tab_previews_edits_without_overwriting_the_original() {
+        let (mut session, _) = live_session();
+        let mac = session.claimed().unwrap();
+        session.gain_sweep.live.depth = None;
+        assert!(session.begin_gain(Action::Auto(None)).is_err());
+        assert!(session.gain_run.is_none());
+        let candidate = Gains { coarse: [9; 3], fine: [19; 3] };
+        let edited = Gains { coarse: [9, 8, 9], fine: [18, 19, 20] };
+        for save in [false, true] {
+            session.begin_gain(Action::Trial(candidate)).unwrap();
+            let run = session.gain_run.as_mut().unwrap();
+            let original = run.initial;
+            run.reading_initial = false;
+            run.applied = true;
+            session.adjust_preview(edited);
+            assert_eq!(*session.shared.gain_write.lock().unwrap(), Some((mac, edited)));
+            assert!(session.reg_overrides.is_empty());
+            if save {
+                session.accept_gain();
+                let regs = session.input_regs_with_overrides(session.regs_profile().unwrap());
+                assert_eq!(Gains::read(&regs), Some(edited));
+            } else {
+                session.cancel_gain();
+                assert_eq!(*session.shared.gain_write.lock().unwrap(), Some((mac, original)));
+                assert!(session.reg_overrides.is_empty());
+            }
         }
     }
 

@@ -5900,8 +5900,14 @@ impl Session {
     }
 
     fn manual_gain_ui(&mut self, ui: &mut egui::Ui) {
-        let mut send = Vec::new();
-        ui.add_enabled_ui(self.gain_run.is_none(), |ui| {
+        let run = self.gain_run.as_ref();
+        let preview = run.is_some_and(gain_calib::Run::preview);
+        let original = run.map(|r| r.trial).unwrap_or_else(|| gain_calib::Gains {
+            coarse: [self.tune_coarse_r, self.tune_coarse_g, self.tune_coarse_b].map(|v| v as u8),
+            fine: [self.tune_gain_r, self.tune_gain_g, self.tune_gain_b].map(|v| v as u8),
+        });
+        let mut gains = original;
+        ui.add_enabled_ui(run.is_none() || preview, |ui| {
             // --- TVPの粗ゲイン(入力の振幅に合わせる)---
             //
             // ★**強すぎる信号はここで下げる。** 細ゲインは 1.0〜2.0倍で上げる方向にしか
@@ -5939,14 +5945,9 @@ impl Session {
                 });
                 previous != *val
             };
-            if gain_row(ui, "R", &mut self.tune_coarse_r, 15) {
-                send.push((protocol::CFG_KEY_COARSE_GAIN_R, self.tune_coarse_r as u32));
-            }
-            let g = gain_row(ui, "G", &mut self.tune_coarse_g, 15);
-            let b = gain_row(ui, "B", &mut self.tune_coarse_b, 15);
-            if g || b {
-                send.push((protocol::CFG_KEY_COARSE_GAIN_GB,
-                           ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32));
+            for (label, v) in ["R", "G", "B"].into_iter().zip(&mut gains.coarse) {
+                let mut value = i32::from(*v);
+                if gain_row(ui, label, &mut value, 15) { *v = value as u8; }
             }
             // --- TVPの細ゲイン(白バランスと白レベル)---
             //
@@ -5967,58 +5968,29 @@ impl Session {
                 ui.monospace("細ゲイン");
                 ui.monospace("ゲイン = 1 + N/256");
             });
-            for (label, value, key) in [
-                ("R", &mut self.tune_gain_r, protocol::CFG_KEY_GAIN_R),
-                ("G", &mut self.tune_gain_g, protocol::CFG_KEY_GAIN_G),
-                ("B", &mut self.tune_gain_b, protocol::CFG_KEY_GAIN_B),
-            ] {
-                if gain_row(ui, label, value, 255) {
-                    send.push((key, *value as u32));
-                }
+            for (label, v) in ["R", "G", "B"].into_iter().zip(&mut gains.fine) {
+                let mut value = i32::from(*v);
+                if gain_row(ui, label, &mut value, 255) { *v = value as u8; }
             }
-            // ★**既定が画面から分からないので、その場で戻せるようにする。**
-            //   細ゲインと粗ゲインを、いまの機種の入力設定の値へ戻す。送った値が
-            //   プロファイルと同じになるので、機種ごとに覚えた上書き(reg_overrides)も
-            //   remember_user_regs が消す。既定と同じなら押せない。
-            let gain_def: Vec<(u16, u32)> = self.regs_profile()
-                .map(|p| self.input_regs_for_board(p))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(k, _)| matches!(*k,
-                    protocol::CFG_KEY_GAIN_R | protocol::CFG_KEY_GAIN_G
-                    | protocol::CFG_KEY_GAIN_B | protocol::CFG_KEY_COARSE_GAIN_GB
-                    | protocol::CFG_KEY_COARSE_GAIN_R))
-                .collect();
-            let cur = |k: u16| -> u32 {
-                match k {
-                    protocol::CFG_KEY_GAIN_R => self.tune_gain_r as u32,
-                    protocol::CFG_KEY_GAIN_G => self.tune_gain_g as u32,
-                    protocol::CFG_KEY_GAIN_B => self.tune_gain_b as u32,
-                    protocol::CFG_KEY_COARSE_GAIN_GB =>
-                        ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32,
-                    // 1Ch の上位4bitは Reserved。比べるのは N だけ
-                    _ => self.tune_coarse_r as u32,
-                }
-            };
-            let differs = gain_def.iter().any(|&(k, v)| {
-                if k == protocol::CFG_KEY_COARSE_GAIN_R { cur(k) != v & 0xF } else { cur(k) != v }
-            });
-            if !gain_def.is_empty() {
-                if ui.add_enabled(differs, egui::Button::new("ゲインを既定に戻す"))
-                    .on_hover_text("細ゲインと粗ゲインを、この機種の入力設定の値に戻します")
-                    .clicked()
-                {
-                    for (k, v) in gain_def {
-                        self.set_tune_mirror(k, v);
-                        send.push((k, v));
-                    }
-                }
+            if let Some(defaults) = self.regs_profile()
+                .and_then(|p| gain_calib::Gains::read(&self.input_regs_for_board(p)))
+                && ui.add_enabled(gains != defaults, egui::Button::new("ゲインを既定に戻す")).clicked()
+            {
+                gains = defaults;
             }
         });
-        if !send.is_empty() {
-            self.gain_sweep.clear_chart();
-            self.gain_sweep.result_tab = None;
+        if gains == original { return; }
+        if preview {
+            self.adjust_preview(gains);
+            return;
         }
+        let send: Vec<_> = gains.regs().into_iter().zip(original.regs())
+            .filter_map(|(new, old)| (new != old).then_some(new)).collect();
+        for &(key, value) in &send {
+            self.set_tune_mirror(key, value);
+        }
+        self.gain_sweep.clear_chart();
+        self.gain_sweep.result_tab = None;
         self.queue_config(send);
     }
 
@@ -8159,8 +8131,9 @@ impl Session {
         // ★パネルの外に置く。Tab で隠していても全画面でも、電源を入れ直したあとに
         //   入力設定が入り直さないと「選んであるのに映らない」ままになる。
         //   ボードを替えたなら、先にそのボードの端子と機種へ替えておく
-        let direct = self.gain_sweep.open && self.gain_sweep.tab == gain_hist::Tab::Direct;
-        self.shared.loupe_enabled.store(self.loupe.enabled || direct, Ordering::Relaxed);
+        let live_histogram = self.gain_sweep.open && self.gain_sweep.tab == gain_hist::Tab::Adjust
+            && matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15);
+        self.shared.loupe_enabled.store(self.loupe.enabled || live_histogram, Ordering::Relaxed);
         self.follow_board_input();
         self.apply_input_regs_on_connect();
         // 間引きはこの Viewer の設定。掴んだボードへ書く(パネルの外。隠していても効く)
