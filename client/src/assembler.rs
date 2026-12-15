@@ -7,6 +7,8 @@ use crate::protocol::{self as proto, Packet};
 
 #[derive(Clone)]
 pub struct CompletedFrame {
+    pub grid: Option<crate::dots::Grid>,
+    pub dot_scores: Option<crate::dots::Scores>,
     pub raw_rgb: Option<crate::loupe::RawFrame>,
     pub frame_idx: u16,
     pub width: usize,
@@ -117,7 +119,10 @@ pub struct FrameAssembler {
     /// 合っていればオーバーシュート(輪郭のリンギング)は出ない。
     /// 高域が 1/(1-a) 倍に持ち上がるぶん雑音も増えるが、実測 noise 0.4% なら問題ない。
     pub dot_a_milli: u32,
-    pub dot4: u32,
+    pub dot_right_milli: u32,
+    pub dot_code: u32,
+    pub tail: Option<crate::tail::Controls>,
+    tracker: crate::dots::Tracker,
     /// RGB888 の3チャンネルが **Pr/Y/Pb**(コンポーネント)か。
     ///
     /// TVP7002 は YPbPr→RGB の色空間変換を持たない(RGB→YCbCr の向きだけ)ので、
@@ -142,6 +147,7 @@ pub struct FrameAssembler {
     /// 行ごとの「直前に書いた生の値」と「その次のx」。断片化したラインで
     /// v[n-1] を跨いで繋ぐために持つ。**復元後ではなく生の値**を保つこと。
     last_raw: Vec<[u8; 3]>,
+    penultimate: Vec<[u8; 3]>,
     last_x: Vec<usize>,
     decay: f32,           // 欠損ラインの減衰率(1.0=前フレーム保持のまま, 0.8=毎フレーム80%へ暗転)
     /// インターレース時の減衰率。既定 1.0(=減衰しない)。
@@ -244,12 +250,16 @@ impl FrameAssembler {
             parity_alt: 0,
             interlace_measured: false,
             dot_a_milli: 0,
-            dot4: 0,
+            dot_right_milli: 0,
+            dot_code: 0,
+            tail: None,
+            tracker: Default::default(),
             ycbcr: false,
             palette: Default::default(),
             ycc_ref: Vec::new(),
             ycc_ref_avg: [16 * 16, 128 * 16, 128 * 16],
             last_raw: Vec::new(),
+            penultimate: Vec::new(),
             last_x: Vec::new(),
             decay: 0.8,
             interlace_decay: 1.0,
@@ -488,6 +498,7 @@ impl FrameAssembler {
                 let resized = self.width != want_w
                     || self.height != m.vactive as usize;
                 if self.mode.as_ref().map(|c| c.mode_id) != Some(m.mode_id) || resized {
+                    self.tracker = Default::default();
                     self.width = want_w;
                     self.height = m.vactive as usize;
                     self.fb = vec![0u8; self.width * self.height * 4];
@@ -510,6 +521,7 @@ impl FrameAssembler {
                     self.ntsc_info = None;
                     self.line_seen = vec![false; self.height];
                     self.last_raw = vec![[0u8; 3]; self.height];
+                    self.penultimate = vec![[0;3]; self.height];
                     self.ycc_ref = vec![[16, 128, 128]; self.height];
                     self.last_x = vec![usize::MAX; self.height];
                     self.cur_frame = None;
@@ -630,15 +642,10 @@ impl FrameAssembler {
                 let base = (l.line as usize * self.width + off) * 4;
                 match l.pixfmt {
                     proto::PIXFMT_RGB888 => {
-                        // ★ドット復元は **RGB555 と同じ**ように掛ける。
-                        //   劣化は信号源(X68000 の出力段)で起きているので、
-                        //   伝送形式とは無関係。8bit なので 5→8 の展開が要らず、
-                        //   量子化が粗くないぶん RGB555 より素直に効く。
-                        //   ※2026-09-03: RGB888 化の直後、この分岐にだけ
-                        //     フィルタを入れ忘れていて「スライダーを動かしても
-                        //     絵が変わらない」という形で出た。
+                        // Native RGB is corrected after expansion, with right-hand lookahead.
+                        // Component input keeps its original causal filter.
                         let row = l.line as usize;
-                        let a = if self.dot4 != 0 && self.width % 4 == 0 && native_rgb { 0 } else { self.dot_a_milli.min(900) as i32 };
+                        let a = if native_rgb { 0 } else { self.dot_a_milli.min(900) as i32 };
                         let mut prev: [i32; 3] =
                             if a > 0 && self.last_x.get(row) == Some(&off) {
                                 let p = self.last_raw[row];
@@ -668,7 +675,7 @@ impl FrameAssembler {
                                 let raw = [px[0] as i32, px[1] as i32, px[2] as i32];
                                 // d[n] = (v[n] - a·v[n-1]) / (1-a)
                                 for c in 0..3 {
-                                    let d = (raw[c] * 1000 - a * prev[c]) / (1000 - a);
+                                    let d = crate::tail::inverse(prev[c], raw[c], a);
                                     self.fb[o + c] = d.clamp(0, 255) as u8;
                                 }
                                 prev = raw;
@@ -683,7 +690,7 @@ impl FrameAssembler {
                     proto::PIXFMT_RGB555 => {
                         let row = l.line as usize;
                         // a は 0.9 で頭打ち。1 に近づけると 1/(1-a) が発散する
-                        let a = if self.dot4 != 0 && self.width % 4 == 0 && native_rgb { 0 } else { self.dot_a_milli.min(900) as i32 };
+                        let a = if native_rgb { 0 } else { self.dot_a_milli.min(900) as i32 };
                         // 断片の左隣の**生の**値。前の断片が直前まで書いていれば
                         // それを継ぐ。そうでなければ 0(ボードは非黒範囲だけを
                         // 送るので、範囲の外は黒とみなして良い)。
@@ -711,7 +718,7 @@ impl FrameAssembler {
                             } else {
                                 // d[n] = (v[n] - a·v[n-1]) / (1-a)
                                 for c in 0..3 {
-                                    let d = (raw[c] * 1000 - a * prev[c]) / (1000 - a);
+                                    let d = crate::tail::inverse(prev[c], raw[c], a);
                                     self.fb[o + c] = d.clamp(0, 255) as u8;
                                 }
                                 prev = raw;
@@ -763,6 +770,20 @@ impl FrameAssembler {
                         }
                     }
                     _ => return completed,
+                }
+                if native_rgb && self.dot_code==0 && fit>0 && (self.dot_a_milli!=0 || self.dot_right_milli!=0) {
+                    let row=l.line as usize;
+                    let contiguous=off>0 && self.last_x[row]==off;
+                    let start=if contiguous {base-4} else {base};
+                    let left=if contiguous {
+                        // Revisit the last sample now that its right neighbor has arrived.
+                        self.fb[start..start+3].copy_from_slice(&self.last_raw[row]);
+                        self.penultimate[row]
+                    } else { [0;3] };
+                    let pixels=&mut self.fb[start..base+fit*4];
+                    (self.penultimate[row],self.last_raw[row]) =
+                        crate::tail::Native(self.dot_a_milli,self.dot_right_milli).restore_fragment(pixels,left);
+                    self.last_x[row]=off+fit;
                 }
                 self.px_filled += fit;
                 if (l.line as usize) < self.line_seen.len() {
@@ -840,6 +861,15 @@ impl FrameAssembler {
                              &self.line_seen, self.width, self.height, self.deint, None,
                              false);
         }
+        // Slices precede frame completion, so use the last confirmed grid.
+        if self.rgb_dots_enabled() {
+            let grid = if self.dot_code == crate::dots::AUTO_CODE {
+                self.tracker.current()
+            } else {
+                crate::dots::Grid::manual(self.dot_code)
+            };
+            if let Some(g) = grid { g.restore(&mut rgba, self.width, self.tail); }
+        }
         self.slice_out = Some(Slice {
             frame_idx,
             width: self.width,
@@ -849,6 +879,11 @@ impl FrameAssembler {
             t: std::time::Instant::now(),
         });
         self.slice_next = y1;
+    }
+
+    fn rgb_dots_enabled(&self) -> bool {
+        self.dot_code != 0 && !self.ycbcr && self.mode.as_ref().is_some_and(|m|
+            matches!(m.pixfmt, proto::PIXFMT_RGB888 | proto::PIXFMT_RGB555))
     }
 
     fn emit(&mut self, stamps: Option<crate::latency::FrameStamps>) -> Option<CompletedFrame> {
@@ -958,15 +993,22 @@ impl FrameAssembler {
         // Absolute line coordinates keep the phase stable across packet boundaries
         // and variable black cropping. Never alter the raw probes or history.
         let mut raw_rgb = self.loupe.take();
-        if self.dot4 != 0 && !self.ycbcr && self.mode.as_ref().is_some_and(|m|
-            matches!(m.pixfmt, proto::PIXFMT_RGB888 | proto::PIXFMT_RGB555)) {
-            if let Some(raw) = &mut raw_rgb {
-                raw.dot4_start = dot4_start(w, self.dot4);
-            }
-            restore_four(&mut out, w, self.dot4);
+        let enabled = self.rgb_dots_enabled();
+        let dot_scores = (enabled && self.dot_code == crate::dots::AUTO_CODE).then(|| crate::dots::Scores::measure(&out,w));
+        let grid = if let Some(scores) = dot_scores {
+            self.tracker.update(scores,w)
+        } else {
+            self.tracker = Default::default();
+            crate::dots::Grid::manual(self.dot_code).filter(|g| enabled && w % g.step == 0)
+        };
+        if let Some(raw) = &mut raw_rgb {
+            raw.grid = grid;
+            raw.tail = self.tail;
         }
+        if let Some(g) = grid { g.restore(&mut out, w, self.tail); }
         if let Some(raw) = &mut raw_rgb { raw.progressive = !interlaced; }
         Some(CompletedFrame {
+            grid, dot_scores,
             raw_rgb,
             frame_idx,
             width: self.width,
@@ -1695,6 +1737,24 @@ mod tests {
     }
 
     #[test]
+    fn native_right_filter_crosses_fragments_without_changing_probes() {
+        for fmt in [proto::PIXFMT_RGB888,PIXFMT_RGB555] {
+            let mut asm=FrameAssembler::new();
+            asm.loupe_enabled=true;
+            asm.dot_right_milli=250;
+            let mode=Mode{pixfmt:fmt,..test_mode()};
+            asm.feed(&pack_mode(&mode,0,1));
+            let pixel=|v| if fmt==PIXFMT_RGB555 {rgb555(v,v,v).to_vec()} else {vec![v;3]};
+            asm.feed(&pack_line(0,2,0,1,fmt,1,0,&pixel(160)));
+            asm.feed(&pack_line(0,3,0,2,fmt,1,0,&pixel(0)));
+            let f=asm.feed(&pack_line(1,4,0,1,fmt,1,0,&pixel(0))).unwrap();
+            let (expected,raw)=if fmt==PIXFMT_RGB555 {(206,20)}else{(200,160)};
+            assert_eq!(f.rgba[4],expected);
+            assert_eq!(f.raw_rgb.unwrap().pixel([1,0]),Some([raw;3]));
+        }
+    }
+
+    #[test]
     fn loupe_reads_wire_codes_before_dot_restoration() {
         for (fmt, bytes, expected) in [
             (proto::PIXFMT_RGB888, vec![30, 60, 90], [30, 60, 90]),
@@ -2222,32 +2282,12 @@ mod tests {
 }
 
 
-// 1..4 selects x modulo 4 plus one. Place the chosen sample second in
-// each reconstructed dot. Leave incomplete groups at the margins untouched.
-fn dot4_start(width: usize, phase: u32) -> Option<usize> {
-    (width >= 4 && width % 4 == 0 && (1..=4).contains(&phase))
-        .then(|| ((phase + 2) % 4) as usize)
-}
-
-fn restore_four(out: &mut [u8], width: usize, phase: u32) {
-    let Some(start) = dot4_start(width, phase) else { return };
-    let start = start * 4;
-    for row in out.chunks_exact_mut(width * 4) {
-        for dot in row[start..].chunks_exact_mut(16) {
-            let sample: [u8; 4] = dot[4..8].try_into().unwrap();
-            for px in dot.chunks_exact_mut(4) {
-                px.copy_from_slice(&sample);
-            }
-        }
-    }
-}
-
 #[test]
 fn dot4_uses_absolute_phase_and_stays_inside_rows() {
     let source: Vec<u8> = (0..24).flat_map(|x| [x, x+1, x+2, 255]).collect();
     for phase in 0..=4 {
         let mut pixels = source.clone();
-        restore_four(&mut pixels, 12, phase);
+        if let Some(grid) = crate::dots::Grid::manual(phase) { grid.restore(&mut pixels, 12, None); }
         for (i, px) in pixels.chunks_exact(4).enumerate() {
             let x = i % 12;
             let start = ((phase + 2) % 4) as usize;

@@ -690,8 +690,9 @@ fn mode_log_enabled() -> bool {
 pub struct Shared {
     /// ドット復元(1タップ逆フィルタ)の係数 a ×1000。0 = 無効。
     /// UI から live に変えられるよう Atomic で持つ(詳細は assembler の dot_a_milli)。
-    pub dot_a_milli: AtomicU32,
-    pub dot4: AtomicU32,
+    pub native_correction: AtomicU32, // left (low 16), right (high 16), thousandths
+    pub dot_code: AtomicU32,
+    pub tail: Mutex<Option<crate::tail::Controls>>,
     /// RGB888 の3チャンネルを Pr/Y/Pb として RGB に直すか(コンポーネント入力)。
     /// UI が選んでいる映像ソースから毎フレーム書く(詳細は assembler の ycbcr)。
     pub ycbcr: AtomicBool,
@@ -1889,8 +1890,11 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         if let Some(a) = shared.adjust.lock().unwrap().take() {
             asm.set_adjust(a);
         }
-        asm.dot4 = shared.dot4.load(Ordering::Relaxed);
-        asm.dot_a_milli = shared.dot_a_milli.load(Ordering::Relaxed);
+        asm.tail = *shared.tail.lock().unwrap();
+        asm.dot_code = shared.dot_code.load(Ordering::Relaxed);
+        let native = shared.native_correction.load(Ordering::Relaxed);
+        asm.dot_a_milli = native & 0xffff;
+        asm.dot_right_milli = native >> 16;
         asm.ycbcr = shared.ycbcr.load(Ordering::Relaxed);
         asm.palette = crate::palette::Palette::from_u8(shared.palette.load(Ordering::Relaxed));
         asm.comb3d = shared.comb3d.load(Ordering::Relaxed);
@@ -2197,6 +2201,7 @@ mod tests {
     fn blanking_publishes_black_while_the_renderer_holds_the_previous_frame() {
         let shared = Shared::default();
         *shared.frame.lock().unwrap() = Some(Arc::new(CompletedFrame {
+            grid: None, dot_scores: None,
             raw_rgb: None, frame_idx: 0, width: 1, height: 1, rgba: vec![255; 4], fill_ratio: 1.0,
             stamps: None, lines: 1, deint_rows: None,
         }));

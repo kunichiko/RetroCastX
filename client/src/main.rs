@@ -31,6 +31,9 @@ mod about;
 mod appicon;
 mod assembler;
 mod auto_skip;
+mod dot_scan;
+mod dots;
+mod tail;
 mod decode_worker;
 mod discovery;
 mod awake;
@@ -842,7 +845,7 @@ fn run_headless(
     dot_a_milli: u32,
 ) -> eframe::Result {
     let shared = Arc::new(receiver::Shared::default());
-    shared.dot_a_milli.store(dot_a_milli, std::sync::atomic::Ordering::Relaxed);
+    shared.native_correction.store(dot_a_milli, std::sync::atomic::Ordering::Relaxed);
     receiver::spawn(
         receiver::Config { port, bind: bind.clone(), subscribe_to, target_mac, decay, interlace_decay, audio },
         shared.clone(),
@@ -1163,6 +1166,7 @@ impl PaceMeter {
 /// しか測っていないのか、全部測って選べなかったのかが分からない。上の不具合の
 /// 切り分けに手間をかけたので、候補ごとの位相感度を必ず並べる。
 enum AutoPhase {
+    Dots(dots::Scan),
     /// 上限まで過剰サンプルして占有率を測る
     Oversample,
     /// 8の倍数で局所探索(pll候補, 結果)
@@ -1799,6 +1803,7 @@ struct Session {
     dot_a_milli: u32,
     /// Local overrides by machine, physical input and actual samples per line.
     dots: std::collections::BTreeMap<(String, profiles::Port, u32), settings::DotSettings>,
+    tail_trial: panel::Trial,
     /// インターレース時の残光(1.0=減衰しない)。設定に保存する
     interlace_decay: f32,
     /// 管面が映す時間窓 [h0,h1,v0,v1]。CRTのH位置/H幅・V位置/V幅に相当
@@ -2092,6 +2097,7 @@ impl Session {
             filter: cfg.filter,
             dot_a_milli: cfg.dot_a_milli,
             dots: cfg.dots.clone(),
+            tail_trial: Default::default(),
             interlace_decay: cfg.interlace_decay,
             window: cfg.window,
             tube_time_based: cfg.tube_time_based,
@@ -2941,6 +2947,7 @@ impl Session {
 
     /// 端子と機種を切り替える(Viewer の側の状態だけ。ボードへ書くものは作らない)
     fn switch_input(&mut self, port: profiles::Port, key: String) {
+        if self.dot_scanning() { self.cancel_scan(); }
         // ★**いまの管面と PLL は、入力設定を書く前に前の機種へしまう。** 書くと
         //   Tune の表示(tune_phase 等)が新しい端子の値に替わるので、follow_band
         //   に任せると新しい端子の位相を前の機種の値としてしまう(実機で発生:
@@ -3257,7 +3264,8 @@ impl Session {
             .or_else(|| self.user_profiles.iter().find(|u| u.key == self.source_profile)
                 .and_then(|u| u.dots.get(&(port, pll))).copied())
             .unwrap_or(settings::DotSettings {
-                enabled: false, phase: 2, inverse: self.dot_a_milli,
+                mode: dots::Mode::Off, phase: 2, inverse: self.dot_a_milli, native_enabled: self.dot_a_milli != 0, native_right: 0,
+                tail_enabled: false, tail: Default::default(),
             })
     }
 
@@ -5470,12 +5478,14 @@ impl Session {
     }
 
     fn auto_step(&mut self) {
+        if self.dot_scanning() { return self.step_dot_scan(); }
         let Some((sharp, occ)) = self.auto_measure() else { return };
         let phase = match self.auto.as_mut() {
             Some(a) => std::mem::replace(&mut a.phase, AutoPhase::Oversample),
             None => return,
         };
         match phase {
+            AutoPhase::Dots(_) => unreachable!(),
             // --- 簡易スキャン: 候補の中を上から降りる ---
             //
             // 占有率は「Nyquistまでのうち実際に使われている割合」で、過剰サンプル
@@ -6572,8 +6582,7 @@ impl Session {
             ui.horizontal(|ui| {
                 if self.auto.is_some() {
                     if ui.button("中止").clicked() {
-                        self.auto = None;
-                        self.auto_done = Some("中止しました".into());
+                        self.cancel_scan();
                     }
                     if let Some(a) = self.auto.as_ref() {
                         ui.monospace(a.note.clone());
@@ -8074,6 +8083,7 @@ impl eframe::App for App {
 impl Session {
     /// 終了時にも保存する(遅延書込の待ち時間中に閉じても取りこぼさない)
     fn on_close(&mut self) {
+        if self.dot_scanning() { self.cancel_scan(); }
         self.cancel_gain();
         // 押しっぱなしのキーを実機に残さない。ここで送らないと操作不能になる
         self.remote.set_enabled(false);
@@ -8095,10 +8105,15 @@ impl Session {
         // 毎フレームの store は Relaxed で十分に安い。
         let pll = self.dot_pll();
         let dots = self.dot_settings(pll);
-        let four = dots.enabled && pll > 0 && pll % 4 == 0
-            && matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15);
-        self.shared.dot4.store(if four { dots.phase } else { 0 }, std::sync::atomic::Ordering::Relaxed);
-        self.shared.dot_a_milli.store(dots.inverse, std::sync::atomic::Ordering::Relaxed);
+        // Normal PLL scans must see the original image, independent of restoration.
+        let raw_scan = self.auto.is_some() && !self.dot_scanning();
+        let code = if !raw_scan && pll > 0 && pll % 2 == 0 && pll % dots.mode.stride() as u32 == 0
+            && matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15) {
+            dots.mode.code(dots.phase)
+        } else { 0 };
+        *self.shared.tail.lock().unwrap() = (dots.tail_enabled && code != 0 && self.auto.is_none()).then_some(dots.tail);
+        self.shared.dot_code.store(code, std::sync::atomic::Ordering::Relaxed);
+        self.shared.native_correction.store(if raw_scan || !dots.native_enabled || dots.mode != dots::Mode::Off { 0 } else { dots.inverse | (dots.native_right << 16) }, std::sync::atomic::Ordering::Relaxed);
         self.shared.comb3d.store(self.ntsc_comb3d, std::sync::atomic::Ordering::Relaxed);
         self.shared.deint.store(self.deint_mode.to_u8(), std::sync::atomic::Ordering::Relaxed);
         // ラインごとの表示は計測帯に描くので、計測帯があるときだけ内訳を作らせる
@@ -8133,7 +8148,9 @@ impl Session {
         //   ボードを替えたなら、先にそのボードの端子と機種へ替えておく
         let live_histogram = self.gain_sweep.open && self.gain_sweep.tab == gain_hist::Tab::Adjust
             && matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15);
-        self.shared.loupe_enabled.store(self.loupe.enabled || live_histogram, Ordering::Relaxed);
+        // Consume the request even when the loupe or histogram also needs raw frames.
+        let tail_capture = std::mem::take(&mut self.tail_trial.capture);
+        self.shared.loupe_enabled.store(self.loupe.enabled || live_histogram || tail_capture, Ordering::Relaxed);
         self.follow_board_input();
         self.apply_input_regs_on_connect();
         // 間引きはこの Viewer の設定。掴んだボードへ書く(パネルの外。隠していても効く)
@@ -8463,6 +8480,7 @@ impl Session {
         self.clean_output(&ctx);
         self.jumbo_sync();
         self.timing_window(&ctx);
+        self.tail_window(&ctx);
         self.histogram_window(&ctx);
 
         // ★**映像が来ている間は連続で描画する。**

@@ -197,6 +197,7 @@ impl Session {
     pub(crate) fn panel_ui(&mut self, ui: &mut egui::Ui) {
         // Esc でホームへ戻る(入力欄に打っている最中は欄の方に渡す)
         if self.page != Page::Home
+            && !self.tail_trial.open
             && self.gain_sweep.pending_exit.is_none()
             && ui.memory(|m| m.focused().is_none())
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -576,8 +577,7 @@ impl Session {
             // 10 秒は「追加スキャン」(候補を全部測る)になる
             if self.auto.is_some() {
                 if tile_button(ui, w, "スキャン中… 中止", true, true).clicked() {
-                    self.auto = None;
-                    self.auto_done = Some("中止しました".into());
+                    self.cancel_scan();
                 }
             } else {
                 let n = self.scan_candidates().len();
@@ -663,10 +663,12 @@ impl Session {
             s.push_str(" · 枠");
         }
         let dots = self.dot_settings(self.dot_pll());
-        if dots.enabled {
-            s.push_str(&format!(" · 4倍復元 位置{}", dots.phase));
-        } else if dots.inverse > 0 {
-            s.push_str(&format!(" · ドット復元 {:.2}", dots.inverse as f32 / 1000.0));
+        if dots.mode == crate::dots::Mode::Auto {
+            s.push_str(" · ドット自動復元");
+        } else if dots.mode != crate::dots::Mode::Off {
+            s.push_str(&format!(" · {}倍復元 位置{}", dots.mode.stride(), dots.phase));
+        } else if dots.native_enabled && (dots.inverse > 0 || dots.native_right > 0) {
+            s.push_str(&format!(" · にじみ軽減 左{:.3} 右{:.3}", dots.inverse as f32 / 1000.0, dots.native_right as f32/1000.));
         }
         s
     }
@@ -949,7 +951,7 @@ impl Session {
         }
     }
 
-    /// 映像: 管面・形と見せ方・画の仕上げ・入力の書き込み。
+    /// 映像: 管面・形と見せ方・ドット復元・インターレース・入力の書き込み。
     ///
     /// ★**以前は「映像」と「表示」の2ページに分かれていた。** どちらも「絵の見え方」を
     ///   変える所で、どちらに何があるかが分かりにくかった。よく触る順(管面 → 形 →
@@ -981,9 +983,9 @@ impl Session {
             self.shape_ui(ui);
         });
         ui.add_space(6.0);
-        group(ui, "画の仕上げ", |ui| {
-            self.finish_ui(ui);
-        });
+        self.dot_restore_ui(ui);
+        ui.add_space(8.0);
+        group(ui, "インターレース", |ui| self.interlace_ui(ui));
         ui.add_space(6.0);
         group(ui, "入力", |ui| {
             theme::kv(ui, "端子", format!("入力{} {}", self.input_port.number(), self.input_port.jack()));
@@ -1946,65 +1948,150 @@ impl Session {
         });
     }
 
-    /// ドット復元・残光。伝送形式は「通信」ページ(`pixfmt_ui`)
-    fn finish_ui(&mut self, ui: &mut egui::Ui) {
+    /// ドット復元とにじみ軽減。伝送形式は「通信」ページ(`pixfmt_ui`)
+    fn dot_restore_ui(&mut self, ui: &mut egui::Ui) {
         let pll = self.dot_pll();
         let original = self.dot_settings(pll);
         let mut dots = original;
-        if matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15) {
-            let available = self.shared.mode.lock().unwrap().as_ref().is_some_and(|m|
-                m.htotal > 0 && m.htotal % 4 == 0 &&
-                matches!(m.pixfmt, protocol::PIXFMT_RGB888 | protocol::PIXFMT_RGB555));
-            ui.add_enabled(available || dots.enabled,
-                egui::Checkbox::new(&mut dots.enabled, "4倍サンプリングからドットを復元"));
-            if dots.enabled {
-                ui.horizontal(|ui| {
-                    ui.label("採用位置");
-                    for n in 1..=4 {
-                        ui.selectable_value(&mut dots.phase, n, n.to_string());
+        use crate::dots::Mode;
+        let rgb_input = matches!(
+            self.input_port,
+            profiles::Port::Rgb21 | profiles::Port::Rgb15
+        );
+        if rgb_input {
+            group(ui, "ドット復元", |ui| {
+                let available = self.shared.mode.lock().unwrap().as_ref().is_some_and(|m| {
+                    m.htotal > 0
+                        && m.htotal % 2 == 0
+                        && matches!(m.pixfmt, protocol::PIXFMT_RGB888 | protocol::PIXFMT_RGB555)
+                });
+                ui.add_space(3.0);
+                ui.add_enabled_ui(self.auto.is_none(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("倍率")
+                            .on_hover_text("元の1ドットあたりのサンプル数を選びます。");
+                        ui.selectable_value(&mut dots.mode, Mode::Off, "オフ");
+                        for (mode, label) in [
+                            (Mode::Auto, "自動"),
+                            (Mode::Two, "2倍"),
+                            (Mode::Four, "4倍"),
+                        ] {
+                            ui.add_enabled_ui(available && pll % mode.stride() as u32 == 0, |ui| {
+                                ui.selectable_value(&mut dots.mode, mode, label);
+                            });
+                        }
+                    });
+                    if pll == 1368 {
+                        ui.small("MSX（PLL 1368）は256ドットで4倍、512ドットで2倍。");
+                    } else {
+                        ui.small("1ドットにつき1サンプルのときはオフにします。");
+                    }
+                    if matches!(dots.mode, Mode::Two | Mode::Four) {
+                        ui.add_space(5.0);
+                        let n = dots.mode.stride() as u32;
+                        dots.phase = dots.phase.clamp(1, n);
+                        ui.horizontal(|ui| {
+                            ui.label("採用位置");
+                            for i in 1..=n {
+                                ui.selectable_value(&mut dots.phase, i, i.to_string());
+                            }
+                        });
                     }
                 });
-                ui.small("縦線が安定する位置を選びます。MSXの512ドットではオフにしてください。");
-            } else {
-                ui.small("MSXの256ドットなど、横4サンプルで1ドットのRGB映像用。512ドットではオフにしてください。");
-            }
+                if dots.mode == Mode::Auto {
+                    ui.add_space(8.0);
+                    let grid = self.shared.latest_frame().and_then(|f| f.grid);
+                    if let Some(g) = grid {
+                        let phase = match self.auto.as_ref().map(|a| &a.phase) {
+                            Some(crate::AutoPhase::Dots(s)) => s.phase,
+                            _ => self.tune_phase,
+                        };
+                        ui.label(format!(
+                            "判定　{}倍　採用位置 {}　TVP位相 {}",
+                            g.step, g.pos, phase
+                        ));
+                    } else {
+                        ui.small("判定待ち。判定できない間は受信映像を表示します。");
+                    }
+                    ui.add_space(3.0);
+                    if self.dot_scanning() {
+                        if let Some(a) = &self.auto {
+                            ui.label(&a.note);
+                        }
+                        if ui.button("中止して位相を戻す").clicked() {
+                            self.cancel_scan();
+                        }
+                    } else {
+                        if ui
+                            .add_enabled(
+                                grid.is_some()
+                                    && self.auto.is_none()
+                                    && self.gain_run.is_none()
+                                    && available
+                                    && self.claimed().is_some(),
+                                egui::Button::new("位相と採用位置をスキャン"),
+                            )
+                            .on_hover_text("PLLを固定して32位相を比較します。")
+                            .clicked()
+                            && let Some(g) = grid
+                        {
+                            self.start_dot_scan(g.step);
+                        }
+                        if let Some(msg) = &self.auto_done
+                            && msg.starts_with("復元スキャン")
+                        {
+                            ui.label(msg);
+                        }
+                        ui.small("細かい文字や縦線のある静止画で実行してください。");
+                    }
+                }
+            });
+            ui.add_space(6.0);
         }
-        ui.add_enabled_ui(!dots.enabled, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            // 狭い画面では右の説明を次の行へ折り返す(縦持ちのスマホで切れていた)
-            // ★**ドット復元(1タップ逆フィルタ)。**
-            //   X68000 768x512 では本体の出力段で既に1ドットのパルスが
-            //   立ち切っておらず、実測で 1ドット=白の64% / 2ドット=82% /
-            //   4ドット以上=100%(2026-09-02, v0.9.0)。オシロでコネクタ
-            //   直後と基板フィルタ後に差が無かったので、基板ではなく
-            //   信号源側が原因と確定している。
-            //
-            //   一次ローパスの逆演算なので、係数が合っていれば
-            //   オーバーシュート(輪郭のリンギング)は出ない。
-            //   孤立1ドットの到達率が (1-a) なので a = 1 - 0.64 = 0.36 が理論値。
-            //   ただし★**この式は「1サンプル=1ドット」でしか成立しない**
-            //   (一次ローパスの逆演算なので、オーバーサンプリングだと前提が崩れる)。
-            //   pll_divide を合わせた状態(X68000の512ドット系なら736)で
-            //   実測すると、飽和ゼロで1pxが白に届くのは a=0.20 だった。既定はこちら。
-            ui.monospace("ドット復元");
-            let mut a = dots.inverse as f32 / 1000.0;
-            if ui.add(egui::Slider::new(&mut a, 0.0..=0.9).fixed_decimals(2)).changed() {
-                dots.inverse = (a * 1000.0).round() as u32;
-            }
-            ui.monospace(if dots.inverse == 0 {
-                "切".to_string()
+        group(ui, "にじみ軽減", |ui| {
+            let native = dots.mode == Mode::Off;
+            let enabled = if native {
+                &mut dots.native_enabled
             } else {
-                format!("1px を {:.0}% → 100% へ", 100.0 * (1.0 - a))
+                &mut dots.tail_enabled
+            };
+            ui.horizontal_wrapped(|ui| {
+                if ui.checkbox(enabled, "有効").changed() && native && *enabled && dots.inverse == 0 && dots.native_right==0
+                {
+                    dots.inverse = settings::default_dot_a();
+                }
+                if ui
+                    .add_enabled(*enabled, egui::Button::new("軽減量を調整…"))
+                    .clicked()
+                {
+                    self.tail_trial.open = true;
+                }
+                if native && *enabled {
+                    ui.monospace(format!("左 {:.3}  右 {:.3}", dots.inverse as f32 / 1000., dots.native_right as f32/1000.));
+                }
+            });
+            ui.small(if native {
+                "等倍用・ドット復元がオフでも使えます。"
+            } else {
+                "復元倍率に合わせて2倍用・4倍用の設定を使います。"
             });
         });
-        });
-        if original != dots {
-            self.dots.insert((self.source_profile.clone(), self.input_port, pll), dots);
-            self.mark_settings_dirty();
+        self.save_dot_changes(pll, original, dots);
+        if matches!(
+            self.input_port,
+            profiles::Port::Rgb21 | profiles::Port::Rgb15
+        ) {
+            ui.add_space(6.0);
+            ui.small(format!(
+                "入力{}・機種・PLL値（{}）ごとに自動保存します。",
+                self.input_port.number(),
+                pll
+            ));
         }
-        if matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15) {
-            ui.small(format!("復元設定は入力{}・機種・PLL値（{}）ごとに保存します。", self.input_port.number(), pll));
-        }
+    }
+
+    fn interlace_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(3.0);
         ui.horizontal(|ui| {
             // インターレースの残光。
             //
@@ -2027,9 +2114,10 @@ impl Session {
                 self.mark_settings_dirty();
             }
         });
+        ui.add_space(5.0);
         ui.horizontal(|ui| {
             // インターレースの出し方(assembler::deinterlace)
-            ui.monospace("インタレース");
+            ui.monospace("補間方式");
             let mut d = self.deint_mode;
             egui::ComboBox::from_id_salt("deint")
                 .selected_text(d.label())
@@ -2051,6 +2139,7 @@ impl Session {
             }
         });
         // 補間の状況を見る(調査用。保存しない)
+        ui.add_space(4.0);
         ui.indent("deint_debug", |ui| {
             ui.checkbox(&mut self.deint_show_rows, "補間状況をラインごとに表示")
                 .on_hover_text("管面の左の計測帯に、ラインごとに 青=織り込みのまま /\n\
@@ -2124,5 +2213,522 @@ mod mon_slider_tests {
             ui.add(mon_slider(&mut v, 0.2..=2.0));
         });
         assert_eq!(v, 0.8418);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Trial {
+    open: bool,
+    source: Option<([u8; 6], String, profiles::Port, u32, u8, dots::Grid)>,
+    pub(super) capture: bool,
+    channel: usize,
+    samples: Option<tail::Samples>,
+    batch: Vec<tail::Samples>,
+    last_frame: Option<u16>,
+    started: Option<std::time::Instant>,
+    updated: Option<std::time::Instant>,
+    undo: Option<settings::DotSettings>,
+    message: String,
+}
+
+fn tail_slider(ui: &mut egui::Ui, label: &str, value: &mut u8, max: u8) -> bool {
+    let mut v = f32::from(*value) / 100.;
+    let old = *value;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.spacing_mut().slider_width = (ui.available_width() - 64.).clamp(64., 360.);
+        if ui
+            .add(
+                egui::Slider::new(&mut v, 0.0..=f32::from(max) / 100.)
+                    .step_by(0.01)
+                    .fixed_decimals(2),
+            )
+            .changed()
+        {
+            *value = (v * 100.).round() as u8;
+        }
+    });
+    old != *value
+}
+
+// Same tolerance as the original fine-tuning hints, relative to each edge's swing.
+const EDGE_TOLERANCE: f32 = 0.04;
+const EDGE_TARGET: [f32; 4] = [1., 1., 0., 0.];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EdgeState { Good, Under, Over }
+
+fn edge_state(dot: usize, value: f32) -> EdgeState {
+    let target = EDGE_TARGET[dot];
+    if value >= target - EDGE_TOLERANCE && value <= target + EDGE_TOLERANCE {
+        EdgeState::Good
+    } else if (dot < 2 && value > target) || (dot >= 2 && value < target) {
+        EdgeState::Over
+    } else {
+        EdgeState::Under
+    }
+}
+
+#[test]
+fn edge_chart_uses_the_same_tolerance_on_both_sides() {
+    for (i, target) in EDGE_TARGET.into_iter().enumerate() {
+        for difference in [-0.04, -0.01, 0., 0.01, 0.04] {
+            assert_eq!(edge_state(i, target + difference), EdgeState::Good);
+        }
+        let outward = if i < 2 { 0.05 } else { -0.05 };
+        assert_eq!(edge_state(i, target + outward), EdgeState::Over);
+        assert_eq!(edge_state(i, target - outward), EdgeState::Under);
+    }
+}
+
+fn edge_chart(ui: &mut egui::Ui, w: tail::Wave, step: usize) {
+    use egui::{Color32, Stroke, pos2};
+    let raw = Color32::from_rgb(183, 191, 212);
+    let corrected = Color32::from_rgb(68, 220, 205);
+    let ideal = Color32::from_rgb(255, 214, 96);
+    let over = Color32::from_rgb(255, 104, 104);
+    let good = Color32::from_rgb(102, 222, 144);
+    let states = std::array::from_fn::<_, 4, _>(|i| edge_state(i, w.corrected[i]));
+    let has_over = states.contains(&EdgeState::Over);
+    let has_under = states.contains(&EdgeState::Under);
+    let (status, color) = match (has_over, has_under) {
+        (false, false) => ("許容範囲内", good),
+        (true, false) => ("過補正", over),
+        (false, true) => ("補正不足", corrected),
+        (true, true) => ("過補正と補正不足が混在", over),
+    };
+    let peak = w.corrected.iter().zip(EDGE_TARGET)
+        .map(|(v,t)| (v-t).abs()).fold(0_f32, f32::max);
+    ui.strong("輪郭の平均波形");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(status).strong().color(color));
+        ui.small(format!("理想からの最大ずれ {:.1}%", peak * 100.));
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (ink, label) in [(raw, "補正前"), (corrected, "補正後"), (ideal, "理想")] {
+            ui.label(egui::RichText::new(label).color(ink).small());
+        }
+        ui.label(egui::RichText::new(format!("緑帯 ±{:.0}%", EDGE_TOLERANCE*100.)).color(good).small());
+    });
+    let (r, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 4., Color32::from_rgb(12, 16, 18));
+    let amp = w.raw.iter().chain(&w.corrected)
+        .fold(0.65f32, |m, x| m.max((x - 0.5).abs() + 0.06));
+    // Coordinates are dot boundaries. Hold each value for one full dot.
+    let point = |i: usize, v: f32| {
+        pos2(
+            r.left() + 5. + (r.width() - 10.) * i as f32 / 4.,
+            r.center().y - (v - 0.5) * r.height() / (2. * amp),
+        )
+    };
+    for i in 1..4 {
+        let x = point(i, 0.).x;
+        p.vline(x, r.y_range(), Stroke::new(1., Color32::from_gray(48)));
+    }
+    for (i, t) in [(0, 1.), (2, 0.)] {
+        p.rect_filled(
+            egui::Rect::from_two_pos(point(i, t + EDGE_TOLERANCE), point(i + 2, t - EDGE_TOLERANCE)),
+            0., good.gamma_multiply(0.25),
+        );
+    }
+    for (i, &v) in w.corrected.iter().enumerate() {
+        let color = if states[i] == EdgeState::Over { over } else { corrected };
+        p.rect_filled(
+            egui::Rect::from_two_pos(point(i, EDGE_TARGET[i]), point(i + 1, v)),
+            0., color.gamma_multiply(0.32),
+        );
+    }
+    for (values, color, width) in [(w.raw, raw, 1.5), (w.corrected, corrected, 2.)] {
+        for (i, &v) in values.iter().enumerate() {
+            let ink = if color == corrected && states[i] == EdgeState::Over { over } else { color };
+            p.line_segment([point(i, v), point(i + 1, v)], Stroke::new(width, ink));
+            if i > 0 {
+                let lo = v.min(values[i - 1]);
+                let hi = v.max(values[i - 1]);
+                p.line_segment([point(i, lo), point(i, hi)], Stroke::new(width, color));
+                // Only color the part of the vertical step outside the ideal levels.
+                if color == corrected {
+                    for (a, b) in [(lo, hi.min(-EDGE_TOLERANCE)), (lo.max(1. + EDGE_TOLERANCE), hi)] {
+                        if a < b {
+                            p.line_segment([point(i, a), point(i, b)], Stroke::new(width, over));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Draw the reference last so it stays visible even at a perfect match.
+    let reference = [point(0, 1.), point(2, 1.), point(2, 0.), point(4, 0.)];
+    for pair in reference.windows(2) {
+        let n = (pair[0].distance(pair[1]) / 7.).ceil().max(1.) as usize;
+        for j in 0..n {
+            let pos = |t: f32| pair[0].lerp(pair[1], (j as f32 + t) / n as f32);
+            p.line_segment([pos(0.), pos(0.55)], Stroke::new(1.4, ideal));
+        }
+    }
+    ui.small(format!(
+        "境界 {}点　平均誤差 {:.2} → {:.2}",
+        w.count, w.before, w.after
+    ));
+    ui.small("明暗差を100%として4ドットの平均波形を判定します。");
+    let mut tips = Vec::new();
+    match states[2] {
+        EdgeState::Under => tips.push("左補正を上げる"),
+        EdgeState::Over => tips.push("左補正を下げる"),
+        EdgeState::Good => {}
+    }
+    if step <= 2 {
+        match states[1] {
+            EdgeState::Under => tips.push("右補正を上げる"),
+            EdgeState::Over => tips.push("右補正を下げる"),
+            EdgeState::Good => {}
+        }
+    }
+    if !tips.is_empty() { ui.small(format!("微調整の目安　{}",tips.join("・"))); }
+}
+
+impl Session {
+    fn save_dot_changes(&mut self, pll: u32, original: settings::DotSettings, dots: settings::DotSettings) {
+        if original != dots {
+            self.dots.insert((self.source_profile.clone(), self.input_port, pll), dots);
+            self.mark_settings_dirty();
+        }
+    }
+
+    pub(super) fn tail_window(&mut self, ctx: &egui::Context) {
+        if !self.tail_trial.open {
+            return;
+        }
+        let pll = self.dot_pll();
+        let original = self.dot_settings(pll);
+        let escape = self.gain_sweep.pending_exit.is_none()
+            && ctx.memory(|m| m.focused().is_none())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let enabled = if original.mode == dots::Mode::Off {
+            original.native_enabled
+        } else {
+            original.tail_enabled
+        };
+        if escape || !self.show_panel || self.page != Page::Video || !enabled {
+            self.tail_trial = Trial::default();
+            return;
+        }
+
+        let mut dots = original;
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("にじみ軽減と輪郭の波形")
+            .open(&mut open)
+            .default_width(480.)
+            .default_height(530.)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                self.tail_trial_ui(ui, &mut dots, pll);
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    done = ui.button("閉じる").clicked();
+                    ui.small("変更は自動保存されます。閉じると波形解析を停止します。");
+                });
+            });
+        self.save_dot_changes(pll, original, dots);
+        if !open || done {
+            self.tail_trial = Trial::default();
+        }
+    }
+
+    fn tail_trial_ui(&mut self, ui: &mut egui::Ui, dots: &mut settings::DotSettings, pll: u32) {
+        use std::time::{Duration, Instant};
+        let board = self.claimed();
+        let frame = self.shared.latest_frame();
+        let raw = frame.as_ref().and_then(|f| f.raw_rgb.as_ref());
+        let detected = frame.as_ref().and_then(|f| f.grid);
+        let rgb_input = matches!(
+            self.input_port,
+            profiles::Port::Rgb21 | profiles::Port::Rgb15
+        );
+        let idle = self.auto.is_none() && self.gain_run.is_none() && board.is_some() && rgb_input;
+        let trial = &mut self.tail_trial;
+        trial.capture = idle;
+        let native = dots.mode == dots::Mode::Off;
+        let grid = if native {
+            Some(tail::NATIVE)
+        } else if dots.mode == dots::Mode::Auto {
+            detected
+        } else {
+            dots::Grid::manual(dots.mode.code(dots.phase))
+        };
+        let Some(grid) = grid else {
+            trial.batch.clear();
+            trial.started = None;
+            ui.small("復元倍率の判定を待っています。");
+            return;
+        };
+        let key = board.map(|m| {
+            (
+                m,
+                self.source_profile.clone(),
+                self.input_port,
+                pll,
+                self.tune_phase,
+                grid,
+            )
+        });
+        if trial.source != key {
+            *trial = Trial {
+                source: key,
+                open: true,
+                capture: idle,
+                ..Default::default()
+            };
+        }
+        let bank = usize::from(grid.step == 4);
+        if native {
+            ui.label("等倍入力・RGB共通");
+            ui.small("1ドットにつき1サンプルの映像用です。先にPLLと位相を合わせてください。");
+        } else {
+            ui.label(format!("{}倍復元・採用位置 {}", grid.step, grid.pos));
+        }
+        if !native
+            && ui
+                .checkbox(
+                    &mut dots.tail.individual[bank],
+                    "RGBを個別に調整（上級者向け）",
+                )
+                .changed()
+        {
+            trial.message.clear();
+            trial.undo = None;
+        }
+        let individual = !native && dots.tail.individual[bank];
+        let raw = raw.filter(|r| {
+            idle && r.grid == (!native).then_some(grid) && r.format == protocol::PIXFMT_RGB888
+        });
+        let mut auto = false;
+        const FRAMES: usize = 5;
+        let busy = trial.started.is_some();
+        ui.horizontal_wrapped(|ui| {
+            if busy {
+                ui.label(format!(
+                    "測定中　{} / {} フレーム",
+                    trial.batch.len(),
+                    FRAMES
+                ));
+                if ui.button("中止").clicked() {
+                    trial.started = None;
+                    trial.batch.clear();
+                }
+                return;
+            }
+            auto = ui
+                .add_enabled(raw.is_some(), egui::Button::new("RGBを自動調整"))
+                .clicked();
+            if ui.button("既定に戻す").clicked() {
+                trial.undo = Some(*dots);
+                if native {
+                    dots.inverse = settings::default_dot_a();
+                    dots.native_right = 0;
+                } else {
+                    dots.tail.set_rgb(grid, [tail::Coeff::standard(grid); 3]);
+                }
+                trial.message.clear();
+            }
+            if ui
+                .add_enabled(trial.undo.is_some(), egui::Button::new("元に戻す"))
+                .clicked()
+            {
+                if let Some(old) = trial.undo.take() {
+                    if native {
+                        dots.inverse = old.inverse;
+                        dots.native_right = old.native_right;
+                    } else {
+                        dots.tail.set_rgb(grid, old.tail.rgb(grid));
+                    }
+                }
+                trial.message.clear();
+            }
+        });
+        if native && auto {
+            trial.started = Some(Instant::now());
+            trial.last_frame = None;
+            trial.message.clear();
+        }
+        if let Some(start) = trial.started {
+            auto = false;
+            ui.ctx().request_repaint_after(Duration::from_millis(70));
+            if start.elapsed() > Duration::from_secs(3) || !idle {
+                trial.started = None;
+                trial.batch.clear();
+                trial.message = "測定を中止しました。RGB888の映像を確認してください。".into();
+            } else if let (Some(r), Some(f)) = (raw, frame.as_ref())
+                && trial.last_frame != Some(f.frame_idx)
+                && (trial.batch.is_empty()
+                    || trial
+                        .updated
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(70)))
+                && let Ok(samples) = r.tail_samples()
+            {
+                trial.last_frame = Some(f.frame_idx);
+                trial.updated = Some(Instant::now());
+                trial.batch.push(samples);
+                if trial.batch.len() == FRAMES {
+                    trial.started = None;
+                    trial.samples = trial.batch.last().cloned();
+                    auto = true;
+                }
+            }
+        } else if let Some(r) = raw {
+            let interval = Duration::from_millis(180);
+            ui.ctx().request_repaint_after(interval);
+            if auto || trial.updated.is_none_or(|t| t.elapsed() >= interval) {
+                trial.samples = r.tail_samples().ok();
+                trial.updated = Some(Instant::now());
+            }
+        } else {
+            trial.samples = None;
+            trial.updated = None;
+            ui.small("波形表示と自動調整にはRGB888の静止画が必要です。");
+        }
+        if auto && let Some(samples) = &trial.samples {
+            let mut next = *dots;
+            let result = if native {
+                tail::Samples::estimate_native(
+                    &std::mem::take(&mut trial.batch),
+                    tail::Native(dots.inverse, dots.native_right),
+                )
+                .map(|fit| {
+                    next.inverse = fit.rgb[0].0;
+                    next.native_right = fit.rgb[0].1;
+                    (fit.counts, fit.before, fit.after)
+                })
+            } else {
+                let values = dots.tail.rgb(grid);
+                let fit = if individual {
+                    samples.estimate(values)
+                } else {
+                    samples.estimate_common(values[0])
+                };
+                fit.map(|fit| {
+                    next.tail.set_rgb(grid, fit.rgb);
+                    (fit.counts, fit.before, fit.after)
+                })
+            };
+            match result {
+                Ok((counts, before, after)) => {
+                    let colors = |measured: bool| {
+                        ["R", "G", "B"]
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(i, _)| (counts[*i] > 0) == measured)
+                            .map(|(_, n)| n)
+                            .collect::<String>()
+                    };
+                    if *dots != next {
+                        trial.undo = Some(*dots);
+                        *dots = next;
+                        trial.message = format!(
+                            "自動調整完了　測定できた色の平均誤差 {:.2} → {:.2}",
+                            before, after
+                        );
+                    } else {
+                        trial.message = "自動調整完了　安定した改善が見られないため変更なし".into();
+                    }
+                    if !individual {
+                        trial.message += &format!(
+                            "\n{}の境界で評価し、RGB全色に共通の値を適用しています。",
+                            colors(true)
+                        );
+                    } else if !colors(false).is_empty() {
+                        trial.message +=
+                            &format!("\n{}は測定できず、元の値を維持しました。", colors(false));
+                    }
+                    if counts[trial.channel] == 0 {
+                        trial.channel = counts.iter().position(|&n| n > 0).unwrap_or(0);
+                    }
+                }
+                Err(e) => trial.message = e,
+            }
+        }
+        let changed = if native {
+            ui.add_enabled_ui(trial.started.is_none(), |ui| {
+                let mut slider = |label: &str, value: &mut u32, max: f32| {
+                    let mut a = *value as f32 / 1000.;
+                    let changed = ui
+                        .add(
+                            egui::Slider::new(&mut a, 0.0..=max)
+                                .fixed_decimals(3)
+                                .text(label),
+                        )
+                        .changed();
+                    if changed {
+                        *value = (a * 1000.).round() as u32;
+                    }
+                    changed
+                };
+                let left = slider("左補正", &mut dots.inverse, 0.9);
+                let right = rgb_input && slider("右補正", &mut dots.native_right, 0.45);
+                left || right
+            })
+            .inner
+        } else {
+            let mut values = dots.tail.rgb(grid);
+            if individual {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("微調整");
+                    for (i, n) in ["R", "G", "B"].into_iter().enumerate() {
+                        ui.selectable_value(&mut trial.channel, i, n);
+                    }
+                });
+            } else {
+                ui.label("RGB共通");
+            }
+            let k = &mut values[if individual { trial.channel } else { 0 }];
+            let mut changed = tail_slider(ui, "左補正", &mut k.0, 80);
+            if grid.step == 2 {
+                changed |= tail_slider(ui, "右補正", &mut k.1, 45);
+            }
+            dots.tail.set_rgb(grid, values);
+            changed
+        };
+        if changed {
+            trial.message.clear();
+        }
+        if !trial.message.is_empty() {
+            ui.label(&trial.message);
+        }
+        ui.small(if native && !rgb_input {
+            "左右の調整と波形測定はRGB入力で利用できます。"
+        } else if native {
+            "左補正で輪郭の右に残る色を、右補正で左のにじみを抑えます。自動調整では静止画を5フレーム測定します。"
+        } else if grid.step == 2 {
+            "左補正で輪郭の右に残る色を、右補正で左のにじみを抑えます。"
+        } else {
+            "4倍復元では左隣のサンプルだけを使い、右へのにじみを抑えます。"
+        });
+        if native {
+            ui.small("波形は最新の測定分です。自動調整は色ごとの誤差も検証します。");
+        }
+        if let Some(samples) = trial.batch.last().or(trial.samples.as_ref()) {
+            let wave = if native {
+                samples.common_wave(tail::Native(dots.inverse, dots.native_right))
+            } else if individual {
+                samples.wave(trial.channel, dots.tail.rgb(grid)[trial.channel])
+            } else {
+                samples.common_wave(dots.tail.rgb(grid)[0])
+            };
+            if let Some(w) = wave {
+                edge_chart(ui, w, grid.step);
+            } else {
+                ui.small("測定に使える境界が不足しています。白黒の文字や縦線を表示してください。");
+            }
+        }
+        if native {
+            return;
+        }
+        ui.small(format!(
+            "{}倍用の共通値と個別値は別々に自動保存されます。",
+            grid.step
+        ));
     }
 }

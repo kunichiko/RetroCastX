@@ -157,6 +157,7 @@ fn run(fb: &mut Vec<u8>, deint_hist: &mut DeintHist, mut job: Job) -> Done {
     }
     Done {
         frame: CompletedFrame {
+            grid: None, dot_scores: None,
             raw_rgb: None,
             frame_idx: job.frame_idx,
             width: w,
