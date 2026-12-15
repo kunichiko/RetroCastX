@@ -376,6 +376,12 @@ impl CliOverrides {
         }
         if let Some(v) = self.rotate {
             cfg.rotate = v;
+            let key = cfg.source_profile().to_owned();
+            if cfg.rotations.contains_key(&key)
+                || profiles::by_key(&key).and_then(|p| p.default_rotation()).is_some()
+            {
+                cfg.rotations.insert(key, v);
+            }
         }
     }
 }
@@ -1759,6 +1765,7 @@ struct Session {
     latency_logs: u32,
     /// 画面回転 0/1/2/3 = 時計回りに 0/90/180/270 度
     rotate: u32,
+    rotations: std::collections::BTreeMap<String, u32>,
     /// 表示する切り出し範囲[画素]。w か h が 0 なら全体を表示
     crop: [u32; 4],
     /// 管面の縦横比(幅/高さ)。0 なら有効映像の比のまま
@@ -2075,6 +2082,7 @@ impl Session {
             latency_last: std::time::Instant::now(),
             latency_logs: 0,
             rotate: cfg.rotate,
+            rotations: cfg.rotations.clone(),
             crop: [cfg.crop_x, cfg.crop_y, cfg.crop_w, cfg.crop_h],
             tube_aspect: cfg.tube_aspect,
             show_panel: cfg.show_panel,
@@ -2150,6 +2158,7 @@ impl Session {
         // ★起動時にも一度合わせる。設定に前回の系統が残っていても、
         //   復元した映像ソースと食い違ったままにしない。パネルを一度も開かなくても
         //   効くように、UI の描画には依存させない(毎フレームの `update_auto_audio` も同じ)
+        app.rotate = app.profile_rotation().unwrap_or(app.rotate);
         app.update_auto_audio();
         // ボードのLED。送り先は受信スレッドが掴んだボード(claimed)
         app.push_led_request();
@@ -2582,6 +2591,7 @@ impl Session {
             mon_bands: self.mon_bands.clone(),
             band_pll: self.band_pll.clone(),
             palettes: self.palettes.clone(),
+            rotations: self.rotations.clone(),
             reg_overrides: self.reg_overrides.clone(),
             modes: self.modes.clone(),
             crop_x: self.crop[0],
@@ -2642,8 +2652,19 @@ impl Session {
                     let label = self.profile_label(&key);
                     let on = port == self.input_port;
                     let sig = self.signal_of(port);
-                    let r = Self::port_button(ui, w, on, sig, port, &label)
-                        .on_hover_text(sig.hint(port));
+                    // カードでは同じ基板の別モードを見分けられるように作品名を残す。
+                    let short = match key.as_str() {
+                        "arcade_m62" => "M62 スパルタンX",
+                        "arcade_m62_ldrun" => "M62 ロードランナー",
+                        "arcade_m72" => "M72 R-TYPE",
+                        "arcade_naomi" => "SEGA NAOMI",
+                        "arcade_fx1b" => "FX-1B Gダライアス",
+                        "arcade_truxton2" => "東亜プラン 達人王",
+                        "arcade_mahoudai" => "ライジング 魔法大作戦",
+                        _ => label.as_str(),
+                    };
+                    let r = Self::port_button(ui, w, on, sig, port, short)
+                        .on_hover_text(format!("{label}\n{}", sig.hint(port)));
                     if r.clicked() && !on {
                         pick = Some((port, key));
                     }
@@ -2668,6 +2689,7 @@ impl Session {
                             一覧に無い機種を繋いだときに。スキャンは遅くなる".into()));
             }
             for p in port.profiles() {
+                if profiles::is_arcade(p.key) && p.key != profiles::ARCADE { continue; }
                 // ★ボタンに「未検証」の印は付けない。機種が増えて多くのボタンに付き、
                 //   見栄えが悪く場所も食った。選んだ機種が実機で未確認なら、一覧の下に
                 //   一行で出す(下の unverified_note)
@@ -2681,6 +2703,27 @@ impl Session {
                 opts.push((u.key.clone(), format!("{} ★", u.label), tip));
             }
             for (key, text, tip) in opts {
+                if key == profiles::ARCADE {
+                    let selected = profiles::by_key(&cur).filter(|p| profiles::is_arcade(p.key));
+                    egui::ComboBox::from_id_salt(("arcade_board", port.key()))
+                        .selected_text(selected.map_or("アーケード", |p| p.label))
+                        .show_ui(ui, |ui| {
+                            for board in port.profiles().filter(|p| profiles::is_arcade(p.key)) {
+                                let label = if board.key == profiles::ARCADE {
+                                    "汎用（複合同期）".to_owned()
+                                } else {
+                                    let frequencies = board.modes.iter()
+                                        .map(|m| format!("{:.2}", m.fh_khz))
+                                        .collect::<Vec<_>>().join(" / ");
+                                    format!("{}  {} kHz", board.label, frequencies)
+                                };
+                                if ui.selectable_label(cur == board.key, label).clicked() && cur != board.key {
+                                    pick = Some((port, board.key.into()));
+                                }
+                            }
+                        });
+                    continue;
+                }
                 // "\u{1}" の後ろは注記(未検証)。小さく琥珀で添える
                 let on = cur == key;
                 let (main, note) = text.split_once('\u{1}').unwrap_or((&text, ""));
@@ -2901,8 +2944,15 @@ impl Session {
         p.text(egui::pos2(x + 11.0, y1), egui::Align2::LEFT_CENTER,
                format!("入力{} · {}", port.number(), port.jack()),
                egui::FontId::proportional(10.5), sub);
-        p.text(egui::pos2(x, rect.bottom() - 13.0), egui::Align2::LEFT_CENTER, label,
-               egui::FontId::proportional(14.0), ink);
+        // 自作プロファイルも左右の余白を確保し、収まらない場合だけ末尾を省略する。
+        let name = ui.fonts_mut(|f| {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                label.to_owned(), egui::FontId::proportional(14.0), ink);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(w - 18.0);
+            f.layout_job(job)
+        });
+        let y = rect.bottom() - 13.0 - name.size().y / 2.0;
+        p.galley(egui::pos2(x, y), name, ink);
         r.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
 
@@ -2963,10 +3013,19 @@ impl Session {
         self.gain_message.clear();
         self.gain_sweep = Default::default();
         self.stash_geometry();
+        let was_profile_rotation = self.profile_rotation().is_some();
+        if !was_profile_rotation && !self.mode_key.is_empty() {
+            self.store_mode(self.mode_key.clone());
+        }
         let port_changed = port != self.input_port;
         self.input_port = port;
         self.port_profiles.insert(port, key.clone());
         self.source_profile = key;
+        if let Some(r) = self.profile_rotation() {
+            self.rotate = r;
+        } else if was_profile_rotation {
+            self.rotate = self.modes.get(&self.mode_key).map_or(0, |v| v[4].min(3));
+        }
         self.geo_prof = self.geo();
         self.mon_key = 0;
         self.band_khz = 0;
@@ -3292,7 +3351,7 @@ impl Session {
     /// 書き出し・複製の際は両端子の手動調整もプロファイルへ取り込む。
     fn arcade_profile_gains(&self) -> std::collections::BTreeMap<(profiles::Port, u16), u32> {
         let mut gains = std::collections::BTreeMap::new();
-        if self.base_profile().is_some_and(|p| p.key == profiles::ARCADE) {
+        if self.base_profile().is_some_and(|p| profiles::is_arcade(p.key)) {
             if let Some(u) = self.current_user_machine() {
                 gains = u.gains;
             }
@@ -3323,6 +3382,7 @@ impl Session {
             label: format!("{} (調整)", self.profile_label(&self.source_profile)),
             port: self.input_port,
             base: self.source_profile.clone(),
+            rotation: None,
             author: String::new(),
             note: String::new(),
             mon: Default::default(),
@@ -3331,6 +3391,7 @@ impl Session {
             gains: Default::default(),
             palette: None,
         });
+        u.rotation = self.profile_rotation();
         u.dots = self.profile_dots();
         u.gains = self.arcade_profile_gains();
         u.mon.extend(mon);
@@ -3433,6 +3494,7 @@ impl Session {
             label: label.clone(),
             port: self.input_port,
             base,
+            rotation: self.profile_rotation(),
             author: String::new(),
             note: String::new(),
             mon,
@@ -4271,12 +4333,30 @@ impl Session {
         Some(format!("{fh}_{}_{}", m.vtotal, m.htotal))
     }
 
+    // 基板の向きは同じ同期周波数・解像度でも作品によって異なる。
+    fn profile_rotation(&self) -> Option<u32> {
+        self.rotations.get(&self.source_profile).copied()
+            .or_else(|| self.user_profiles.iter().find(|u| u.key == self.source_profile).and_then(|u| u.rotation))
+            .or_else(|| self.base_profile()?.default_rotation())
+    }
+
+    fn set_rotation(&mut self, r: u32) {
+        if self.profile_rotation().is_some() {
+            self.rotations.insert(self.source_profile.clone(), r);
+        }
+        self.rotate = r;
+        self.mark_settings_dirty();
+    }
+
     /// いまの切り出し・回転をモード `key` へしまう。6つ目(位相)は前の値のまま
     /// (位相は `band_pll` が持つ。`follow_mode` のコメント)
     fn store_mode(&mut self, key: String) {
         let ph = self.modes.get(&key).map_or(16, |v| v[5]);
+        let rotation = if self.profile_rotation().is_some() {
+            self.modes.get(&key).map_or(0, |v| v[4])
+        } else { self.rotate };
         self.modes.insert(key, [self.crop[0], self.crop[1], self.crop[2],
-                                self.crop[3], self.rotate, ph]);
+                                self.crop[3], rotation, ph]);
     }
 
     /// モードが変わったら、いまの切り出し・回転を旧モードへ保存し、
@@ -4327,11 +4407,11 @@ impl Session {
         match self.modes.get(&key) {
             Some(v) => {
                 self.crop = [v[0], v[1], v[2], v[3]];
-                self.rotate = v[4].min(3);
+                self.rotate = self.profile_rotation().unwrap_or(v[4].min(3));
             }
             None => {
                 self.crop = [0; 4];
-                self.rotate = 0;
+                self.rotate = self.profile_rotation().unwrap_or(0);
             }
         }
         self.mode_key = key;
@@ -4688,7 +4768,7 @@ impl Session {
 
     fn register_owner(&self, p: &profiles::Profile, key: u16) -> String {
         if profiles::GAIN_KEYS.contains(&key)
-            && self.base_profile().is_some_and(|base| base.key == profiles::ARCADE) {
+            && self.base_profile().is_some_and(|base| profiles::is_arcade(base.key)) {
             profiles::arcade_gain_owner(self.input_port, &self.source_profile)
         } else {
             p.key.to_string()
@@ -4748,7 +4828,7 @@ impl Session {
     fn input_regs_for_board(&self, p: &profiles::Profile) -> Vec<(u16, u32)> {
         let fmt = p.pixfmt_for(self.board_compact());
         let user = self.user_profiles.iter().find(|u| u.key == self.source_profile
-            && u.base == profiles::ARCADE && u.on_port(self.input_port));
+            && profiles::is_arcade(&u.base) && u.on_port(self.input_port));
         profiles::input_defaults(p, self.base_profile())
             .map(|(k, v)| match (k, fmt) {
                 (protocol::CFG_KEY_PIXFMT, Some(f)) => (k, f as u32),
@@ -8628,17 +8708,32 @@ mod tests {
     }
 
     #[test]
-    fn arcade_manual_gains_follow_board_and_port() {
+    fn arcade_rotation_and_manual_gains_follow_board() {
         use profiles::Port::{Rgb15, Rgb21};
         let cfg = settings::Settings::default();
         let audio = audio_opts(&cfg, &CliOverrides::default());
         // 無効な bind で受信を開始せず、実際の切替・調整・再適用の経路を使う。
         let mut session = Session::new(0, &Default::default(), None, 0, None, None,
             "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+        session.switch_input(Rgb15, "arcade_truxton2".into());
+        assert_eq!(session.rotate, 3);
+        session.set_rotation(1);
+        session.store_mode("test".into());
+        assert_eq!(session.modes["test"][4], 0);
+        let out = session.profile_for_export();
+        assert_eq!(userprof::UserProfile::parse(&out.format(), "rot").unwrap().rotation, Some(1));
+        session.switch_input(Rgb15, "arcade_mahoudai".into());
+        assert_eq!(session.rotate, 3);
+        session.switch_input(Rgb15, "arcade_m62".into());
+        assert_eq!(session.rotate, 0);
+        session.switch_input(Rgb21, "arcade_truxton2".into());
+        assert_eq!(session.rotate, 1);
         let machine = "port = rgb15\nbase = arcade_csync\n";
         session.user_profiles = ["a", "b"].map(|id| userprof::UserProfile::parse(machine, id).unwrap()).to_vec();
         let mut expected = Vec::new();
-        for (n, (board, port)) in [("u:a", Rgb21), ("u:b", Rgb21), ("u:a", Rgb15), ("u:b", Rgb15)]
+        for (n, (board, port)) in [("u:a", Rgb21), ("u:b", Rgb21),
+            ("arcade_m62", Rgb21), ("arcade_m72", Rgb21), ("arcade_m62", Rgb15),
+            ("u:a", Rgb15), ("u:b", Rgb15)]
             .into_iter().enumerate()
         {
             let regs = session.select_input(port, board.into());

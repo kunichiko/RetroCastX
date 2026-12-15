@@ -325,6 +325,15 @@ impl Port {
 }
 
 impl Profile {
+    /// 時計回りの四半回転数。従来の汎用設定では映像モードごとの回転を使う。
+    pub fn default_rotation(&self) -> Option<u32> {
+        match self.key {
+            "arcade_truxton2" | "arcade_mahoudai" => Some(3),
+            key if is_arcade(key) && key != ARCADE => Some(0),
+            _ => None,
+        }
+    }
+
     /// 端子 `port` の機種の一覧に出すか。本来の端子に加えて、複合同期の機種は
     /// もう一方の RGB 端子でも選べる(`csync`)
     pub fn on_port(&self, port: Port) -> bool {
@@ -811,6 +820,31 @@ const REGS_COMPONENT: InputRegs = &[
     (proto::CFG_KEY_RAW_CSYNC, 0, "生HSYNC に複合同期は来ない(V を分離しない)"),
 ];
 
+pub fn is_arcade(key: &str) -> bool {
+    key.starts_with("arcade_")
+}
+
+// 基板別の仮設定は手動選択専用。汎用の自動判定には混ぜない。
+const fn arcade_board(key: &'static str, label: &'static str, csync: bool,
+                      oscillators: &'static [Clock], modes: &'static [KnownMode]) -> Profile {
+    Profile {
+        key, label, csync, oscillators, modes,
+        input_regs: if csync { REGS_ARCADE_CSYNC } else { &[] },
+        auto_pick: false,
+        htotal_multiple: 1,
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Rgb15,
+        presets: &[],
+    }
+}
+
+const fn arcade_mode(name: &'static str, dot_hz: f64, h: u32, v: u32) -> KnownMode {
+    let fh = dot_hz / h as f64;
+    kmtu(name, fh / 1000.0, fh / v as f64, h, v)
+}
+
 /// 実測で裏を取れているのは x68000 と msx。
 ///
 /// x68000 は3帯域すべてが2つの水晶の分周で説明でき、このプロジェクトの記録
@@ -1203,6 +1237,36 @@ pub const PROFILES: &[Profile] = &[
             Preset { band: 15, fv: Some(61), mon: Some([0.8333, -0.0599, 0.9471, -0.0441]), pll: None },
         ],
     },
+    // 同一タイミングの基板もゲイン・管面・位相を独立して保存する。
+    arcade_board("arcade_m62", "IREM M62（スパルタンX）", true,
+        &[Clock { name: "18.432MHz", hz: 18.432e6, dividers: &[3] }],
+        &[arcade_mode("256x256", 6.144e6, 384, 284)]),
+    arcade_board("arcade_m62_ldrun", "IREM M62（ロードランナー）", true,
+        &[Clock { name: "24MHz", hz: 24e6, dividers: &[3] }],
+        &[arcade_mode("384x256", 8e6, 512, 284)]),
+    arcade_board("arcade_m72", "IREM M72（R-TYPE）", true,
+        &[Clock { name: "32MHz", hz: 32e6, dividers: &[4] }],
+        &[arcade_mode("384x256", 8e6, 512, 284)]),
+    arcade_board("arcade_mappy", "ナムコ マッピー", true,
+        &[Clock { name: "18.432MHz", hz: 18.432e6, dividers: &[3] }],
+        &[arcade_mode("288x224", 6.144e6, 384, 264)]),
+    arcade_board("arcade_naomi", "SEGA NAOMI（分離同期）", false,
+        &[Clock { name: "27MHz", hz: 27e6, dividers: &[1, 2] }],
+        &[arcade_mode("640x480", 27e6, 858, 525),
+          kmtu("480i", 15.734, 59.94, 858, 263)]),
+    arcade_board("arcade_f3", "TAITO F3", true,
+        &[Clock { name: "26.686MHz", hz: 26.686e6, dividers: &[4] }],
+        &[arcade_mode("320x232", 6.6715e6, 432, 262)]),
+    // 水平周期が整数ドットにならないため、2倍相当のサンプル数を整数に丸める。
+    arcade_board("arcade_fx1b", "TAITO FX-1B（Gダライアス）", true,
+        &[Clock { name: "53.693MHz", hz: 53.693e6, dividers: &[4] }],
+        &[kmtu("Gダライアス（近似）", 15.732, 59.82, 853, 263)]),
+    arcade_board("arcade_truxton2", "東亜プラン（達人王）", true,
+        &[Clock { name: "27MHz", hz: 27e6, dividers: &[4] }],
+        &[arcade_mode("320x240", 6.75e6, 432, 262)]),
+    arcade_board("arcade_mahoudai", "ライジング（魔法大作戦）", true,
+        &[Clock { name: "27MHz", hz: 27e6, dividers: &[4] }],
+        &[arcade_mode("320x240", 6.75e6, 432, 262)]),
     // ===== OUTLAW ビデオ信号ジェネレータの内蔵プリセットに合わせた機種 =====
     //
     // まどさん作の OUTLAW(取扱説明書 2026-11-27 版の 6章「内蔵プリセット」42 個)を
@@ -2768,6 +2832,31 @@ mod tests {
     fn geo_key_separates_generic_by_port() {
         assert_eq!(geo_key(Port::Rgb15, "x68000"), "x68000");
         assert_ne!(geo_key(Port::Rgb15, ""), geo_key(Port::Rgb21, ""));
+    }
+
+    #[test]
+    fn arcade_board_scan_targets() {
+        for (key, fh, lines, pll) in [
+            ("arcade_m62", 15990, 284, 768),
+            ("arcade_m62_ldrun", 15625, 284, 1024),
+            ("arcade_m72", 15625, 284, 1024),
+            ("arcade_mappy", 16000, 264, 768),
+            ("arcade_naomi", 31469, 525, 858),
+            ("arcade_naomi", 15734, 263, 858),
+            ("arcade_f3", 15443, 262, 864),
+            ("arcade_fx1b", 15732, 263, 853),
+            ("arcade_truxton2", 15625, 262, 864),
+            ("arcade_mahoudai", 15625, 262, 864),
+        ] {
+            let p = by_key(key).unwrap();
+            assert!(is_arcade(key) && !p.auto_pick && !p.verified);
+            assert!(p.on_port(Port::Rgb15));
+            assert_eq!(p.on_port(Port::Rgb21), key != "arcade_naomi");
+            let points = scan_candidates_vt(p, fh as f64, lines);
+            assert_eq!(points.len(), 1, "{key}");
+            assert_eq!(points[0].pll_divide, pll, "{key}");
+            assert_eq!(best_vt(p, fh as f64, lines).unwrap().pll_divide as u32, pll, "{key}");
+        }
     }
 
     /// 複合同期の機種は入力2・入力3のどちらでも選べ、HSYNC/VSYNC が別々の機種は
