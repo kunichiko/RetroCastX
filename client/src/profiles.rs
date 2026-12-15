@@ -371,6 +371,17 @@ pub fn geo_key(port: Port, profile: &str) -> String {
     }
 }
 
+pub const ARCADE: &str = "arcade_csync";
+pub const GAIN_KEYS: [u16; 5] = [
+    proto::CFG_KEY_COARSE_GAIN_R, proto::CFG_KEY_COARSE_GAIN_GB,
+    proto::CFG_KEY_GAIN_R, proto::CFG_KEY_GAIN_G, proto::CFG_KEY_GAIN_B,
+];
+
+/// 組み込みのアーケードも、端子の代表機種のゲインとは独立して覚える。
+pub fn arcade_gain_owner(port: Port, profile: &str) -> String {
+    format!("{profile}/{}", port.key())
+}
+
 /// `geo_key` から組み込みの機種を引く(既定の管面を引くのに使う)。端子を足した
 /// キー(`x1-rgb21`)も、元の機種の既定を使う
 pub fn by_geo_key(geo: &str) -> Option<&'static Profile> {
@@ -451,6 +462,41 @@ const SYNC_SOG: u32 = 0x5B; // H も V も SOG から取る(MSXのCSYNC / コン
 /// (アーケード基板の HSYNC XOR VSYNC など)
 const SYNC_4WIRE: u32 = 0x53;
 
+// 入力3の汎用・PC-9801等が5線の設定を借りる場合は従来の倍率を使う。
+const RGB15_DEFAULT_GAINS: InputRegs = &[
+    (proto::CFG_KEY_COARSE_GAIN_GB, 0x77, "G/B粗ゲイン1.2倍"),
+    (proto::CFG_KEY_COARSE_GAIN_R, 0x07, "R粗ゲイン1.2倍"),
+    (proto::CFG_KEY_GAIN_B, 57, "青ファインゲイン"),
+    (proto::CFG_KEY_GAIN_G, 61, "緑ファインゲイン"),
+    (proto::CFG_KEY_GAIN_R, 64, "赤ファインゲイン"),
+];
+
+// 入力2の汎用・他機種がMSXの同期設定を借りる場合は従来の倍率を使う。
+const RGB21_DEFAULT_GAINS: InputRegs = &[
+    (proto::CFG_KEY_COARSE_GAIN_GB, 0x77, "G/B粗ゲイン1.2倍"),
+    (proto::CFG_KEY_COARSE_GAIN_R, 0x07, "R粗ゲイン1.2倍"),
+    (proto::CFG_KEY_GAIN_B, 35, "青ファインゲイン"),
+    (proto::CFG_KEY_GAIN_G, 33, "緑ファインゲイン"),
+    (proto::CFG_KEY_GAIN_R, 39, "赤ファインゲイン"),
+];
+
+pub fn input_defaults(regs: &Profile, machine: Option<&Profile>) -> impl Iterator<Item = (u16, u32)> {
+    let generic = match (regs.key, machine.map(|p| p.key)) {
+        ("x68000", Some("x68000")) | ("msx", Some("msx")) => None,
+        ("x68000", _) => Some(RGB15_DEFAULT_GAINS),
+        ("msx", _) => Some(RGB21_DEFAULT_GAINS),
+        _ => None,
+    };
+    regs.input_regs.iter().map(move |&(key, value, _)| {
+        if let Some(gains) = generic {
+            if let Some(&(_, gain, _)) = gains.iter().find(|r| r.0 == key) {
+                return (key, gain);
+            }
+        }
+        (key, value)
+    })
+}
+
 /// X68000 RGB: Rin3/Gin3/Bin3 + HSYNC_A/VSYNC_A
 const REGS_X68000: InputRegs = &[
     (proto::CFG_KEY_IN_MUX1, MUX_ALL3, "SOG/R/G/B すべて _3(SOGは使わない)"),
@@ -461,8 +507,8 @@ const REGS_X68000: InputRegs = &[
     (proto::CFG_KEY_PLL_DIVIDE, 1104, "起点=31kHzのhtotal(この後で詰める)"),
     (proto::CFG_KEY_PLL_CTL, 0x18, "ICP = 40×75/1104 = 2.7 → 3"),
     (proto::CFG_KEY_CLAMP_SEL, 0b000, "R/G/B全てボトムレベルクランプ"),
-    (proto::CFG_KEY_COARSE_GAIN_GB, 0x77, "G/B粗ゲイン1.2倍(TVP既定)"),
-    (proto::CFG_KEY_COARSE_GAIN_R, 0x07, "R粗ゲイン1.2倍(1Bhとビット割りが違う)"),
+    (proto::CFG_KEY_COARSE_GAIN_GB, 0x88, "G/B粗ゲイン1.3倍"),
+    (proto::CFG_KEY_COARSE_GAIN_R, 0x08, "R粗ゲイン1.3倍"),
     (proto::CFG_KEY_COARSE_OFF_G, 0x10, "G粗オフセット既定(+64コード)"),
     (proto::CFG_KEY_COARSE_OFF_R, 0x10, "R粗オフセット既定(+64コード)"),
     (proto::CFG_KEY_CLAMP_START, 0x32, "クランプ開始(既定)"),
@@ -504,9 +550,12 @@ const REGS_X68000: InputRegs = &[
     //     白が255なのは潰れているのではなく最上位の階調に到達したということ。
     //     飽和しているなら 30 と 31 が merge して段が減るはずだが、逆に2段増えた。
     //     残る問題は下端(5bit の 1,2 が落ちる)で、これはオフセット/クランプ側。
-    (proto::CFG_KEY_GAIN_B, 57, "青ファインゲイン(×1.223。校正値35から目視で調整)"),
-    (proto::CFG_KEY_GAIN_G, 61, "緑ファインゲイン(×1.238。校正値39から目視で調整)"),
-    (proto::CFG_KEY_GAIN_R, 64, "赤ファインゲイン(×1.250。校正値43から目視で調整)"),
+    // 2026-12-15 入力3のX68000、512×512の静止画をRGB888で測定。
+    // 粗8で明部を分離し、5bit階調の中央と暗部の安定性を優先。
+    // 白の中央値はRGB(253,252,253)、その1段下は(245,244,245)。
+    (proto::CFG_KEY_GAIN_B, 34, "青ファインゲイン(×1.133)"),
+    (proto::CFG_KEY_GAIN_G, 34, "緑ファインゲイン(×1.133)"),
+    (proto::CFG_KEY_GAIN_R, 36, "赤ファインゲイン(×1.141)"),
     (proto::CFG_KEY_PIXFMT, proto::PIXFMT_RGB555 as u32, "伝送はRGB555"),
     // インターレースのフィールド極性は反転しない(ゲートウェアが測って決める)。
     //
@@ -561,8 +610,8 @@ const REGS_ARCADE_CSYNC: InputRegs = &[
     (proto::CFG_KEY_COARSE_OFF_R, 0x10, "R粗オフセット既定(+64コード)"),
     (proto::CFG_KEY_CLAMP_START, 0x32, "クランプ開始(既定)"),
     (proto::CFG_KEY_CLAMP_WIDTH, 0x20, "クランプ幅(既定)"),
-    // 細ゲインは基板のアナログ経路のばらつきを埋める値なので、同じ系統の X68000 と揃える
-    (proto::CFG_KEY_GAIN_B, 57, "青ファインゲイン(X68000と同じ系統の値)"),
+    // アーケードの細ゲインは入力3の汎用と同じ値を維持する
+    (proto::CFG_KEY_GAIN_B, 57, "青ファインゲイン(入力3の汎用と同じ値)"),
     (proto::CFG_KEY_GAIN_G, 61, "緑ファインゲイン(同)"),
     (proto::CFG_KEY_GAIN_R, 64, "赤ファインゲイン(同)"),
     (proto::CFG_KEY_PIXFMT, proto::PIXFMT_RGB555 as u32, "伝送はRGB555"),
@@ -607,15 +656,15 @@ const REGS_MSX: InputRegs = &[
     (proto::CFG_KEY_PLL_DIVIDE, 1368, "起点=MSXのhtotal(この後で詰める)"),
     (proto::CFG_KEY_PLL_CTL, 0x10, "ICP = 40×75/1368 = 2.2 → 2"),
     (proto::CFG_KEY_CLAMP_SEL, 0b000, "R/G/B全てボトムレベルクランプ"),
-    (proto::CFG_KEY_COARSE_GAIN_GB, 0x77, "G/B粗ゲイン1.2倍(TVP既定)"),
-    (proto::CFG_KEY_COARSE_GAIN_R, 0x07, "R粗ゲイン1.2倍"),
+    (proto::CFG_KEY_COARSE_GAIN_GB, 0x99, "G/B粗ゲイン1.4倍"),
+    (proto::CFG_KEY_COARSE_GAIN_R, 0x09, "R粗ゲイン1.4倍"),
     (proto::CFG_KEY_COARSE_OFF_G, 0x10, "G粗オフセット既定"),
     (proto::CFG_KEY_COARSE_OFF_R, 0x10, "R粗オフセット既定"),
     (proto::CFG_KEY_CLAMP_START, 0x32, "クランプ開始(既定)"),
     (proto::CFG_KEY_CLAMP_WIDTH, 0x20, "クランプ幅(既定)"),
-    (proto::CFG_KEY_GAIN_B, 35, "青ファインゲイン"),
-    (proto::CFG_KEY_GAIN_G, 33, "緑ファインゲイン"),
-    (proto::CFG_KEY_GAIN_R, 39, "赤ファインゲイン"),
+    (proto::CFG_KEY_GAIN_B, 19, "青ファインゲイン"),
+    (proto::CFG_KEY_GAIN_G, 19, "緑ファインゲイン"),
+    (proto::CFG_KEY_GAIN_R, 19, "赤ファインゲイン"),
     (proto::CFG_KEY_PIXFMT, proto::PIXFMT_RGB555 as u32, "伝送はRGB555"),
     (proto::CFG_KEY_FIELD_INVERT, 0, "フィールド極性は既定(MSXでは未実測)"),
     (proto::CFG_KEY_SYNC_CTL2, 0x08, "TVP既定のまま(MSXでは未実測)"),
@@ -2302,6 +2351,32 @@ mod tests {
             let (p, c) = best_over_all(fh).expect("候補なし");
             assert_eq!(p.key, "x68000", "fH={fh} で {} を選んだ", p.key);
             assert_eq!(c.pll_divide, want);
+        }
+    }
+
+    #[test]
+    fn msx_gains_are_specific_to_the_machine() {
+        let gains = |machine| {
+            let regs = regs_profile(Port::Rgb21, machine).unwrap();
+            let values: Vec<_> = input_defaults(regs, machine).collect();
+            GAIN_KEYS.map(|k| values.iter().find(|r| r.0 == k).unwrap().1)
+        };
+        assert_eq!(gains(Some(by_key("msx").unwrap())), [9, 0x99, 19, 19, 19]);
+        assert_eq!(gains(None), [7, 0x77, 39, 33, 35]);
+        assert_eq!(gains(Some(by_key(ARCADE).unwrap())), [7, 0x77, 39, 33, 35]);
+    }
+
+    #[test]
+    fn x68000_gains_are_specific_to_the_machine() {
+        let gains = |machine| {
+            let regs = regs_profile(Port::Rgb15, machine).unwrap();
+            let values: Vec<_> = input_defaults(regs, machine).collect();
+            GAIN_KEYS.map(|k| values.iter().find(|r| r.0 == k).unwrap().1)
+        };
+        assert_eq!(gains(by_key("x68000")), [8, 0x88, 36, 34, 34]);
+        assert_eq!(gains(None), [7, 0x77, 64, 61, 57]);
+        for key in ["pc98", "vga", ARCADE] {
+            assert_eq!(gains(Some(by_key(key).unwrap())), [7, 0x77, 64, 61, 57]);
         }
     }
 

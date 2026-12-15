@@ -45,6 +45,9 @@ pub struct UserProfile {
     pub note: String,
     pub mon: BTreeMap<u32, [f32; 4]>,
     pub pll: BTreeMap<u32, [u32; 2]>,
+    pub dots: BTreeMap<(Port, u32), settings::DotSettings>,
+    /// アーケードの入力端子と TVP ゲインの CONFIG キーごとの値
+    pub gains: BTreeMap<(Port, u16), u32>,
     /// デジタルRGB の色の方式(書いていなければ借りている機種の既定)
     pub palette: Option<crate::palette::Palette>,
 }
@@ -53,6 +56,11 @@ impl UserProfile {
     /// 借りている組み込みの機種(汎用なら None)
     pub fn base_profile(&self) -> Option<&'static profiles::Profile> {
         profiles::by_key(&self.base).filter(|p| p.on_port(self.port))
+    }
+
+    pub fn on_port(&self, port: Port) -> bool {
+        self.port == port || (self.base == profiles::ARCADE
+            && self.base_profile().is_some_and(|p| p.on_port(port)))
     }
 
     /// テキストから読む。`stem` はファイル名(拡張子なし)。端子が書かれていない
@@ -67,6 +75,8 @@ impl UserProfile {
             note: String::new(),
             mon: BTreeMap::new(),
             pll: BTreeMap::new(),
+            gains: BTreeMap::new(),
+            dots: BTreeMap::new(),
             palette: None,
         };
         let mut has_port = false;
@@ -90,6 +100,23 @@ impl UserProfile {
                 "author" => u.author = v.to_string(),
                 "note" => u.note = v.to_string(),
                 "palette" => u.palette = crate::palette::Palette::from_key(v),
+                k if k.starts_with("dots.") => {
+                    let Some((port, pll)) = k[5..].split_once('.') else { continue };
+                    if let (Some(port), Ok(pll), Some(d)) =
+                        (Port::from_key(port), pll.parse(), settings::DotSettings::parse(v)) {
+                        u.dots.insert((port, pll), d);
+                    }
+                }
+                k if k.starts_with("gain.") => {
+                    let Some((port, key)) = k[5..].split_once('.') else { continue };
+                    let Some(port @ (Port::Rgb15 | Port::Rgb21)) = Port::from_key(port) else { continue };
+                    let Ok(key) = u16::from_str_radix(key, 16) else { continue };
+                    let Ok(value) = v.parse::<u8>() else { continue };
+                    if profiles::GAIN_KEYS.contains(&key)
+                        && (key != crate::protocol::CFG_KEY_COARSE_GAIN_R || value < 16) {
+                        u.gains.insert((port, key), value.into());
+                    }
+                }
                 k if k.starts_with("mon.") => {
                     if let (Some(b), Some(m)) = (key_from_str(&k[4..]), settings::parse_mon(v)) {
                         u.mon.insert(b, m);
@@ -118,6 +145,12 @@ impl UserProfile {
         s.push_str(&format!("note = {}\n", self.note));
         if let Some(p) = self.palette {
             s.push_str(&format!("palette = {}\n", p.key()));
+        }
+        for ((port, pll), d) in &self.dots {
+            s.push_str(&format!("dots.{}.{pll} = {d}\n", port.key()));
+        }
+        for ((port, key), value) in &self.gains {
+            s.push_str(&format!("gain.{}.{key:04x} = {value}\n", port.key()));
         }
         for (b, m) in &self.mon {
             s.push_str(&format!("mon.{} = {:.4},{:.4},{:.4},{:.4}\n", key_to_str(*b), m[0], m[1], m[2], m[3]));
@@ -329,9 +362,12 @@ mod tests {
             mon: BTreeMap::new(),
             pll: BTreeMap::new(),
             // 色の方式も書き出して読み直せること(端子とは関係なく読む)
+            gains: BTreeMap::new(),
+            dots: BTreeMap::new(),
             palette: Some(crate::palette::Palette::Pc6001),
         };
         u.mon.insert(31, [0.92, -0.06, 0.95, 0.0]);
+        u.dots.insert((Port::Rgb15, 800), settings::DotSettings::parse("1,2,250").unwrap());
         u.pll.insert(31, [800, 12]);
         // 垂直周波数でも分けた値(31kHz・70Hz)
         u.mon.insert(crate::geometry::band_fv_key(31, 70), [0.85, -0.05, 0.9, 0.0]);

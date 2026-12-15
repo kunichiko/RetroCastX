@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""細ゲインの既定値が3箇所で揃っているか確かめる。
+"""電源投入時と入力3汎用の細ゲインが4箇所で揃っているか確かめる。
 
 ## なぜ要るか
 
@@ -7,7 +7,7 @@
 
   1. gateware/retrocastx_stream.py cfg_gain_r/g/b  ★**電源投入時の実効値**
   2. gateware/retrocastx_i2c.py    cfg_gain_r/g/b  1 に comb で上書きされる(死んでいる)
-  3. client/src/profiles.rs        REGS_X68000     「入力設定を書く」で送る値
+  3. client/src/profiles.rs        RGB15_DEFAULT_GAINS  入力3の汎用値（機種別の校正値は別）
   4. client/src/main.rs            tune_gain_*     読み戻す前の初期表示
 
 2026-09-03 に2回はまった:
@@ -30,8 +30,10 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 
 
-def grab(path, patterns):
+def grab(path, patterns, block=None):
     text = (ROOT / path).read_text(encoding="utf-8")
+    if block:
+        text = text.partition("const " + block + ":")[2].partition("];")[0]
     out = {}
     for ch, pat in patterns.items():
         m = re.search(pat, text)
@@ -48,9 +50,9 @@ sources = {
     "gateware/retrocastx_i2c.py (上書きされる)": grab(
         "gateware/retrocastx_i2c.py",
         {c: r"cfg_gain_%s = Signal\(8, reset=(\d+)\)" % c for c in "rgb"}),
-    "client/src/profiles.rs (入力設定を書く)": grab(
+    "client/src/profiles.rs (入力3汎用)": grab(
         "client/src/profiles.rs",
-        {c: r"CFG_KEY_GAIN_%s, (\d+)," % c.upper() for c in "rgb"}),
+        {c: r"CFG_KEY_GAIN_%s, (\d+)," % c.upper() for c in "rgb"}, "RGB15_DEFAULT_GAINS"),
     "client/src/main.rs (初期表示)": grab(
         "client/src/main.rs",
         {c: r"tune_gain_%s: (\d+)," % c for c in "rgb"}),

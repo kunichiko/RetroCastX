@@ -41,6 +41,10 @@ mod claim;
 mod cleanout;
 mod fullscreen;
 mod geometry;
+mod gain_calib;
+mod white_gain;
+mod gain_hist;
+mod loupe;
 #[cfg(target_os = "ios")]
 mod ios_scene;
 mod keytap;
@@ -1616,6 +1620,11 @@ struct Session {
     /// ユーザーの機種は `u:…`)。空文字は「汎用」。
     /// pll_divide を絵の内容ではなく fH とドットクロック候補から決めるのに使う。
     /// **`port_profiles[input_port]` の写し**で、書き換えは `select_input` だけが行う
+    loupe: loupe::Loupe,
+    gain_options: gain_calib::Options,
+    gain_sweep: gain_hist::Sweep,
+    gain_run: Option<gain_calib::Run>,
+    gain_message: String,
     source_profile: String,
     /// 選んでいる入力端子
     input_port: profiles::Port,
@@ -1726,6 +1735,7 @@ struct Session {
     frame_size: (u32, u32),
     render_state: Option<eframe::egui_wgpu::RenderState>,
     seen_gen: u64,
+    trace_pickup: bool,
     /// 最後に拾ったフレームのデインターレースの行ごとの内訳(調査表示のときだけ)
     deint_rows: Option<Vec<u8>>,
     /// 低遅延全画面で vsync を使うか(設定に保存)
@@ -1787,6 +1797,8 @@ struct Session {
     filter: u32,
     /// ドット復元の係数 a ×1000。0=無効。詳細は assembler の dot_a_milli
     dot_a_milli: u32,
+    /// Local overrides by machine, physical input and actual samples per line.
+    dots: std::collections::BTreeMap<(String, profiles::Port, u32), settings::DotSettings>,
     /// インターレース時の残光(1.0=減衰しない)。設定に保存する
     interlace_decay: f32,
     /// 管面が映す時間窓 [h0,h1,v0,v1]。CRTのH位置/H幅・V位置/V幅に相当
@@ -1993,6 +2005,11 @@ impl Session {
             toasts: toast::Toasts::default(),
             input_regs_applied: None,
             reg_overrides: cfg.reg_overrides.clone(),
+            loupe: Default::default(),
+            gain_options: Default::default(),
+            gain_sweep: Default::default(),
+            gain_run: None,
+            gain_message: String::new(),
             source_profile: cfg.source_profile().to_string(),
             input_port: cfg.input_port,
             port_profiles: cfg.port_profiles.clone(),
@@ -2010,7 +2027,7 @@ impl Session {
             ident_name_seen: None,
             ident_ip_seen: None,
             tune_synced: false,
-            // 初期値は REGS_X68000 と同じ(v0.9.0 で校正した値)。
+            // 初期値は電源投入時のゲインと同じ。
             // 実際の値はボードから読み戻して上書きされる
             tune_gain_r: 64,
             // 初期値はゲートウェアの既定。起動時にボードから読み戻して合わせる
@@ -2040,6 +2057,7 @@ impl Session {
             frame_size: (0, 0),
             render_state,
             seen_gen: 0,
+            trace_pickup: std::env::var_os("RCX_TRACE_PICKUP").is_some(),
             deint_rows: None,
             fs_vsync: cfg.fullscreen_vsync,
             fs_slices: cfg.fullscreen_slices,
@@ -2073,6 +2091,7 @@ impl Session {
             bezel_tex: None,
             filter: cfg.filter,
             dot_a_milli: cfg.dot_a_milli,
+            dots: cfg.dots.clone(),
             interlace_decay: cfg.interlace_decay,
             window: cfg.window,
             tube_time_based: cfg.tube_time_based,
@@ -2152,6 +2171,7 @@ impl Session {
             self.seen_gen = generation;
             let Some(frame) = frame else { return };
             let picked = std::time::Instant::now();
+            self.loupe.accept(&frame);
             self.frame_size = (frame.width as u32, frame.height as u32);
             self.mode_switch.on_frame(frame.lines, picked);
             self.deint_rows = frame.deint_rows.clone();
@@ -2159,6 +2179,10 @@ impl Session {
             //   この先にコンポジタと液晶の遅延が乗る(パネルにそう書く)
             if let Some(st) = frame.stamps.as_ref() {
                 self.latency_meter.add(st, picked, None, None);
+                if self.trace_pickup {
+                    eprintln!("pickup slot={} gen={} us={}", self.slot_id, generation,
+                        picked.saturating_duration_since(st.published).as_micros());
+                }
             }
             if let Some(m) = w.callback_resources.get_mut::<render::Blits>() {
                 m.entry(self.slot_id, &rs.device, rs.target_format).upload(
@@ -2169,6 +2193,7 @@ impl Session {
             let (generation, frame) = self.shared.frame_snapshot();
             self.seen_gen = generation;
             let Some(frame) = frame else { return };
+            self.loupe.accept(&frame);
             self.frame_size = (frame.width as u32, frame.height as u32);
             self.mode_switch.on_frame(frame.lines, std::time::Instant::now());
             self.deint_rows = frame.deint_rows.clone();
@@ -2519,6 +2544,7 @@ impl Session {
             rotate: self.rotate,
             tube_aspect: self.tube_aspect,
             dot_a_milli: self.dot_a_milli,
+            dots: self.dots.clone(),
             show_panel: self.show_panel,
             netcheck_muted: self.netcheck_muted,
             board_ip: self.board_ip.clone(),
@@ -2636,7 +2662,7 @@ impl Session {
                 opts.push((p.key.into(), p.label.to_string(),
                            p.oscillators.iter().map(|c| c.name).collect::<Vec<_>>().join(" / ")));
             }
-            for u in self.user_profiles.iter().filter(|u| u.port == port) {
+            for u in self.user_profiles.iter().filter(|u| u.on_port(port)) {
                 let mut tip = format!("自作のプロファイル\n{}", u.key);
                 if !u.author.is_empty() { tip.push_str(&format!("\n作成: {}", u.author)); }
                 if !u.note.is_empty() { tip.push_str(&format!("\n{}", u.note)); }
@@ -2893,6 +2919,7 @@ impl Session {
         if let Some(prev) = self.input_owner {
             self.board_inputs.insert(prev, self.board_input_now());
         }
+        self.loupe = Default::default();
         self.input_owner = Some(mac);
         let Some(bi) = self.board_inputs.get(&mac).cloned() else {
             self.board_inputs.insert(mac, self.board_input_now());
@@ -2918,6 +2945,10 @@ impl Session {
         //   Tune の表示(tune_phase 等)が新しい端子の値に替わるので、follow_band
         //   に任せると新しい端子の位相を前の機種の値としてしまう(実機で発生:
         //   コンポジットの位相 10 が X68000 31kHz に入り、ドットが崩れた)。
+        if self.gain_run.is_some() { self.cancel_gain(); }
+        self.loupe = Default::default();
+        self.gain_message.clear();
+        self.gain_sweep = Default::default();
         self.stash_geometry();
         let port_changed = port != self.input_port;
         self.input_port = port;
@@ -3215,6 +3246,61 @@ impl Session {
         self.user_profiles.iter().find(|u| u.key == self.source_profile).cloned()
     }
 
+    fn dot_pll(&self) -> u32 {
+        self.shared.mode.lock().unwrap().as_ref().map(|m| u32::from(m.htotal))
+            .filter(|&n| n > 0).unwrap_or(self.tune_pll_divide.max(0) as u32)
+    }
+
+    fn dot_settings(&self, pll: u32) -> settings::DotSettings {
+        let port = self.input_port;
+        self.dots.get(&(self.source_profile.clone(), port, pll)).copied()
+            .or_else(|| self.user_profiles.iter().find(|u| u.key == self.source_profile)
+                .and_then(|u| u.dots.get(&(port, pll))).copied())
+            .unwrap_or(settings::DotSettings {
+                enabled: false, phase: 2, inverse: self.dot_a_milli,
+            })
+    }
+
+    fn profile_dots(&self) -> std::collections::BTreeMap<(profiles::Port, u32), settings::DotSettings> {
+        let mut dots = self.current_user_machine().map(|u| u.dots).unwrap_or_default();
+        for ((key, port, pll), d) in &self.dots {
+            if *key == self.source_profile {
+                dots.insert((*port, *pll), *d);
+            }
+        }
+        let pll = self.dot_pll();
+        if pll > 0 && matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15) {
+            dots.insert((self.input_port, pll), self.dot_settings(pll));
+        }
+        dots
+    }
+
+    /// 書き出し・複製の際は両端子の手動調整もプロファイルへ取り込む。
+    fn arcade_profile_gains(&self) -> std::collections::BTreeMap<(profiles::Port, u16), u32> {
+        let mut gains = std::collections::BTreeMap::new();
+        if self.base_profile().is_some_and(|p| p.key == profiles::ARCADE) {
+            if let Some(u) = self.current_user_machine() {
+                gains = u.gains;
+            }
+            for port in [profiles::Port::Rgb21, profiles::Port::Rgb15] {
+                let owner = profiles::arcade_gain_owner(port, &self.source_profile);
+                for key in profiles::GAIN_KEYS {
+                    if let Some(&value) = self.reg_overrides.get(&(owner.clone(), key)) {
+                        gains.insert((port, key), value);
+                    }
+                }
+            }
+        }
+        gains
+    }
+
+    fn forget_user_gains(&mut self, key: &str) {
+        for port in [profiles::Port::Rgb21, profiles::Port::Rgb15] {
+            let owner = profiles::arcade_gain_owner(port, key);
+            self.reg_overrides.retain(|(g, _), _| g != &owner);
+        }
+    }
+
     /// 書き出す内容。自分用の機種ならファイルの値に、合わせた値を重ねる
     fn profile_for_export(&mut self) -> userprof::UserProfile {
         let (mon, pll) = self.current_profile_values();
@@ -3227,8 +3313,12 @@ impl Session {
             note: String::new(),
             mon: Default::default(),
             pll: Default::default(),
+            dots: Default::default(),
+            gains: Default::default(),
             palette: None,
         });
+        u.dots = self.profile_dots();
+        u.gains = self.arcade_profile_gains();
         u.mon.extend(mon);
         u.pll.extend(pll);
         if self.input_port == profiles::Port::Digital {
@@ -3240,7 +3330,7 @@ impl Session {
     /// 人に渡すファイルとして書き出す(保存のダイアログ)
     fn export_profile_file(&mut self) {
         let u = self.profile_for_export();
-        if u.mon.is_empty() && u.pll.is_empty() {
+        if u.mon.is_empty() && u.pll.is_empty() && u.gains.is_empty() && u.dots.is_empty() {
             self.toasts.notice("この機種はまだ一度も合わせていないので、書き出す値がありません");
             return;
         }
@@ -3268,9 +3358,10 @@ impl Session {
 
     fn store_imported(&mut self, u: userprof::UserProfile) {
         // 取り込んだ値が効くよう、同じ機種で前に合わせた値は捨てる(上書きのとき)
-        self.forget_geometry_of(&u.key);
         match userprof::save(&u) {
             Ok(_) => {
+                self.forget_geometry_of(&u.key);
+                self.forget_user_gains(&u.key);
                 self.user_profiles = userprof::load_all();
                 self.toasts.info(format!("{} を取り込みました。入力{} の機種一覧に ★ 付きで出ます",
                                          u.label, u.port.number()));
@@ -3304,6 +3395,7 @@ impl Session {
 
     /// 機種の管面と PLL の覚えを消す(設定ファイル側)。消すとファイルの値(初期値)が効く
     fn forget_geometry_of(&mut self, geo: &str) {
+        self.dots.retain(|(key, _, _), _| key != geo);
         self.mon_bands.retain(|(g, _), _| g != geo);
         self.band_pll.retain(|(g, _), _| g != geo);
         if self.geo_prof == geo {
@@ -3331,6 +3423,8 @@ impl Session {
             note: String::new(),
             mon,
             pll,
+            dots: self.profile_dots(),
+            gains: self.arcade_profile_gains(),
             palette: (self.input_port == profiles::Port::Digital).then(|| self.palette()),
         };
         if let Err(e) = userprof::save(&u) {
@@ -3451,6 +3545,10 @@ impl Session {
         }
         if let Some(v) = pll {
             u.pll.insert(pk, v);
+            let pll = if current { self.dot_pll() } else { v[0] };
+            if pll > 0 {
+                u.dots.insert((self.input_port, pll), self.dot_settings(pll));
+            }
         }
         self.mon_bands.remove(&(geo.clone(), mk));
         self.band_pll.remove(&(geo.clone(), pk));
@@ -3504,6 +3602,7 @@ impl Session {
             return;
         }
         self.forget_geometry_of(&u.key);
+        self.forget_user_gains(&u.key);
         self.user_profiles = userprof::load_all();
         if self.source_profile == u.key {
             let port = self.input_port;
@@ -3644,6 +3743,9 @@ impl Session {
     fn queue_config(&mut self, send: Vec<(u16, u32)>) {
         if send.is_empty() {
             return;
+        }
+        if self.gain_run.is_some() && send.iter().any(|(k, _)| profiles::GAIN_KEYS.contains(k)) {
+            self.cancel_gain();
         }
         self.remember_user_regs(&send);
         let now = std::time::Instant::now();
@@ -4559,12 +4661,21 @@ impl Session {
                   receiver::log_ms(), p.label, wrote.len());
     }
 
+    fn register_owner(&self, p: &profiles::Profile, key: u16) -> String {
+        if profiles::GAIN_KEYS.contains(&key)
+            && self.base_profile().is_some_and(|base| base.key == profiles::ARCADE) {
+            profiles::arcade_gain_owner(self.input_port, &self.source_profile)
+        } else {
+            p.key.to_string()
+        }
+    }
+
     /// いまの機種の入力設定に、ユーザーが Viewer で変えた値を重ねたもの
     fn input_regs_with_overrides(&self, p: &profiles::Profile) -> Vec<(u16, u32)> {
         self.input_regs_for_board(p)
             .into_iter()
             .map(|(k, v)| {
-                let o = self.reg_overrides.get(&(p.key.to_string(), k)).copied();
+                let o = self.reg_overrides.get(&(self.register_owner(p, k), k)).copied();
                 // 伝送形式は、このソースで絵になるものだけ採る(ボードが
                 // CAP_COMPACT を持たなくなった等で成立しない値は捨てる)
                 match o {
@@ -4588,7 +4699,7 @@ impl Session {
                 continue;
             }
             let Some((_, def)) = base.iter().find(|(bk, _)| bk == k) else { continue };
-            let key = (p.key.to_string(), *k);
+            let key = (self.register_owner(p, *k), *k);
             if v == def {
                 self.reg_overrides.remove(&key);
             } else {
@@ -4611,11 +4722,12 @@ impl Session {
     ///   絵が壊れる。プロファイルの値(YC8 / RGB888)は古いボード向けに残してある
     fn input_regs_for_board(&self, p: &profiles::Profile) -> Vec<(u16, u32)> {
         let fmt = p.pixfmt_for(self.board_compact());
-        p.input_regs
-            .iter()
-            .map(|(k, v, _)| match (*k, fmt) {
-                (protocol::CFG_KEY_PIXFMT, Some(f)) => (*k, f as u32),
-                _ => (*k, *v),
+        let user = self.user_profiles.iter().find(|u| u.key == self.source_profile
+            && u.base == profiles::ARCADE && u.on_port(self.input_port));
+        profiles::input_defaults(p, self.base_profile())
+            .map(|(k, v)| match (k, fmt) {
+                (protocol::CFG_KEY_PIXFMT, Some(f)) => (k, f as u32),
+                _ => (k, user.and_then(|u| u.gains.get(&(self.input_port, k))).copied().unwrap_or(v)),
             })
             .collect()
     }
@@ -5764,40 +5876,164 @@ impl Session {
         self.queue_config(send);
     }
 
+    fn register_row(ui: &mut egui::Ui, label: &str, val: &mut i32,
+                       lo: i32, hi: i32, key: u16, send: &mut Vec<(u16, u32)>) {
+        ui.horizontal(|ui| {
+            ui.monospace(format!("{label:<10}"));
+            if ui.small_button("-").clicked() {
+                *val = (*val - 1).max(lo);
+                send.push((key, *val as u32));
+            }
+            ui.add(
+                egui::DragValue::new(val)
+                    .range(lo..=hi)
+                    .speed(1.0),
+            );
+            if ui.small_button("+").clicked() {
+                *val = (*val + 1).min(hi);
+                send.push((key, *val as u32));
+            }
+            if ui.small_button("send").clicked() {
+                send.push((key, *val as u32));
+            }
+        });
+    }
+
+    fn manual_gain_ui(&mut self, ui: &mut egui::Ui) {
+        let mut send = Vec::new();
+        ui.add_enabled_ui(self.gain_run.is_none(), |ui| {
+            // --- TVPの粗ゲイン(入力の振幅に合わせる)---
+            //
+            // ★**強すぎる信号はここで下げる。** 細ゲインは 1.0〜2.0倍で上げる方向にしか
+            //   効かない。一部のアーケード基板のように振幅が大きい映像源では、細ゲインを
+            //   0 にしても白が 255 に張り付くので、粗ゲインを既定の1.2倍(N=7)から下げる。
+            //   0.5倍(N=0)まで下げられる。基板上に減衰器は無いので、それでも飽和する
+            //   信号は基板の外で落とすしかない。
+            //
+            //   G と B は同じレジスタ(1Bh の [7:4]/[3:0])なので、どちらを触っても
+            //   両方の値を詰めて送る。R は 1Ch の [3:0] だけ(ビット割りが違う)。
+            //   アーケードは基板と端子の組で覚える。それ以外では FM TOWNS の
+            //   ように X68000 の入力設定を借りる機種は、借り元の値を共有する。
+            //
+            //   **細ゲインより上に置く。** 信号は粗ゲイン(ADC手前のアナログ増幅)→
+            //   細ゲインの順に通り、合わせる手順も同じ順(粗で振幅を収めてから、細で
+            //   白レベルとホワイトバランスを詰める)。粗を後で変えると細の合わせが崩れる。
+            ui.horizontal(|ui| {
+                ui.monospace("粗ゲイン");
+                ui.monospace("ゲイン = 0.5 + N/10");
+            });
+            let gain_row = |ui: &mut egui::Ui, label: &str, val: &mut i32, max: i32| {
+                let previous = *val;
+                ui.horizontal(|ui| {
+                    ui.monospace(label);
+                    ui.spacing_mut().slider_width = (ui.available_width() - 176.).clamp(80., 360.);
+                    ui.add(egui::Slider::new(val, 0..=max).show_value(false));
+                    if ui.small_button("-").clicked() { *val = (*val - 1).max(0); }
+                    ui.add(egui::DragValue::new(val).range(0..=max).speed(if max == 15 { 0.1 } else { 1. }));
+                    if ui.small_button("+").clicked() { *val = (*val + 1).min(max); }
+                    if max == 15 {
+                        ui.monospace(format!("×{:.1}", 0.5 + *val as f32 / 10.));
+                    } else {
+                        ui.monospace(format!("×{:.3}", 1. + *val as f32 / 256.));
+                    }
+                });
+                previous != *val
+            };
+            if gain_row(ui, "R", &mut self.tune_coarse_r, 15) {
+                send.push((protocol::CFG_KEY_COARSE_GAIN_R, self.tune_coarse_r as u32));
+            }
+            let g = gain_row(ui, "G", &mut self.tune_coarse_g, 15);
+            let b = gain_row(ui, "B", &mut self.tune_coarse_b, 15);
+            if g || b {
+                send.push((protocol::CFG_KEY_COARSE_GAIN_GB,
+                           ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32));
+            }
+            // --- TVPの細ゲイン(白バランスと白レベル)---
+            //
+            // ★**基板ごとに違う。** アナログ3経路のばらつきを埋める値なので、
+            //   基板が変われば正解が変わる。v0.9.0 の校正値は R=43 / G=39 / B=35
+            //   (白ベタが3chとも RGB555 のコード28=231 に載る)。
+            //
+            //   合わせ方: 白いベタ塗りの**内側**(縁の立ち上がり途中を除く)を見て、
+            //   3chが同じコードに載るようにする。**コードが変わる境目ではなく、
+            //   同じコードに載る範囲の中央に置くこと。** 端に置くと温度ドリフトで
+            //   1コード揺れる。RGB555 の1コードは 3.6% あるので目に見える。
+            //
+            //   白を最上位コード(255)まで上げるとX68000の32階調が1:1で載るが、
+            //   最上位には上の境目が無いためドリフトに弱く、クリップも検出できない。
+            //   階調の並んだ映像源(カラーバー/グレースケールランプ)で
+            //   ゲインとオフセットを同時に合わせるまでは、余裕のある値にしておく。
+            ui.horizontal(|ui| {
+                ui.monospace("細ゲイン");
+                ui.monospace("ゲイン = 1 + N/256");
+            });
+            for (label, value, key) in [
+                ("R", &mut self.tune_gain_r, protocol::CFG_KEY_GAIN_R),
+                ("G", &mut self.tune_gain_g, protocol::CFG_KEY_GAIN_G),
+                ("B", &mut self.tune_gain_b, protocol::CFG_KEY_GAIN_B),
+            ] {
+                if gain_row(ui, label, value, 255) {
+                    send.push((key, *value as u32));
+                }
+            }
+            // ★**既定が画面から分からないので、その場で戻せるようにする。**
+            //   細ゲインと粗ゲインを、いまの機種の入力設定の値へ戻す。送った値が
+            //   プロファイルと同じになるので、機種ごとに覚えた上書き(reg_overrides)も
+            //   remember_user_regs が消す。既定と同じなら押せない。
+            let gain_def: Vec<(u16, u32)> = self.regs_profile()
+                .map(|p| self.input_regs_for_board(p))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(k, _)| matches!(*k,
+                    protocol::CFG_KEY_GAIN_R | protocol::CFG_KEY_GAIN_G
+                    | protocol::CFG_KEY_GAIN_B | protocol::CFG_KEY_COARSE_GAIN_GB
+                    | protocol::CFG_KEY_COARSE_GAIN_R))
+                .collect();
+            let cur = |k: u16| -> u32 {
+                match k {
+                    protocol::CFG_KEY_GAIN_R => self.tune_gain_r as u32,
+                    protocol::CFG_KEY_GAIN_G => self.tune_gain_g as u32,
+                    protocol::CFG_KEY_GAIN_B => self.tune_gain_b as u32,
+                    protocol::CFG_KEY_COARSE_GAIN_GB =>
+                        ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32,
+                    // 1Ch の上位4bitは Reserved。比べるのは N だけ
+                    _ => self.tune_coarse_r as u32,
+                }
+            };
+            let differs = gain_def.iter().any(|&(k, v)| {
+                if k == protocol::CFG_KEY_COARSE_GAIN_R { cur(k) != v & 0xF } else { cur(k) != v }
+            });
+            if !gain_def.is_empty() {
+                if ui.add_enabled(differs, egui::Button::new("ゲインを既定に戻す"))
+                    .on_hover_text("細ゲインと粗ゲインを、この機種の入力設定の値に戻します")
+                    .clicked()
+                {
+                    for (k, v) in gain_def {
+                        self.set_tune_mirror(k, v);
+                        send.push((k, v));
+                    }
+                }
+            }
+        });
+        if !send.is_empty() {
+            self.gain_sweep.clear_chart();
+            self.gain_sweep.result_tab = None;
+        }
+        self.queue_config(send);
+    }
+
     fn tune_ui(&mut self, ui: &mut egui::Ui) {
         let mut send: Vec<(u16, u32)> = Vec::new();
-        let row = |ui: &mut egui::Ui, label: &str, val: &mut i32,
-                       lo: i32, hi: i32, key: u16, send: &mut Vec<(u16, u32)>| {
-            ui.horizontal(|ui| {
-                ui.monospace(format!("{label:<10}"));
-                if ui.small_button("-").clicked() {
-                    *val = (*val - 1).max(lo);
-                    send.push((key, *val as u32));
-                }
-                ui.add(
-                    egui::DragValue::new(val)
-                        .range(lo..=hi)
-                        .speed(1.0),
-                );
-                if ui.small_button("+").clicked() {
-                    *val = (*val + 1).min(hi);
-                    send.push((key, *val as u32));
-                }
-                if ui.small_button("send").clicked() {
-                    send.push((key, *val as u32));
-                }
-            });
-        };
         // ★生の CONFIG レジスタは詳細送り。値そのものは保持したままなので、
         //   send all・自動調整・プロファイル復元は従来どおり効く。
-        row(ui, "vbp", &mut self.tune_vbp, 0, 400,
+        Self::register_row(ui, "vbp", &mut self.tune_vbp, 0, 400,
             protocol::CFG_KEY_VBP, &mut send);
         // 入力欄の範囲は固定にする。DragValue は範囲外の値を黙って書き換えて
         // 保持するので、上限を pll_div から動的に決めると、読み戻しや pll_div の
         // 変更のたびに hs_offset が勝手に動き、それが送信されてしまった
         // (実機で hs_offset が 160→607 に化けた)。
         // 実際の上限(pll_div/2)は gateware 側で守られるので、ここでは警告に留める。
-        row(ui, "hs_offset", &mut self.tune_hs_offset, 0, 2304,
+        Self::register_row(ui, "hs_offset", &mut self.tune_hs_offset, 0, 2304,
             protocol::CFG_KEY_HS_OFFSET, &mut send);
         let hs_max = (self.tune_pll_divide / 2).max(1);
         if self.tune_hs_offset >= hs_max {
@@ -5834,7 +6070,7 @@ impl Session {
                 self.tune_pll_divide = ht;
             }
         }
-        row(ui, "pll_div", &mut self.tune_pll_divide, pll_min, 2304,
+        Self::register_row(ui, "pll_div", &mut self.tune_pll_divide, pll_min, 2304,
             protocol::CFG_KEY_PLL_DIVIDE, &mut send);
         if pll_locked {
             ui.colored_label(
@@ -5929,7 +6165,7 @@ impl Session {
             });
         // ここから下は、値の意味が分かっている人が問題を追うときの道具:
         //   生Yの直視、フィールドの織り込み、帯域と引き換えの調整(全ライン送信/
-        //   帯域制限/位相)、基板ごとの細ゲイン校正、同期の切り方、
+        //   帯域制限/位相)、同期の切り方、
         //   ボードからの読み戻し、フルスキャン、send all。
         // ★**詳細トグルの奥にはしまわない。** このページ自体が「上級」なので、
         //   開いた人には全部見せる(以前は「調査用の数値と細かい設定を出す」が
@@ -6141,123 +6377,6 @@ impl Session {
                 }
                 ui.monospace(format!("{:.0}度", self.tune_phase as f32 * 360.0 / 32.0));
             });
-            // --- TVPの粗ゲイン(入力の振幅に合わせる)---
-            //
-            // ★**強すぎる信号はここで下げる。** 細ゲインは 1.0〜2.0倍で上げる方向にしか
-            //   効かない。一部のアーケード基板のように振幅が大きい映像源では、細ゲインを
-            //   0 にしても白が 255 に張り付くので、粗ゲインを既定の1.2倍(N=7)から下げる。
-            //   0.5倍(N=0)まで下げられる。基板上に減衰器は無いので、それでも飽和する
-            //   信号は基板の外で落とすしかない。
-            //
-            //   G と B は同じレジスタ(1Bh の [7:4]/[3:0])なので、どちらを触っても
-            //   両方の値を詰めて送る。R は 1Ch の [3:0] だけ(ビット割りが違う)。
-            //   変えた値は入力設定の持ち主の機種ごとに覚える(reg_overrides)。FM TOWNS の
-            //   ように X68000 の入力設定を借りる機種は、借り元の値を共有する。
-            //
-            //   **細ゲインより上に置く。** 信号は粗ゲイン(ADC手前のアナログ増幅)→
-            //   細ゲインの順に通り、合わせる手順も同じ順(粗で振幅を収めてから、細で
-            //   白レベルとホワイトバランスを詰める)。粗を後で変えると細の合わせが崩れる。
-            ui.horizontal(|ui| {
-                ui.monospace("粗ゲイン");
-                ui.monospace("ゲイン = 0.5 + N/10");
-            });
-            let coarse_row = |ui: &mut egui::Ui, label: &str, val: &mut i32| -> bool {
-                let mut changed = false;
-                ui.horizontal(|ui| {
-                    ui.monospace(format!("{label:<10}"));
-                    if ui.small_button("-").clicked() && *val > 0 {
-                        *val -= 1;
-                        changed = true;
-                    }
-                    changed |= ui.add(egui::DragValue::new(val).range(0..=15).speed(0.1))
-                        .changed();
-                    if ui.small_button("+").clicked() && *val < 15 {
-                        *val += 1;
-                        changed = true;
-                    }
-                    ui.monospace(format!("×{:.1}", 0.5 + *val as f32 / 10.0));
-                });
-                changed
-            };
-            if coarse_row(ui, "  coarse_R", &mut self.tune_coarse_r) {
-                send.push((protocol::CFG_KEY_COARSE_GAIN_R, self.tune_coarse_r as u32));
-            }
-            let g = coarse_row(ui, "  coarse_G", &mut self.tune_coarse_g);
-            let b = coarse_row(ui, "  coarse_B", &mut self.tune_coarse_b);
-            if g || b {
-                send.push((protocol::CFG_KEY_COARSE_GAIN_GB,
-                           ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32));
-            }
-            // --- TVPの細ゲイン(白バランスと白レベル)---
-            //
-            // ★**基板ごとに違う。** アナログ3経路のばらつきを埋める値なので、
-            //   基板が変われば正解が変わる。v0.9.0 の校正値は R=43 / G=39 / B=35
-            //   (白ベタが3chとも RGB555 のコード28=231 に載る)。
-            //
-            //   合わせ方: 白いベタ塗りの**内側**(縁の立ち上がり途中を除く)を見て、
-            //   3chが同じコードに載るようにする。**コードが変わる境目ではなく、
-            //   同じコードに載る範囲の中央に置くこと。** 端に置くと温度ドリフトで
-            //   1コード揺れる。RGB555 の1コードは 3.6% あるので目に見える。
-            //
-            //   白を最上位コード(255)まで上げるとX68000の32階調が1:1で載るが、
-            //   最上位には上の境目が無いためドリフトに弱く、クリップも検出できない。
-            //   階調の並んだ映像源(カラーバー/グレースケールランプ)で
-            //   ゲインとオフセットを同時に合わせるまでは、余裕のある値にしておく。
-            ui.horizontal(|ui| {
-                ui.monospace("細ゲイン");
-                ui.monospace("ゲイン = 1 + N/256");
-            });
-            row(ui, "  gain_R", &mut self.tune_gain_r, 0, 255,
-                protocol::CFG_KEY_GAIN_R, &mut send);
-            row(ui, "  gain_G", &mut self.tune_gain_g, 0, 255,
-                protocol::CFG_KEY_GAIN_G, &mut send);
-            row(ui, "  gain_B", &mut self.tune_gain_b, 0, 255,
-                protocol::CFG_KEY_GAIN_B, &mut send);
-            ui.horizontal(|ui| {
-                ui.monospace(format!(
-                    "  R×{:.3}  G×{:.3}  B×{:.3}",
-                    1.0 + self.tune_gain_r as f32 / 256.0,
-                    1.0 + self.tune_gain_g as f32 / 256.0,
-                    1.0 + self.tune_gain_b as f32 / 256.0));
-            });
-            // ★**既定が画面から分からないので、その場で戻せるようにする。**
-            //   細ゲインと粗ゲインを、いまの機種の入力設定の値へ戻す。送った値が
-            //   プロファイルと同じになるので、機種ごとに覚えた上書き(reg_overrides)も
-            //   remember_user_regs が消す。既定と同じなら押せない。
-            let gain_def: Vec<(u16, u32)> = self.regs_profile()
-                .map(|p| self.input_regs_for_board(p))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(k, _)| matches!(*k,
-                    protocol::CFG_KEY_GAIN_R | protocol::CFG_KEY_GAIN_G
-                    | protocol::CFG_KEY_GAIN_B | protocol::CFG_KEY_COARSE_GAIN_GB
-                    | protocol::CFG_KEY_COARSE_GAIN_R))
-                .collect();
-            let cur = |k: u16| -> u32 {
-                match k {
-                    protocol::CFG_KEY_GAIN_R => self.tune_gain_r as u32,
-                    protocol::CFG_KEY_GAIN_G => self.tune_gain_g as u32,
-                    protocol::CFG_KEY_GAIN_B => self.tune_gain_b as u32,
-                    protocol::CFG_KEY_COARSE_GAIN_GB =>
-                        ((self.tune_coarse_g << 4) | self.tune_coarse_b) as u32,
-                    // 1Ch の上位4bitは Reserved。比べるのは N だけ
-                    _ => self.tune_coarse_r as u32,
-                }
-            };
-            let differs = gain_def.iter().any(|&(k, v)| {
-                if k == protocol::CFG_KEY_COARSE_GAIN_R { cur(k) != v & 0xF } else { cur(k) != v }
-            });
-            if !gain_def.is_empty() {
-                if ui.add_enabled(differs, egui::Button::new("ゲインを既定に戻す"))
-                    .on_hover_text("細ゲインと粗ゲインを、この機種の入力設定の値に戻します")
-                    .clicked()
-                {
-                    for (k, v) in gain_def {
-                        self.set_tune_mirror(k, v);
-                        send.push((k, v));
-                    }
-                }
-            }
             // --- 同期の切り方(SOGスライス閾値と VSOUT の作り方)---
             //
             // ★**この2つは絵を見ながら振って決めるたぐいの値で、合わせ方が確立している。**
@@ -6282,9 +6401,9 @@ impl Session {
                      「絵は出ているのに上下に震える」ときはここ。\n\
                      下の lines/frame が 262/263 に安定する範囲を探し、その中央を採る");
             });
-            row(ui, "  sog_th", &mut self.tune_sog_thresh, 0, 31,
+            Self::register_row(ui, "  sog_th", &mut self.tune_sog_thresh, 0, 31,
                 protocol::CFG_KEY_SOG_THRESH, &mut send);
-            row(ui, "  sync22h", &mut self.tune_sync_ctl2, 0, 255,
+            Self::register_row(ui, "  sync22h", &mut self.tune_sync_ctl2, 0, 255,
                 protocol::CFG_KEY_SYNC_CTL2, &mut send);
             // --- インターレースのフィールド極性 ---
             //
@@ -6309,7 +6428,7 @@ impl Session {
             //   sog_vth は垂直ブロードパルスを見つける閾値[pixクロック]。既定400は
             //   MSX(DATACLK 21.48MHz)で決めた値で、NTSC 8fsc(28.6356MHz)なら
             //   水平同期 ≈135 / ブロードパルス ≈776 の間に入っていればよい。
-            row(ui, "  sog_vth", &mut self.tune_sog_vth, 0, 4095,
+            Self::register_row(ui, "  sog_vth", &mut self.tune_sog_vth, 0, 4095,
                 protocol::CFG_KEY_SOG_VTH, &mut send);
             ui.horizontal(|ui| {
                 ui.monospace("  fld_inv");
@@ -7983,6 +8102,7 @@ impl eframe::App for App {
 impl Session {
     /// 終了時にも保存する(遅延書込の待ち時間中に閉じても取りこぼさない)
     fn on_close(&mut self) {
+        self.cancel_gain();
         // 押しっぱなしのキーを実機に残さない。ここで送らないと操作不能になる
         self.remote.set_enabled(false);
         // 遅延を無視して即座に書く
@@ -8001,10 +8121,12 @@ impl Session {
     fn tick(&mut self, ctx: &egui::Context) {
         // ドット復元の係数を受信スレッドへ渡す(組立時に生のADCコードへ掛ける)。
         // 毎フレームの store は Relaxed で十分に安い。
-        self.shared.dot_a_milli.store(
-            self.dot_a_milli,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        let pll = self.dot_pll();
+        let dots = self.dot_settings(pll);
+        let four = dots.enabled && pll > 0 && pll % 4 == 0
+            && matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15);
+        self.shared.dot4.store(if four { dots.phase } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+        self.shared.dot_a_milli.store(dots.inverse, std::sync::atomic::Ordering::Relaxed);
         self.shared.comb3d.store(self.ntsc_comb3d, std::sync::atomic::Ordering::Relaxed);
         self.shared.deint.store(self.deint_mode.to_u8(), std::sync::atomic::Ordering::Relaxed);
         // ラインごとの表示は計測帯に描くので、計測帯があるときだけ内訳を作らせる
@@ -8037,6 +8159,8 @@ impl Session {
         // ★パネルの外に置く。Tab で隠していても全画面でも、電源を入れ直したあとに
         //   入力設定が入り直さないと「選んであるのに映らない」ままになる。
         //   ボードを替えたなら、先にそのボードの端子と機種へ替えておく
+        let direct = self.gain_sweep.open && self.gain_sweep.tab == gain_hist::Tab::Direct;
+        self.shared.loupe_enabled.store(self.loupe.enabled || direct, Ordering::Relaxed);
         self.follow_board_input();
         self.apply_input_regs_on_connect();
         // 間引きはこの Viewer の設定。掴んだボードへ書く(パネルの外。隠していても効く)
@@ -8062,6 +8186,7 @@ impl Session {
         self.autofit_tick();
         self.follow_mode();
         self.sync_tune_from_board();
+        self.tick_gain(ctx);
     }
 
     fn ui(&mut self, root: &mut egui::Ui) {
@@ -8334,6 +8459,10 @@ impl Session {
                         );
                     }
                 }
+                if shown && !self.mode_switch.blanking() && !lifecycle::paused() && !self.standby() {
+                    let params = self.render_params();
+                    self.loupe.paint(ui, tube, panel_left, params, self.gain_run.is_some());
+                }
                 if !has_video {
                     ui.painter().text(
                         tube.center(), egui::Align2::CENTER_CENTER,
@@ -8344,7 +8473,7 @@ impl Session {
             });
         // モバイルには Tab キーが無いので、映像のタップでパネルを出し入れする。
         // 中央に押せる部品は無い(映像と枠を描くだけ)ので、タップを横取りしても困らない
-        if MOBILE && central.response.interact(egui::Sense::click()).clicked() {
+        if MOBILE && !self.loupe.enabled && central.response.interact(egui::Sense::click()).clicked() {
             self.show_panel = !self.show_panel;
             self.mark_settings_dirty();
         }
@@ -8361,6 +8490,7 @@ impl Session {
         self.clean_output(&ctx);
         self.jumbo_sync();
         self.timing_window(&ctx);
+        self.histogram_window(&ctx);
 
         // ★**映像が来ている間は連続で描画する。**
         //
@@ -8422,6 +8552,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn arcade_manual_gains_follow_board_and_port() {
+        use profiles::Port::{Rgb15, Rgb21};
+        let cfg = settings::Settings::default();
+        let audio = audio_opts(&cfg, &CliOverrides::default());
+        // 無効な bind で受信を開始せず、実際の切替・調整・再適用の経路を使う。
+        let mut session = Session::new(0, &Default::default(), None, 0, None, None,
+            "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+        let machine = "port = rgb15\nbase = arcade_csync\n";
+        session.user_profiles = ["a", "b"].map(|id| userprof::UserProfile::parse(machine, id).unwrap()).to_vec();
+        let mut expected = Vec::new();
+        for (n, (board, port)) in [("u:a", Rgb21), ("u:b", Rgb21), ("u:a", Rgb15), ("u:b", Rgb15)]
+            .into_iter().enumerate()
+        {
+            let regs = session.select_input(port, board.into());
+            session.queue_config(regs);
+            let values = [n as u32, 0x23 + n as u32, 80 + n as u32, 90, 100];
+            let edits: Vec<_> = profiles::GAIN_KEYS.into_iter().zip(values).collect();
+            session.queue_config(edits);
+            expected.push((board, port, values));
+        }
+        for (board, port, values) in expected {
+            let regs = session.select_input(port, board.into());
+            for pair in profiles::GAIN_KEYS.into_iter().zip(values) {
+                assert!(regs.contains(&pair), "{board} {port:?}: {pair:?}");
+            }
+        }
+        assert!(!session.reg_overrides.keys().any(|(p, _)| p == "msx" || p == profiles::ARCADE));
+        let export = session.profile_for_export();
+        let imported = userprof::UserProfile::parse(&export.format(), "copy").unwrap();
+        assert_eq!(imported.gains.len(), 10);
+        assert!(imported.on_port(Rgb15) && imported.on_port(Rgb21));
+        session.user_profiles.push(imported);
+        let regs = session.select_input(Rgb21, "u:copy".into());
+        assert!(regs.contains(&(protocol::CFG_KEY_COARSE_GAIN_GB, 0x24)));
+    }
 
     /// コンポジットの管面の初期値が、ビデオデッキの窓(1820サンプル/ラインで
     /// 285〜1743、480ライン)を、デッキと同じ縦横比 1.274 で映すこと。

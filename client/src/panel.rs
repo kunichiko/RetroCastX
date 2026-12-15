@@ -661,8 +661,11 @@ impl Session {
         if !self.bezel.is_empty() && !self.bezel_off {
             s.push_str(" · 枠");
         }
-        if self.dot_a_milli > 0 {
-            s.push_str(&format!(" · ドット復元 {:.2}", self.dot_a_milli as f32 / 1000.0));
+        let dots = self.dot_settings(self.dot_pll());
+        if dots.enabled {
+            s.push_str(&format!(" · 4倍復元 位置{}", dots.phase));
+        } else if dots.inverse > 0 {
+            s.push_str(&format!(" · ドット復元 {:.2}", dots.inverse as f32 / 1000.0));
         }
         s
     }
@@ -952,6 +955,18 @@ impl Session {
     ///   仕上げ)に1ページへ並べ、めったに押さない入力設定の書き込みは最後に置く。
     ///   伝送形式は帯域に効くので「通信」ページにある。
     fn video_page(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.input_port, profiles::Port::Rgb15 | profiles::Port::Rgb21) {
+            let format = self.shared.mode.lock().unwrap().as_ref()
+                .map_or(self.tune_pixfmt as u8, |mode| mode.pixfmt);
+            group(ui, "画素の確認", |ui| {
+                ui.add_enabled_ui(self.gain_run.is_none(), |ui| self.loupe.controls(ui, format));
+            });
+            ui.add_space(6.0);
+        }
+        group(ui, "ゲイン調整", |ui| {
+            self.gain_summary_ui(ui);
+        });
+        ui.add_space(6.0);
         // ★**つまみを動かしている間にパネルを薄くするのはやめた。** 案では裏の
         //   管面を見せるためにそうしていたが、地を薄くすると前のフレームの描画が
         //   うっすら残って見え、かえって見づらかった(2026-11-10)
@@ -1932,6 +1947,28 @@ impl Session {
 
     /// ドット復元・残光。伝送形式は「通信」ページ(`pixfmt_ui`)
     fn finish_ui(&mut self, ui: &mut egui::Ui) {
+        let pll = self.dot_pll();
+        let original = self.dot_settings(pll);
+        let mut dots = original;
+        if matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15) {
+            let available = self.shared.mode.lock().unwrap().as_ref().is_some_and(|m|
+                m.htotal > 0 && m.htotal % 4 == 0 &&
+                matches!(m.pixfmt, protocol::PIXFMT_RGB888 | protocol::PIXFMT_RGB555));
+            ui.add_enabled(available || dots.enabled,
+                egui::Checkbox::new(&mut dots.enabled, "4倍サンプリングからドットを復元"));
+            if dots.enabled {
+                ui.horizontal(|ui| {
+                    ui.label("採用位置");
+                    for n in 1..=4 {
+                        ui.selectable_value(&mut dots.phase, n, n.to_string());
+                    }
+                });
+                ui.small("縦線が安定する位置を選びます。MSXの512ドットではオフにしてください。");
+            } else {
+                ui.small("MSXの256ドットなど、横4サンプルで1ドットのRGB映像用。512ドットではオフにしてください。");
+            }
+        }
+        ui.add_enabled_ui(!dots.enabled, |ui| {
         ui.horizontal_wrapped(|ui| {
             // 狭い画面では右の説明を次の行へ折り返す(縦持ちのスマホで切れていた)
             // ★**ドット復元(1タップ逆フィルタ)。**
@@ -1949,17 +1986,24 @@ impl Session {
             //   pll_divide を合わせた状態(X68000の512ドット系なら736)で
             //   実測すると、飽和ゼロで1pxが白に届くのは a=0.20 だった。既定はこちら。
             ui.monospace("ドット復元");
-            let mut a = self.dot_a_milli as f32 / 1000.0;
+            let mut a = dots.inverse as f32 / 1000.0;
             if ui.add(egui::Slider::new(&mut a, 0.0..=0.9).fixed_decimals(2)).changed() {
-                self.dot_a_milli = (a * 1000.0).round() as u32;
-                self.mark_settings_dirty();
+                dots.inverse = (a * 1000.0).round() as u32;
             }
-            ui.monospace(if self.dot_a_milli == 0 {
+            ui.monospace(if dots.inverse == 0 {
                 "切".to_string()
             } else {
                 format!("1px を {:.0}% → 100% へ", 100.0 * (1.0 - a))
             });
         });
+        });
+        if original != dots {
+            self.dots.insert((self.source_profile.clone(), self.input_port, pll), dots);
+            self.mark_settings_dirty();
+        }
+        if matches!(self.input_port, profiles::Port::Rgb21 | profiles::Port::Rgb15) {
+            ui.small(format!("復元設定は入力{}・機種・PLL値（{}）ごとに保存します。", self.input_port.number(), pll));
+        }
         ui.horizontal(|ui| {
             // インターレースの残光。
             //
