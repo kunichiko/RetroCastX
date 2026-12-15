@@ -7,6 +7,7 @@ use crate::protocol::{self as proto, Packet};
 
 #[derive(Clone)]
 pub struct CompletedFrame {
+    pub raw_rgb: Option<crate::loupe::RawFrame>,
     pub frame_idx: u16,
     pub width: usize,
     pub height: usize,
@@ -47,6 +48,9 @@ pub struct Stats {
 }
 
 pub struct FrameAssembler {
+    pub loupe_enabled: bool,
+    loupe: Option<crate::loupe::RawFrame>,
+    pub loupe_spare: Option<crate::loupe::RawFrame>,
     pub mode: Option<proto::Mode>,
     pub stats: Stats,
     fb: Vec<u8>, // RGBA
@@ -113,6 +117,7 @@ pub struct FrameAssembler {
     /// 合っていればオーバーシュート(輪郭のリンギング)は出ない。
     /// 高域が 1/(1-a) 倍に持ち上がるぶん雑音も増えるが、実測 noise 0.4% なら問題ない。
     pub dot_a_milli: u32,
+    pub dot4: u32,
     /// RGB888 の3チャンネルが **Pr/Y/Pb**(コンポーネント)か。
     ///
     /// TVP7002 は YPbPr→RGB の色空間変換を持たない(RGB→YCbCr の向きだけ)ので、
@@ -205,6 +210,9 @@ struct Pending {
 impl FrameAssembler {
     pub fn new() -> Self {
         Self {
+            loupe_enabled: false,
+            loupe: None,
+            loupe_spare: None,
             mode: None,
             stats: Stats::default(),
             fb: Vec::new(),
@@ -236,6 +244,7 @@ impl FrameAssembler {
             parity_alt: 0,
             interlace_measured: false,
             dot_a_milli: 0,
+            dot4: 0,
             ycbcr: false,
             palette: Default::default(),
             ycc_ref: Vec::new(),
@@ -515,6 +524,7 @@ impl FrameAssembler {
                 None
             }
             Packet::Line(mut l) => {
+                let native_rgb = matches!(l.pixfmt, proto::PIXFMT_RGB888 | proto::PIXFMT_RGB555) && !self.ycbcr;
                 self.track_seq(l.seq, rx);
                 // 帯域を減らす形式は、既存の形式に展開してから同じ処理に流す
                 // (YCC422 → RGB888 の Pr/Y/Pb、CVBS8 → YC8)。復調・色変換・黒の
@@ -563,6 +573,13 @@ impl FrameAssembler {
                     crate::latency::FrameStamps { first, last, trigger, published: trigger }
                 });
                 let completed = if boundary { self.emit(stamps) } else { None };
+                if self.cur_frame != Some(l.frame) {
+                    self.loupe = if self.loupe_enabled && native_rgb {
+                        let mut raw = self.loupe_spare.take().unwrap_or_default();
+                        raw.begin(self.width, self.height, l.pixfmt);
+                        Some(raw)
+                    } else { None };
+                }
                 self.cur_frame = Some(l.frame);
                 // 前のフレームを閉じてから、このラインの形式に生サンプルの置き場を合わせる
                 // (先に合わせると、閉じるフレームを新しい形式で扱ってしまう)
@@ -603,6 +620,13 @@ impl FrameAssembler {
                         *x = usize::MAX;
                     }
                 }
+                if let Some(raw) = &mut self.loupe {
+                    if native_rgb && raw.format == l.pixfmt {
+                        raw.line(off, l.line as usize, fit, l.pixels);
+                    } else {
+                        self.loupe = None;
+                    }
+                }
                 let base = (l.line as usize * self.width + off) * 4;
                 match l.pixfmt {
                     proto::PIXFMT_RGB888 => {
@@ -614,7 +638,7 @@ impl FrameAssembler {
                         //     フィルタを入れ忘れていて「スライダーを動かしても
                         //     絵が変わらない」という形で出た。
                         let row = l.line as usize;
-                        let a = self.dot_a_milli.min(900) as i32;
+                        let a = if self.dot4 != 0 && self.width % 4 == 0 && native_rgb { 0 } else { self.dot_a_milli.min(900) as i32 };
                         let mut prev: [i32; 3] =
                             if a > 0 && self.last_x.get(row) == Some(&off) {
                                 let p = self.last_raw[row];
@@ -659,7 +683,7 @@ impl FrameAssembler {
                     proto::PIXFMT_RGB555 => {
                         let row = l.line as usize;
                         // a は 0.9 で頭打ち。1 に近づけると 1/(1-a) が発散する
-                        let a = self.dot_a_milli.min(900) as i32;
+                        let a = if self.dot4 != 0 && self.width % 4 == 0 && native_rgb { 0 } else { self.dot_a_milli.min(900) as i32 };
                         // 断片の左隣の**生の**値。前の断片が直前まで書いていれば
                         // それを継ぐ。そうでなければ 0(ボードは非黒範囲だけを
                         // 送るので、範囲の外は黒とみなして良い)。
@@ -931,7 +955,19 @@ impl FrameAssembler {
         for s in self.line_seen.iter_mut() {
             *s = false;
         }
+        // Absolute line coordinates keep the phase stable across packet boundaries
+        // and variable black cropping. Never alter the raw probes or history.
+        let mut raw_rgb = self.loupe.take();
+        if self.dot4 != 0 && !self.ycbcr && self.mode.as_ref().is_some_and(|m|
+            matches!(m.pixfmt, proto::PIXFMT_RGB888 | proto::PIXFMT_RGB555)) {
+            if let Some(raw) = &mut raw_rgb {
+                raw.dot4_start = dot4_start(w, self.dot4);
+            }
+            restore_four(&mut out, w, self.dot4);
+        }
+        if let Some(raw) = &mut raw_rgb { raw.progressive = !interlaced; }
         Some(CompletedFrame {
+            raw_rgb,
             frame_idx,
             width: self.width,
             height: self.height,
@@ -1659,6 +1695,27 @@ mod tests {
     }
 
     #[test]
+    fn loupe_reads_wire_codes_before_dot_restoration() {
+        for (fmt, bytes, expected) in [
+            (proto::PIXFMT_RGB888, vec![30, 60, 90], [30, 60, 90]),
+            (PIXFMT_RGB555, rgb555(248, 120, 56).to_vec(), [31, 15, 7]),
+        ] {
+            let mut asm = FrameAssembler::new();
+            asm.loupe_enabled = true;
+            asm.dot_a_milli = 500;
+            let mode = Mode { pixfmt: fmt, ..test_mode() };
+            asm.feed(&pack_mode(&mode, 0, 1));
+            asm.feed(&pack_line(0, 2, 0, 1, fmt, 1, 0, &bytes));
+            let frame = asm.feed(&pack_line(1, 3, 0, 1, fmt, 1, 0, &bytes)).unwrap();
+            let raw = frame.raw_rgb.unwrap();
+            assert_eq!(raw.pixel([1,0]), Some(expected));
+            assert_eq!(raw.pixel([1,1]), Some(expected)); // progressive の複製行
+            assert_eq!(raw.pixel([0,0]), None); // 届かなかった画素
+            assert_ne!(frame.rgba[4..7], expected);
+        }
+    }
+
+    #[test]
     fn assembles_full_frames_and_counts_losses() {
         let mut asm = FrameAssembler::new();
         let mut seq = 0u16;
@@ -2161,5 +2218,43 @@ mod tests {
         let o = (10 * 1820 + 900) * 4;
         // RGB555 の 31 は 8bit に広げると 255
         assert_eq!(&f.rgba[o..o + 3], &[255, 0, 0], "RGB の絵が復調で上書きされた");
+    }
+}
+
+
+// 1..4 selects x modulo 4 plus one. Place the chosen sample second in
+// each reconstructed dot. Leave incomplete groups at the margins untouched.
+fn dot4_start(width: usize, phase: u32) -> Option<usize> {
+    (width >= 4 && width % 4 == 0 && (1..=4).contains(&phase))
+        .then(|| ((phase + 2) % 4) as usize)
+}
+
+fn restore_four(out: &mut [u8], width: usize, phase: u32) {
+    let Some(start) = dot4_start(width, phase) else { return };
+    let start = start * 4;
+    for row in out.chunks_exact_mut(width * 4) {
+        for dot in row[start..].chunks_exact_mut(16) {
+            let sample: [u8; 4] = dot[4..8].try_into().unwrap();
+            for px in dot.chunks_exact_mut(4) {
+                px.copy_from_slice(&sample);
+            }
+        }
+    }
+}
+
+#[test]
+fn dot4_uses_absolute_phase_and_stays_inside_rows() {
+    let source: Vec<u8> = (0..24).flat_map(|x| [x, x+1, x+2, 255]).collect();
+    for phase in 0..=4 {
+        let mut pixels = source.clone();
+        restore_four(&mut pixels, 12, phase);
+        for (i, px) in pixels.chunks_exact(4).enumerate() {
+            let x = i % 12;
+            let start = ((phase + 2) % 4) as usize;
+            let sample = if phase == 0 || x < start || (x-start)/4*4+start+4 > 12 {
+                i
+            } else { i-x+start+(x-start)/4*4+1 };
+            assert_eq!(px, &source[sample*4..sample*4+4]);
+        }
     }
 }

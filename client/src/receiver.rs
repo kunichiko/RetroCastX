@@ -691,6 +691,7 @@ pub struct Shared {
     /// ドット復元(1タップ逆フィルタ)の係数 a ×1000。0 = 無効。
     /// UI から live に変えられるよう Atomic で持つ(詳細は assembler の dot_a_milli)。
     pub dot_a_milli: AtomicU32,
+    pub dot4: AtomicU32,
     /// RGB888 の3チャンネルを Pr/Y/Pb として RGB に直すか(コンポーネント入力)。
     /// UI が選んでいる映像ソースから毎フレーム書く(詳細は assembler の ycbcr)。
     pub ycbcr: AtomicBool,
@@ -808,6 +809,12 @@ pub struct Shared {
     pub audio_request: Mutex<Option<AudioRequest>>,
     /// 現在の再生状態(UI表示用)
     pub audio_now: Mutex<AudioNow>,
+    pub loupe_enabled: AtomicBool,
+    pub gain_sampling: AtomicBool,
+    pub gain_pending: AtomicBool,
+    pub gain_capture: Mutex<Option<crate::gain_calib::Capture>>,
+    /// 一時ゲインは開始時のボードだけに送る。通常の入力切替は後から上書きできる。
+    pub gain_write: Mutex<Option<([u8; 6], crate::gain_calib::Gains)>>,
     /// UI→ボードへ送るCONFIG要求(key, value)。受信スレッドが取り出して送信する。
     /// ソケットは受信スレッドが持っているので、UIから直接は送れない。
     pub config_queue: Mutex<Vec<(u16, u32)>>,
@@ -1188,6 +1195,7 @@ fn blank_screen(shared: &Shared, repaint: &impl Fn()) {
         for px in f.rgba.chunks_exact_mut(4) {
             px.copy_from_slice(&[0, 0, 0, 255]);
         }
+        f.raw_rgb = None;
         f.stamps = None;
     }
     shared.frame_gen.fetch_add(1, Ordering::Release);
@@ -1332,7 +1340,9 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         *shared.sub_dest.lock().unwrap() = d;
     }
 
-    while !shared.stop.load(Ordering::Relaxed) {
+    loop {
+        let stopping = shared.stop.load(Ordering::Acquire);
+        if stopping && !shared.gain_pending.load(Ordering::Acquire) { break; }
         // 宛先の実体を決める。ユニキャスト指定ならその1つ、ブロードキャストなら
         // NICごとのサブネット宛(理由は broadcast_targets のコメント)。
         let bcast = dest.as_deref() == Some(&broadcast);
@@ -1593,17 +1603,29 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         // ★**キューのロックを握ったまま送らない。** 送信が詰まると、キューへ積もうと
         //   した UI まで止まって窓ごと固まった(SEND_TIMEOUT)。取り出してから送る
         {
-            let items: Vec<(u16, u32)> = std::mem::take(&mut *shared.config_queue.lock().unwrap());
-            if !items.is_empty() && !((targets.is_empty() && extra.is_none()) || quiet) {
-                let mac = claim.as_ref().map(|c| c.mac).unwrap_or(proto::WILDCARD_MAC);
+            let (items, gain_write) = {
+                let mut queue = shared.config_queue.lock().unwrap();
+                let gain = if shared.gain_pending.load(Ordering::Acquire) {
+                    let mut pending = shared.gain_write.lock().unwrap();
+                    shared.gain_pending.store(false, Ordering::Release);
+                    pending.take()
+                } else { None };
+                (std::mem::take(&mut *queue), gain)
+            };
+            let owned = claim.as_ref().map(|c| c.mac);
+            let trial = gain_write.filter(|(mac, _)| Some(*mac) == owned);
+            if (trial.is_some() || !items.is_empty()) && !((targets.is_empty() && extra.is_none()) || quiet) {
+                let mac = owned.unwrap_or(proto::WILDCARD_MAC);
                 let ctl = crate::nic::only_via(&targets, via);
-                for (key, value) in items {
+                for (key, value) in trial.into_iter().flat_map(|(_, g)| g.regs()).chain(items) {
                     let pkt = proto::pack_config(sub_seq, 0, 0, key, value, &mac);
                     send_all(&send_sock, cfg.port, &ctl, extra.as_deref(), &pkt);
                     sub_seq = sub_seq.wrapping_add(1);
                 }
             }
         }
+
+        if stopping { break; }
 
         // 画枠パラメータ(vbp/hs_offset/pll_divide)は表示の幾何に必要なので、
         // UIの有無に関わらず受信側で持っておく。フルスクリーンにはUIが無い。
@@ -1717,6 +1739,11 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         {
             let key = u16::from_le_bytes([buf[18], buf[19]]);
             let val = u32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]);
+            if shared.gain_sampling.load(Ordering::Relaxed) {
+                if let Some(c) = shared.gain_capture.lock().unwrap().as_mut() {
+                    if c.ip == src_ip { c.reply(key, val, rx_t); }
+                }
+            }
             let name = match key {
                 proto::CFG_KEY_VBP => "vbp",
                 proto::CFG_KEY_HS_OFFSET => "hs_offset",
@@ -1862,6 +1889,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         if let Some(a) = shared.adjust.lock().unwrap().take() {
             asm.set_adjust(a);
         }
+        asm.dot4 = shared.dot4.load(Ordering::Relaxed);
         asm.dot_a_milli = shared.dot_a_milli.load(Ordering::Relaxed);
         asm.ycbcr = shared.ycbcr.load(Ordering::Relaxed);
         asm.palette = crate::palette::Palette::from_u8(shared.palette.load(Ordering::Relaxed));
@@ -1870,6 +1898,14 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         asm.deint = crate::assembler::Deint::from_u8(shared.deint.load(Ordering::Relaxed));
         asm.deint_debug = shared.deint_debug.load(Ordering::Relaxed);
         asm.deint_tint = shared.deint_tint.load(Ordering::Relaxed);
+        if shared.gain_sampling.load(Ordering::Relaxed) && buf.get(2) == Some(&proto::TYPE_LINE) {
+            if let Ok(Packet::Line(line)) = proto::parse(&buf[..n]) {
+                if let Some(capture) = shared.gain_capture.lock().unwrap().as_mut() {
+                    if capture.ip == src_ip { capture.feed(&line, rx_t); }
+                }
+            }
+        }
+        asm.loupe_enabled = shared.loupe_enabled.load(Ordering::Relaxed);
         let fed = asm.feed_at(&buf[..n], rx_t);
         if let Some(sl) = asm.take_slice() {
             let mut q = shared.slices_q.lock().unwrap();
@@ -1924,6 +1960,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 retired.push(old);
                 if let Some(i) = retired.iter().position(|f| Arc::strong_count(f) == 1) {
                     if let Ok(f) = Arc::try_unwrap(retired.swap_remove(i)) {
+                        asm.loupe_spare = f.raw_rgb.filter(|_| asm.loupe_enabled);
                         asm.recycle(f.rgba);
                     }
                     retired.retain(|frame| Arc::strong_count(frame) > 1);
@@ -2160,7 +2197,7 @@ mod tests {
     fn blanking_publishes_black_while_the_renderer_holds_the_previous_frame() {
         let shared = Shared::default();
         *shared.frame.lock().unwrap() = Some(Arc::new(CompletedFrame {
-            frame_idx: 0, width: 1, height: 1, rgba: vec![255; 4], fill_ratio: 1.0,
+            raw_rgb: None, frame_idx: 0, width: 1, height: 1, rgba: vec![255; 4], fill_ratio: 1.0,
             stamps: None, lines: 1, deint_rows: None,
         }));
         let drawing = shared.latest_frame().unwrap();

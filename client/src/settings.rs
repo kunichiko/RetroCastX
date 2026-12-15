@@ -261,6 +261,7 @@ pub struct Settings {
     /// R/G/B 独立に掛かる(劣化も3経路で独立に起きているため)。
     /// 既定値の根拠は default_dot_a() を参照。
     pub dot_a_milli: u32,
+    pub dots: BTreeMap<(String, Port, u32), DotSettings>,
     /// インターレース時の残光。1.0=前フィールドの行をそのまま残す(既定、チラつき無し)。
     /// 下げるとCRTの残光に近づくが、面全体がフィールドレートでちらつく。
     pub interlace_decay: f32,
@@ -567,6 +568,7 @@ impl Default for Settings {
             leds: Default::default(),
             filter: 2,
             dot_a_milli: default_dot_a(),
+            dots: BTreeMap::new(),
             interlace_decay: 1.0,
             crop_x: 0,
             crop_y: 0,
@@ -581,6 +583,31 @@ impl Default for Settings {
             window_w: 1160.0,
             window_h: 820.0,
         }
+    }
+}
+
+/// Profile and local settings share the same payload. Keep phase when disabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DotSettings {
+    pub enabled: bool,
+    pub phase: u32,
+    pub inverse: u32,
+}
+
+impl DotSettings {
+    pub fn parse(v: &str) -> Option<Self> {
+        let mut fields = v.split(',').map(str::trim);
+        let enabled = match fields.next()? { "0" => false, "1" => true, _ => return None };
+        let phase = fields.next()?.parse().ok()?;
+        let inverse = fields.next()?.parse().ok()?;
+        ((1..=4).contains(&phase) && inverse <= 900 && fields.next().is_none())
+            .then_some(Self { enabled, phase, inverse })
+    }
+}
+
+impl std::fmt::Display for DotSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{},{},{}", self.enabled as u8, self.phase, self.inverse)
     }
 }
 
@@ -691,6 +718,7 @@ impl Settings {
         let mut legacy_pll: BTreeMap<u32, [u32; 2]> = BTreeMap::new();
         // 端子ごとの音声を持つ前の設定(1系統 + S/PDIF を混ぜる)。読み終えてから移す
         let mut legacy_audio = LegacyAudio::default();
+        let mut separate_arcade_gains = false;
         let mut has_routes = false;
         let mut has_mask = false;
         let mut has_gains = false;
@@ -728,6 +756,7 @@ impl Settings {
                 "tune_phase" => { if let Ok(x) = v.parse::<u8>() { s.tune_phase = x.min(31) } }
                 // 古い版へ戻したときのために書き続けている。新しい版は input_port と
                 // port_profile.* を正とし、これは端子を持たない設定からの移行にだけ使う
+                "separate_arcade_gains" => separate_arcade_gains = v == "true",
                 "source_profile" => legacy_profile = Some(v.to_string()),
                 "input_port" => {
                     if let Some(p) = Port::from_key(v) {
@@ -895,6 +924,14 @@ impl Settings {
                     }
                 }
                 "filter" => { if let Ok(x) = v.parse::<u32>() { s.filter = x.min(2) } }
+                k if k.starts_with("dots@") => {
+                    let Some((owner, pll)) = k[5..].rsplit_once('.') else { continue };
+                    let Some((key, port)) = owner.rsplit_once('.') else { continue };
+                    if let (Some(port), Ok(pll), Some(d)) =
+                        (Port::from_key(port), pll.parse(), DotSettings::parse(v)) {
+                        s.dots.insert((key.to_string(), port, pll), d);
+                    }
+                }
                 "dot_a_milli" => { if let Ok(x) = v.parse::<u32>() { s.dot_a_milli = x.min(900) } }
                 "interlace_decay" => {
                     if let Ok(x) = v.parse::<f32>() { s.interlace_decay = x.clamp(0.0, 1.0) }
@@ -983,7 +1020,27 @@ impl Settings {
         let untouched = Self::default().mon;
         s.mon_bands.retain(|_, m| *m != untouched);
         s.migrate_merged_profiles();
+        if !separate_arcade_gains && s.reg_overrides.keys().any(|(_, k)| profiles::GAIN_KEYS.contains(k)) {
+            s.migrate_arcade_gains(&crate::userprof::load_all());
+        }
         s
+    }
+
+    fn migrate_arcade_gains(&mut self, users: &[crate::userprof::UserProfile]) {
+        for port in [Port::Rgb21, Port::Rgb15] {
+            let base = profiles::regs_profile(port, profiles::by_key(profiles::ARCADE)).unwrap();
+            // 旧版の自作機種は作成した端子だけで選べた。その端子の調整を引き継ぐ。
+            let machines = users.iter().filter(|u| u.port == port && u.base == profiles::ARCADE)
+                .map(|u| u.key.as_str()).chain(std::iter::once(profiles::ARCADE));
+            for machine in machines {
+                let owner = profiles::arcade_gain_owner(port, machine);
+                for key in profiles::GAIN_KEYS {
+                    if let Some(&value) = self.reg_overrides.get(&(base.key.into(), key)) {
+                        self.reg_overrides.entry((owner.clone(), key)).or_insert(value);
+                    }
+                }
+            }
+        }
     }
 
     /// 1つにまとめた機種の古いキーを新しいキーへ移す(`profiles::migrate_key`)。
@@ -1174,6 +1231,10 @@ impl Settings {
         for ((geo, khz), v) in &self.band_pll {
             body.push_str(&format!("bandpll@{geo}.{} = {},{}\n", key_to_str(*khz), v[0], v[1]));
         }
+        for ((key, port, pll), d) in &self.dots {
+            body.push_str(&format!("dots@{key}.{}.{pll} = {d}\n", port.key()));
+        }
+        body.push_str("separate_arcade_gains = true\n");
         for ((prof, key), v) in &self.reg_overrides {
             body.push_str(&format!("reg@{prof}.0x{key:04x} = {v}\n"));
         }
@@ -1300,6 +1361,10 @@ mod tests {
         s.port_profiles.insert(Port::Rgb15, "pc98".into());
         s.mon_bands.insert(("x68000".into(), 31), [0.9, -0.05, 0.95, 0.0]);
         s.mon_bands.insert(("vga".into(), 31), [0.95, 0.01, 1.0, 0.0]);
+        s.dots.insert(("u:msx.test".into(), Port::Rgb21, 1368), DotSettings::parse("1,3,120").unwrap());
+        s.dots.insert(("u:msx.test".into(), Port::Rgb15, 1368), DotSettings::parse("0,4,0").unwrap());
+        assert!(DotSettings::parse("1,5,0").is_none());
+        assert!(DotSettings::parse("0,2,901").is_none());
         s.band_pll.insert(("auto-rgb15".into(), 24), [848, 7]);
         // 帯域 × 垂直周波数のキーも残る(31kHz の 55Hz と 60Hz を別に持つ)
         let k55 = crate::geometry::band_fv_key(31, 55);
@@ -1318,6 +1383,7 @@ mod tests {
         assert_eq!(r.port_profiles.get(&Port::Rgb15).map(|s| s.as_str()), Some("pc98"));
         assert_eq!(r.mon_bands, s.mon_bands);
         assert_eq!(r.band_pll, s.band_pll);
+        assert_eq!(r.dots, s.dots);
     }
 
     /// ボードごとの端子と機種は、書いて読み直しても混ざらない
@@ -1373,12 +1439,25 @@ mod tests {
         assert!(!all("msx15"), "古いキーが残った");
     }
 
+    #[test]
+    fn legacy_arcade_gains_are_copied_once_per_port() {
+        let text = "reg@msx.0x005f = 52\nreg@arcade_csync.0x005f = 86\n";
+        let s = Settings::parse(text);
+        let gain = |port| (profiles::arcade_gain_owner(port, profiles::ARCADE), 0x005f);
+        assert_eq!(s.reg_overrides[&gain(Port::Rgb21)], 52);
+        assert_eq!(s.reg_overrides[&gain(Port::Rgb15)], 86);
+        let reset = Settings::parse(&format!("{text}separate_arcade_gains = true\n"));
+        assert!(!reset.reg_overrides.contains_key(&gain(Port::Rgb21)));
+    }
+
     /// 機種ごとの入力設定の変更は、書いて読み直しても残る
     #[test]
     fn reg_overrides_roundtrip() {
         let mut s = Settings::default();
         s.reg_overrides.insert(("x68000".into(), 0x0036), 0);
         s.reg_overrides.insert(("msx".into(), 0x0013), 61);
+        s.reg_overrides.insert((profiles::arcade_gain_owner(Port::Rgb21, "u:a"), 0x005f), 0x36);
+        s.reg_overrides.insert((profiles::arcade_gain_owner(Port::Rgb15, "u:a"), 0x005f), 0x58);
         let dir = std::env::temp_dir().join(format!("rcx-regs-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("viewer.conf");
@@ -1421,6 +1500,7 @@ mod tests {
         let r = Settings::parse(&text);
         assert_eq!(r.mon_bands, s.mon_bands);
         assert_eq!(r.band_pll, s.band_pll);
+        assert_eq!(r.dots, s.dots);
         // 旧形式(`mon.31` など)には垂直周波数付きを書かない(古い Viewer が読めない)
         let mut t = s.clone();
         t.mon_bands.insert(("x68000".into(), crate::geometry::band_fv_key(31, 55)),
