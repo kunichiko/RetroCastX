@@ -1793,8 +1793,7 @@ impl Session {
                     }
                 });
             if rot != self.rotate {
-                self.rotate = rot;
-                self.mark_settings_dirty();
+                self.set_rotation(rot);
             }
         });
         ui.horizontal(|ui| {

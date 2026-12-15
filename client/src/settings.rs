@@ -226,6 +226,7 @@ pub struct Settings {
     pub board_inputs: BTreeMap<[u8; 6], BoardInput>,
     /// 画面回転 0/1/2/3 = 時計回りに 0/90/180/270 度(縦画面のゲーム用)
     pub rotate: u32,
+    pub rotations: BTreeMap<String, u32>,
     /// 管面(表示領域)の縦横比 幅/高さ。0 なら有効映像の比をそのまま使う。
     /// 実際のCRTは「何ドットか」を知らず、偏向で決まった管面いっぱいに描く。
     /// ここを 4/3 にすれば 512x256 でも 768x512 でも同じ形で表示される。
@@ -539,6 +540,7 @@ impl Default for Settings {
             port_profiles: BTreeMap::new(),
             board_inputs: BTreeMap::new(),
             rotate: 0,
+            rotations: BTreeMap::new(),
             window: [0.22, 0.94, 0.07, 0.98],
             tube_time_based: true,
 
@@ -838,6 +840,11 @@ impl Settings {
                 "ntsc_comb3d" => s.ntsc_comb3d = v != "false",
                 "deint_mode" => {
                     if let Some(d) = crate::assembler::Deint::from_key(v) { s.deint_mode = d }
+                }
+                k if k.starts_with("rotate@") => {
+                    if let Ok(r @ 0..=3) = v.parse::<u32>() {
+                        s.rotations.insert(k[7..].to_string(), r);
+                    }
                 }
                 "rotate" => {
                     if let Ok(x) = v.parse::<u32>() {
@@ -1288,6 +1295,9 @@ impl Settings {
         for ((prof, key), v) in &self.reg_overrides {
             body.push_str(&format!("reg@{prof}.0x{key:04x} = {v}\n"));
         }
+        for (key, r) in &self.rotations {
+            body.push_str(&format!("rotate@{key} = {r}\n"));
+        }
         for (geo, p) in &self.palettes {
             body.push_str(&format!("palette@{geo} = {}\n", p.key()));
         }
@@ -1531,6 +1541,8 @@ mod tests {
     #[test]
     fn reg_overrides_roundtrip() {
         let mut s = Settings::default();
+        s.rotations.insert("arcade_truxton2".into(), 0);
+        s.rotations.insert("arcade_mahoudai".into(), 1);
         s.reg_overrides.insert(("x68000".into(), 0x0036), 0);
         s.reg_overrides.insert(("msx".into(), 0x0013), 61);
         s.reg_overrides.insert((profiles::arcade_gain_owner(Port::Rgb21, "u:a"), 0x005f), 0x36);
@@ -1542,6 +1554,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(text.contains("\nreg@x68000.0x0036 = 0\n"), "{text}");
+        assert_eq!(Settings::parse(&text).rotations, s.rotations);
         assert_eq!(Settings::parse(&text).reg_overrides, s.reg_overrides);
     }
 

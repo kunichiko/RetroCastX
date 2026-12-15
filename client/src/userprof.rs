@@ -41,6 +41,7 @@ pub struct UserProfile {
     pub port: Port,
     /// 水晶の候補と入力設定を借りる組み込みの機種。空なら汎用
     pub base: String,
+    pub rotation: Option<u32>,
     pub author: String,
     pub note: String,
     pub mon: BTreeMap<u32, [f32; 4]>,
@@ -59,7 +60,7 @@ impl UserProfile {
     }
 
     pub fn on_port(&self, port: Port) -> bool {
-        self.port == port || (self.base == profiles::ARCADE
+        self.port == port || (profiles::is_arcade(&self.base)
             && self.base_profile().is_some_and(|p| p.on_port(port)))
     }
 
@@ -71,6 +72,7 @@ impl UserProfile {
             label: stem.to_string(),
             port: Port::Rgb15,
             base: String::new(),
+            rotation: None,
             author: String::new(),
             note: String::new(),
             mon: BTreeMap::new(),
@@ -88,6 +90,8 @@ impl UserProfile {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
             match k {
+                "rotate" => u.rotation = v.parse::<u32>().ok()
+                    .filter(|d| matches!(d, 0 | 90 | 180 | 270)).map(|d| d / 90),
                 "name" if !v.is_empty() => u.label = v.to_string(),
                 "port" => {
                     if let Some(p) = Port::from_key(v) {
@@ -141,6 +145,9 @@ impl UserProfile {
         s.push_str(&format!("name = {}\n", self.label));
         s.push_str(&format!("port = {}\n", self.port.key()));
         s.push_str(&format!("base = {}\n", self.base));
+        if let Some(r) = self.rotation {
+            s.push_str(&format!("rotate = {}\n", r * 90));
+        }
         s.push_str(&format!("author = {}\n", self.author));
         s.push_str(&format!("note = {}\n", self.note));
         if let Some(p) = self.palette {
@@ -357,6 +364,7 @@ mod tests {
             label: "FM-TOWNS".into(),
             port: Port::Rgb15,
             base: String::new(),
+            rotation: None,
             author: "tester".into(),
             note: "31kHz の 640x480 で合わせた".into(),
             mon: BTreeMap::new(),
