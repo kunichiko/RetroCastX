@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1290" width="1600" height="1290" font-family="'Hiragino Sans','Noto Sans JP','Yu Gothic',Meiryo,sans-serif">
+<title>入力4 デジタルRGB ケーブルのピン配置</title>
+<rect x="0.0" y="0.0" width="1600.0" height="1290.0" fill="#fff" stroke="none" stroke-width="0" rx="0"/>
+<text x="60.0" y="72.0" font-size="40" fill="#1d232a" font-weight="700" text-anchor="start">入力4 デジタルRGB ケーブルのピン配置</text>
+<text x="60.0" y="110.0" font-size="22" fill="#56606b" font-weight="400" text-anchor="start">RetroCastX v1.0 以降の基板 J6 ／ 2×5 ボックスヘッダ（2.54mmピッチ、10芯フラットケーブル用）</text>
+<text x="60.0" y="172.0" font-size="26" fill="#1d232a" font-weight="700" text-anchor="start">① 基板側（J6）を上から見た図</text>
+<text x="840.0" y="172.0" font-size="26" fill="#1d232a" font-weight="700" text-anchor="start">② ケーブル側ソケットの差し込み面を見た図</text>
+<path d="M60 214H740" stroke="#1e6b45" stroke-width="5"/>
+<text x="60.0" y="204.0" font-size="19" fill="#1e6b45" font-weight="400" text-anchor="start">基板の端</text>
+<text x="400.0" y="246.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="middle">▼ 切り欠き</text>
+<text x="1180.0" y="246.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="middle">▼ 突起（凸）</text>
+<rect x="115.8" y="262.2" width="568.4" height="243.6" fill="#2b3036" stroke="none" stroke-width="0" rx="6"/>
+<rect x="131.8" y="278.2" width="536.4" height="211.6" fill="#e4e7eb" stroke="none" stroke-width="0" rx="3"/>
+<rect x="337.0" y="261.2" width="126.0" height="19.0" fill="#e4e7eb" stroke="none" stroke-width="0" rx="0"/>
+<rect x="511.2" y="317.4" width="62" height="62" rx="5" fill="#4a5058" stroke="#fff" stroke-width="2"/>
+<text x="542.2" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">1</text>
+<text x="542.2" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<circle cx="542.2" cy="419.6" r="32" fill="#d62f2f" stroke="#fff" stroke-width="2"/>
+<text x="542.2" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">2</text>
+<text x="542.2" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">R</text>
+<circle cx="471.1" cy="348.4" r="32" fill="#1e8a3c" stroke="#fff" stroke-width="2"/>
+<text x="471.1" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">3</text>
+<text x="471.1" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">G</text>
+<circle cx="471.1" cy="419.6" r="32" fill="#4a5058" stroke="#fff" stroke-width="2"/>
+<text x="471.1" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">4</text>
+<text x="471.1" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<circle cx="400.0" cy="348.4" r="32" fill="#2360d0" stroke="#fff" stroke-width="2"/>
+<text x="400.0" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">5</text>
+<text x="400.0" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">B</text>
+<circle cx="400.0" cy="419.6" r="32" fill="#b87400" stroke="#fff" stroke-width="2"/>
+<text x="400.0" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">6</text>
+<text x="400.0" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">I</text>
+<circle cx="328.9" cy="348.4" r="32" fill="#4a5058" stroke="#fff" stroke-width="2"/>
+<text x="328.9" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">7</text>
+<text x="328.9" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<circle cx="328.9" cy="419.6" r="32" fill="#7a3fb5" stroke="#fff" stroke-width="2"/>
+<text x="328.9" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">8</text>
+<text x="328.9" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">HS</text>
+<circle cx="257.8" cy="348.4" r="32" fill="#00798a" stroke="#fff" stroke-width="2"/>
+<text x="257.8" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">9</text>
+<text x="257.8" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">VS</text>
+<circle cx="257.8" cy="419.6" r="32" fill="#4a5058" stroke="#fff" stroke-width="2"/>
+<text x="257.8" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">10</text>
+<text x="257.8" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<path d="M692.2 348.4 l24 -15 v30 z" fill="#d62f2f"/>
+<text x="722.2" y="356.4" font-size="22" fill="#d62f2f" font-weight="700" text-anchor="start">1番</text>
+<rect x="1118.4" y="258.2" width="123.2" height="24.0" fill="#2b3036" stroke="none" stroke-width="0" rx="4"/>
+<rect x="917.8" y="278.2" width="524.4" height="211.6" fill="#2b3036" stroke="none" stroke-width="0" rx="6"/>
+<rect x="1006.8" y="317.4" width="62" height="62" rx="5" fill="#4a5058" stroke="#fff" stroke-width="2"/>
+<text x="1037.8" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">1</text>
+<text x="1037.8" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<circle cx="1037.8" cy="419.6" r="32" fill="#d62f2f" stroke="#fff" stroke-width="2"/>
+<text x="1037.8" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">2</text>
+<text x="1037.8" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">R</text>
+<circle cx="1108.9" cy="348.4" r="32" fill="#1e8a3c" stroke="#fff" stroke-width="2"/>
+<text x="1108.9" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">3</text>
+<text x="1108.9" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">G</text>
+<circle cx="1108.9" cy="419.6" r="32" fill="#4a5058" stroke="#fff" stroke-width="2"/>
+<text x="1108.9" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">4</text>
+<text x="1108.9" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<circle cx="1180.0" cy="348.4" r="32" fill="#2360d0" stroke="#fff" stroke-width="2"/>
+<text x="1180.0" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">5</text>
+<text x="1180.0" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">B</text>
+<circle cx="1180.0" cy="419.6" r="32" fill="#b87400" stroke="#fff" stroke-width="2"/>
+<text x="1180.0" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">6</text>
+<text x="1180.0" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">I</text>
+<circle cx="1251.1" cy="348.4" r="32" fill="#4a5058" stroke="#fff" stroke-width="2"/>
+<text x="1251.1" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">7</text>
+<text x="1251.1" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<circle cx="1251.1" cy="419.6" r="32" fill="#7a3fb5" stroke="#fff" stroke-width="2"/>
+<text x="1251.1" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">8</text>
+<text x="1251.1" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">HS</text>
+<circle cx="1322.2" cy="348.4" r="32" fill="#00798a" stroke="#fff" stroke-width="2"/>
+<text x="1322.2" y="343.4" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">9</text>
+<text x="1322.2" y="366.4" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">VS</text>
+<circle cx="1322.2" cy="419.6" r="32" fill="#4a5058" stroke="#fff" stroke-width="2"/>
+<text x="1322.2" y="414.6" font-size="17" fill="#fff" font-weight="400" text-anchor="middle">10</text>
+<text x="1322.2" y="437.6" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<path d="M909.8 348.4 l-24 -15 v30 z" fill="#d62f2f"/>
+<text x="879.8" y="356.4" font-size="22" fill="#d62f2f" font-weight="700" text-anchor="end">1番</text>
+<text x="400.0" y="542.0" font-size="22" fill="#1d232a" font-weight="700" text-anchor="middle">切り欠きを上にすると、1番ピンは右上</text>
+<text x="1180.0" y="542.0" font-size="22" fill="#1d232a" font-weight="700" text-anchor="middle">突起を上にすると、1番ピンは左上（①と左右が逆）</text>
+<path d="M60 576H1540" stroke="#d4d9df" stroke-width="2"/>
+<text x="60.0" y="622.0" font-size="26" fill="#1d232a" font-weight="700" text-anchor="start">③ フラットケーブルの線の順番と信号</text>
+<text x="60.0" y="654.0" font-size="21" fill="#56606b" font-weight="400" text-anchor="start">赤い線（1番）から数えた順番が、そのままピン番号になる</text>
+<text x="660.0" y="654.0" font-size="20" fill="#56606b" font-weight="400" text-anchor="middle">ピン</text>
+<text x="770.0" y="654.0" font-size="20" fill="#56606b" font-weight="400" text-anchor="middle">信号</text>
+<text x="850.0" y="654.0" font-size="20" fill="#56606b" font-weight="400" text-anchor="start">つなぐもの（パソコン側）</text>
+<rect x="610.0" y="676.0" width="930.0" height="42.0" fill="#f0f2f4" stroke="none" stroke-width="0" rx="0"/>
+<rect x="60.0" y="677.0" width="520.0" height="40.0" fill="#d62f2f" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="705.0" font-size="20" fill="#fff" font-weight="700" text-anchor="start">1本目（赤い線）</text>
+<text x="660.0" y="705.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">1</text>
+<rect x="725.0" y="681.0" width="90.0" height="32.0" fill="#4a5058" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="705.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<text x="850.0" y="705.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">グランド</text>
+<rect x="60.0" y="719.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="747.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">2本目</text>
+<text x="660.0" y="747.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">2</text>
+<rect x="725.0" y="723.0" width="90.0" height="32.0" fill="#d62f2f" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="747.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">R</text>
+<text x="850.0" y="747.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">赤 (Red)</text>
+<rect x="60.0" y="761.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="789.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">3本目</text>
+<text x="660.0" y="789.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">3</text>
+<rect x="725.0" y="765.0" width="90.0" height="32.0" fill="#1e8a3c" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="789.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">G</text>
+<text x="850.0" y="789.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">緑 (Green)</text>
+<rect x="610.0" y="802.0" width="930.0" height="42.0" fill="#f0f2f4" stroke="none" stroke-width="0" rx="0"/>
+<rect x="60.0" y="803.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="831.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">4本目</text>
+<text x="660.0" y="831.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">4</text>
+<rect x="725.0" y="807.0" width="90.0" height="32.0" fill="#4a5058" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="831.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<text x="850.0" y="831.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">グランド</text>
+<rect x="60.0" y="845.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="873.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">5本目</text>
+<text x="660.0" y="873.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">5</text>
+<rect x="725.0" y="849.0" width="90.0" height="32.0" fill="#2360d0" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="873.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">B</text>
+<text x="850.0" y="873.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">青 (Blue)</text>
+<rect x="60.0" y="887.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="915.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">6本目</text>
+<text x="660.0" y="915.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">6</text>
+<rect x="725.0" y="891.0" width="90.0" height="32.0" fill="#b87400" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="915.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">I</text>
+<text x="850.0" y="915.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">輝度 (Intensity)。8色の機種では未接続でよい</text>
+<rect x="610.0" y="928.0" width="930.0" height="42.0" fill="#f0f2f4" stroke="none" stroke-width="0" rx="0"/>
+<rect x="60.0" y="929.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="957.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">7本目</text>
+<text x="660.0" y="957.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">7</text>
+<rect x="725.0" y="933.0" width="90.0" height="32.0" fill="#4a5058" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="957.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<text x="850.0" y="957.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">グランド</text>
+<rect x="60.0" y="971.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="999.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">8本目</text>
+<text x="660.0" y="999.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">8</text>
+<rect x="725.0" y="975.0" width="90.0" height="32.0" fill="#7a3fb5" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="999.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">HS</text>
+<text x="850.0" y="999.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">水平同期 (HSYNC)</text>
+<rect x="60.0" y="1013.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="1041.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">9本目</text>
+<text x="660.0" y="1041.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">9</text>
+<rect x="725.0" y="1017.0" width="90.0" height="32.0" fill="#00798a" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="1041.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">VS</text>
+<text x="850.0" y="1041.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">垂直同期 (VSYNC)</text>
+<rect x="610.0" y="1054.0" width="930.0" height="42.0" fill="#f0f2f4" stroke="none" stroke-width="0" rx="0"/>
+<rect x="60.0" y="1055.0" width="520.0" height="40.0" fill="#c3c9d0" stroke="none" stroke-width="0" rx="8"/>
+<text x="80.0" y="1083.0" font-size="20" fill="#1d232a" font-weight="400" text-anchor="start">10本目</text>
+<text x="660.0" y="1083.0" font-size="23" fill="#1d232a" font-weight="700" text-anchor="middle">10</text>
+<rect x="725.0" y="1059.0" width="90.0" height="32.0" fill="#4a5058" stroke="none" stroke-width="0" rx="6"/>
+<text x="770.0" y="1083.0" font-size="21" fill="#fff" font-weight="700" text-anchor="middle">GND</text>
+<text x="850.0" y="1083.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">グランド</text>
+<rect x="60.0" y="1122.0" width="1480.0" height="134.0" fill="#fff8e8" stroke="#e0b040" stroke-width="2" rx="10"/>
+<text x="84.0" y="1160.0" font-size="22" fill="#8a5a00" font-weight="700" text-anchor="start">注意</text>
+<text x="160.0" y="1160.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">・信号は TTL（0〜5V）のまま入れてよい。5.5V を超える電圧は入れない。</text>
+<text x="160.0" y="1195.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">・パソコン側のコネクタに電源（+12V など）の端子があるときは、どこにもつながない。</text>
+<text x="160.0" y="1230.0" font-size="21" fill="#1d232a" font-weight="400" text-anchor="start">・GND（1・4・7・10番）は4本ともパソコン側の GND につなぐ。音声の線は無い。</text>
+</svg>
