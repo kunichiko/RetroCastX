@@ -7,6 +7,7 @@
 
     .venv/bin/python retrocastx_drgb_gen.py --build                    # CGA
     .venv/bin/python retrocastx_drgb_gen.py --build --mode pc6001mk2sr
+    .venv/bin/python retrocastx_drgb_gen.py --build --mode pc6001mk2sr_320    # 320ドット
     openFPGALoader -b colorlight-i5 -c ch347_jtag build/drgb_gen_ibmcga/gateware/drgb_gen_ibmcga.bit
 
 ★**入力4(J6)からは出せない。** J6 と FPGA の間の SN74LVC2G17 は入力専用で、
@@ -45,10 +46,16 @@ _COMMON = dict(vtotal=262, hactive=640, vactive=200, vstart=30, vs_width=3)
 MODES = {
     "ibmcga":      (dict(htotal=912, hs_width=64, hstart=136, **_COMMON), False),
     "pc6001mk2sr": (dict(htotal=910, hs_width=68, hstart=150, **_COMMON), True),
+    # 320ドット表示。クロックも1ラインのドット数も半分で、fH は 640 ドットと同じ
+    "pc6001mk2sr_320": (dict(_COMMON, htotal=455, hactive=320, hs_width=34, hstart=75), True),
     "pc8801_15k":  (dict(htotal=912, hs_width=64, hstart=140, **_COMMON), True),
     "invaders":    (dict(htotal=320, vtotal=262, hactive=256, vactive=224, hstart=48,
                          vstart=26, hs_width=16, vs_width=4, vs_lead=16), True),
 }
+
+
+# ここに無いモードは DOT_HZ
+MODE_HZ = {"invaders": INVADERS_HZ, "pc6001mk2sr_320": DOT_HZ / 2}
 
 
 class DigitalRgbGen(Module):
@@ -224,9 +231,9 @@ def build_top(mode, drive=4, sync="sep"):
                 self.submodules.pll2 = pll2 = ECP5PLL()
                 self.comb += pll2.reset.eq(~pll.locked)
                 pll2.register_clkin(self.cd_mid.clk, 24e6)
-                pll2.create_clkout(self.cd_sys, INVADERS_HZ, margin=1e-6)
+                pll2.create_clkout(self.cd_sys, MODE_HZ[mode], margin=1e-6)
             else:
-                pll.create_clkout(self.cd_sys, DOT_HZ, margin=1e-6)
+                pll.create_clkout(self.cd_sys, MODE_HZ.get(mode, DOT_HZ), margin=1e-6)
             self.submodules.src = DigitalRgbSource(
                 platform.request("drgb_out"), geometry, neg_sync, sync)
             beat = Signal(24)

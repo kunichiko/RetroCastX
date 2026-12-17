@@ -60,6 +60,7 @@ FPGA の内蔵プルアップで受けるので抵抗は要らない(光ると L
 ```sh
 .venv/bin/python retrocastx_drgb_gen.py --build                     # IBM CGA(正極性の同期)
 .venv/bin/python retrocastx_drgb_gen.py --build --mode pc6001mk2sr  # PC-6001mkIISR(負極性)
+.venv/bin/python retrocastx_drgb_gen.py --build --mode pc6001mk2sr_320  # 同、320ドット表示(htotal 455)
 .venv/bin/python retrocastx_drgb_gen.py --build --mode invaders --sync xor  # 複合同期(or も可)
 ```
 
