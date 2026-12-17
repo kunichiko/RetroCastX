@@ -52,8 +52,8 @@ class DigitalRgbCapture(Module):
     1画素4bit、1語(32bit)に8画素(下位ニブルが先 = RGBI4 の並びそのまま)。
     送出部は語をそのまま LINE のペイロードに載せる。
     width 2048 × 4面 = 1024語 × 32bit(EBR 2個)。
-    ★**8画素に満たないラインの末尾は書かない**(htotal が8の倍数でないとき、
-      最後の数ドット = 前ポーチは前のラインの内容のまま)。
+    htotal が8の倍数でないときは最後の語の端数も書き、残りは黒にする(送出部は
+    8の倍数へ切り上げて送る)。
 
     ## 行の位置
 
@@ -376,12 +376,19 @@ class DigitalRgbCapture(Module):
         wface = Signal(nface_bits)
         pack = Signal(32)
         word = Signal(32)
-        self.comb += word.eq(Cat(pack[4:], color_d))
+        # ★**ドットごとに語を書き直す。** 8ドット揃うのを待つと、htotal が8で割り
+        #   切れない機種(910)でラインの最後の端数が書かれず、前の設定で取り込んだ
+        #   古い絵が送られる(2026-12-17)。語の先頭で pack を空にするので、まだ来て
+        #   いないドットは黒になる
+        for k in range(8):
+            self.comb += word[4*k:4*k + 4].eq(
+                Mux(dotn[:3] == k, color_d,
+                    Mux(dotn[:3] == 0, 0, pack[4*k:4*k + 4])))
         self.sync += If(dot, pack.eq(word))
         self.comb += [
             wr.adr.eq(Cat(dotn[3:3 + entry_bits], wface)),
             wr.dat_w.eq(word),
-            wr.we.eq(dot & (dotn[:3] == 7) & (dotn < width)),
+            wr.we.eq(dot & (dotn < width)),
             rd.adr.eq(Cat(self.rd_word, self.rd_face)),
             self.rd_data.eq(Cat(rd.dat_r, C(0, 32))),
         ]

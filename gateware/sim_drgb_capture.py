@@ -40,7 +40,8 @@ AUD_PERIOD = 366          # 3.66 サンプル/ドット(実機 45/14.318 = 3.14 
 LINE_SYS = G["htotal"] * AUD_PERIOD // SYS_PERIOD
 FRAME_SYS = LINE_SYS * G["vtotal"]
 AVG_LOG2 = 4
-W = 64                    # ラインバッファの幅(htotal 52 → 56 画素を送る)
+SENT = (G["htotal"] + 7) // 8 * 8      # 送る画素数(8の倍数へ切り上げ = 56)
+W = 64                    # ラインバッファの幅
 H = 64
 
 
@@ -64,7 +65,8 @@ class Pads(Module):
 # ---------------- 1. 取り込み単体 ----------------
 
 class CapDUT(Module):
-    def __init__(self, phase=16, neg_sync=True, sync="sep", noise=False, geo=G):
+    def __init__(self, phase=16, neg_sync=True, sync="sep", noise=False, geo=G,
+                 stale=False):
         self.submodules.pads = out = Pads()
         pads = out
         if noise:
@@ -89,6 +91,15 @@ class CapDUT(Module):
             meas_clks=FRAME_SYS * 2, frame_timeout=FRAME_SYS * 4,
             avg_log2=AVG_LOG2, pol_clks=FRAME_SYS + 7, vs_lost_log2=5)
         self.comb += [cap.cfg_htotal.eq(G["htotal"]), cap.cfg_phase.eq(phase)]
+        if stale:
+            # 初めは大きい htotal で取り込み、ラインバッファの末尾まで縞で埋めてから
+            # 本来の値にする(Viewer が端子と機種を選ぶときと同じ順)。
+            # ★**絵のある行の途中で切り替える。** 4面のどれも黒い行で上書きされた
+            #   後に切り替えると、古い絵が残らず、直す前のコードでも通ってしまう
+            n = FRAME_SYS * 3 + FRAME_SYS // 2
+            t = Signal(max=n + 1)
+            self.sync += If(t != n, t.eq(t + 1))
+            self.comb += If(t != n, cap.cfg_htotal.eq(W))
 
 
 def run_capture(phase=16, frames=5, neg_sync=True, **kw):
@@ -139,13 +150,14 @@ def check_lines(lines, label, shift=0):
     bad = []
     for y in range(G["vtotal"]):
         got = lines[(f, 2 * y)]
-        # 8画素に満たない末尾(htotal 52 → 48〜51)は書かないので比べない
-        for x in range(G["htotal"] // 8 * 8):
+        # 送る画素を全部比べる。8画素に満たない末尾(48〜51)も、切り上げた
+        # ぶん(52〜55、黒)も
+        for x in range(SENT):
             want = expect(x, (y + shift) % G["vtotal"])
             if got[x] != want:
                 bad.append((y, x, got[x], want))
     assert not bad, f"{label}: {len(bad)} 画素が違う 例 {bad[:6]}"
-    print(f"{label}: フレーム {f} の {G['vtotal']} 行 × {G['htotal'] // 8 * 8} ドットが一致")
+    print(f"{label}: フレーム {f} の {G['vtotal']} 行 × {SENT} ドットが一致")
 
 
 def check_noisy(lines, label, shift=0):
@@ -159,9 +171,9 @@ def check_noisy(lines, label, shift=0):
         got = lines[(f, 2 * y)]
         yy = (y + shift) % G["vtotal"]
         near = all(got[x] in [expect(x + d, yy) for d in range(-2, 3)]
-                   for x in range(2, G["htotal"] // 8 * 8 - 2))
+                   for x in range(2, SENT - 2))
         assert near, f"{label}: 行 {y} が別のラインの中身 {got}"
-        if any(got[x] != expect(x, yy) for x in range(G["htotal"] // 8 * 8)):
+        if any(got[x] != expect(x, yy) for x in range(SENT)):
             moved.append(y)
     assert len(moved) <= G["vtotal"] // 4, f"{label}: ずれたラインが多い {moved}"
     print(f"{label}: 全行が正しい位置。横にずれた行 {moved}")
@@ -253,7 +265,7 @@ def run_stream(frames=5):
 
 
 def check_stream(grams):
-    sent_px = (G["htotal"] + 7) // 8 * 8
+    sent_px = SENT
     lines = {}
     modes = []
     for g in grams:
@@ -274,7 +286,7 @@ def check_stream(grams):
     for y in range(G["vtotal"]):
         got = lines.get((f, 2 * y))
         assert got is not None, f"送出: フレーム {f} の行 {2 * y} が無い"
-        for x in range(G["htotal"] // 8 * 8):
+        for x in range(SENT):
             if got[x] != expect(x, y):
                 bad.append((y, x, got[x], expect(x, y)))
     assert not bad, f"送出: {len(bad)} 画素が違う 例 {bad[:6]}"
@@ -311,6 +323,12 @@ def main():
     lines, res = run_capture(neg_sync=False)
     assert res["stat_pol"] == 0b00, f"極性 {res['stat_pol']:#x}(期待 0 = HS/VS とも正極性)"
     check_lines(lines, "取り込み(正極性)")
+
+    # ★8で割り切れない htotal の末尾に、前の設定で取り込んだ絵が残らないこと。
+    #   以前は8ドット揃ったときしか書かず、910 ドットの機種で右端の6ドットに古い縞が
+    #   残って、Viewer の解像度が 640 でなく 760 と出た(2026-12-17)
+    lines, res = run_capture(frames=7, stale=True)
+    check_lines(lines, "取り込み(前の設定の絵が残っている)")
 
     # 短いひげが乗っても同じ絵になること
     lines, res = run_capture(noise=True)
