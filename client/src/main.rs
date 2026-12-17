@@ -2708,9 +2708,13 @@ impl Session {
             let cur = self.source_profile.clone();
             let mut opts: Vec<(String, String, String)> = Vec::new(); // (key, 表示, ホバー)
             if port.has_generic() {
-                opts.push((String::new(), "汎用".into(),
-                           "機種を決めずに、知っている全部の機種の水晶で探す。\n\
-                            一覧に無い機種を繋いだときに。スキャンは遅くなる".into()));
+                opts.push((String::new(), "汎用".into(), if port.uses_tvp() {
+                    "機種を決めずに、知っている全部の機種の水晶で探す。\n\
+                     一覧に無い機種を繋いだときに。スキャンは遅くなる"
+                } else {
+                    "機種を決めずに、デジタルRGB の機種の水晶で探す。一覧に無い機種は、\n\
+                     「同期の調整」のドットクロックに水晶の周波数を入れて合わせる"
+                }.into()));
             }
             for p in port.profiles() {
                 // 基板別の機種は「アーケード」の一覧にまとめる。入力4 にはその一覧が無い
@@ -5230,9 +5234,14 @@ impl Session {
             let fh = self.shared.mode.lock().unwrap().as_ref()
                 .map_or(0.0, |m| m.hfreq_mhz_x1000 as f64 / 1000.0);
             let vt = self.mode_vtotal();
-            self.base_profile()
-                .and_then(|p| profiles::best_vt(p, fh, vt))
-                .map(|c| [c.pll_divide as u32, 16])
+            match self.base_profile() {
+                Some(p) => profiles::best_vt(p, fh, vt),
+                // デジタルRGB の汎用は、前の機種の PLL を持ち越すと倍率が大きく
+                // 外れる(320 と 912 など)ので、水晶から出せるならそこから始める
+                None if !self.input_port.uses_tvp() =>
+                    profiles::best_generic_vt(self.input_port, fh, vt).map(|(_, c)| c),
+                None => None,
+            }.map(|c| [c.pll_divide as u32, 16])
         };
         let saved = lookup_with_band(&self.band_pll, &geo, key)
             .or(self.preset_for(&geo, key).1)
@@ -5392,7 +5401,7 @@ impl Session {
         // 公称からずれていても表で htotal が決まる(`profiles::table_match`)
         let vt = self.mode_vtotal();
         let p = self.base_profile()
-            .or_else(|| profiles::best_over_all_vt(fh_hz, vt).map(|(p, _)| p));
+            .or_else(|| profiles::best_generic_vt(self.input_port, fh_hz, vt).map(|(p, _)| p));
         p.map(|p| profiles::scan_candidates_vt(p, fh_hz, vt))
             .unwrap_or_default()
     }
@@ -5469,8 +5478,14 @@ impl Session {
         }
         let mut cands = self.scan_candidates();
         if cands.is_empty() {
-            self.auto_done =
-                Some("この fH を説明できる候補がありません。フルスキャンを使ってください".into());
+            // デジタルRGB のフルスキャンは確かめていないので勧めない(2304 から始めるので、
+            // 24kHz 以上では1ドットに1回も読めない)
+            self.auto_done = Some(if self.input_port.uses_tvp() {
+                "この fH を説明できる候補がありません。フルスキャンを使ってください"
+            } else {
+                "知っている機種の水晶では説明できない信号です。\
+                 「同期の調整」のドットクロックに、水晶の周波数を入れて合わせてください"
+            }.into());
             return;
         }
         // htotal の降順に並べ替える。これが測る順番(=降りる順番)
@@ -6455,7 +6470,7 @@ impl Session {
             let vt = self.mode_vtotal();
             let pick = match self.base_profile() {
                 Some(p) => profiles::best_vt(p, fh_hz, vt).map(|c| (p.label, c)),
-                None => profiles::best_over_all_vt(fh_hz, vt).map(|(p, c)| (p.label, c)),
+                None => profiles::best_generic_vt(self.input_port, fh_hz, vt).map(|(p, c)| (p.label, c)),
             };
             match pick {
                 Some((label, c)) => {
