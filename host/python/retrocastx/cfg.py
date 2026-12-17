@@ -116,7 +116,7 @@ KNOWN = [
     (0x0072, "drgb_lines",  "デジタルRGB: VS間のHS本数=vtotal(RO)"),
     (0x0073, "drgb_hlen",   "デジタルRGB: 1ラインのsysクロック数(256ライン平均)(RO)"),
     (0x0074, "drgb_level",  "デジタルRGB: 生レベル bit0..5={r,g,b,i,hs,vs}(RO)"),
-    (0x0075, "drgb_pol",    "デジタルRGB: 極性の実測 bit0=HS負 bit1=VS負(RO)"),
+    (0x0075, "drgb_pol",    "デジタルRGB: 極性の実測 bit0=HS負 bit1=VS負 bit2=複合同期(RO)"),
     (0x0090, "kled_count",  "小亀基板のLEDの個数(1〜8)"),
     (0x0093, "kled_bright", "小亀LEDの明るさ(0〜255)"),
     (0x0094, "stat_bright", "状態LEDの明るさ(0〜255)"),

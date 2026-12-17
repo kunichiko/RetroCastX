@@ -4,9 +4,8 @@
 HSYNC からドットを作り直してラインバッファに書き、送出部(RetroCastXStreamer)へ
 渡す。極性・fH・fV などの測定もここで行う(CONFIG 0x70〜0x75)。
 
-★**実機では未確認。** デジタルRGB を出す機種も、ループバックの配線
-  (`docs/TODO.md` §0b)もまだ無い状態で、シミュレーション
-  (`sim_drgb_capture.py`)だけで書いた。
+★**本物の PC では未確認。** 2枚目の基板を信号源にした試験
+  (`retrocastx_drgb_gen.py`、`docs/TODO.md` §0b)では映った(2026-12-17)。
 
 ## 送り方(`docs/protocol-v0.md`)
 
@@ -68,6 +67,29 @@ class DigitalRgbCapture(Module):
     ごく一部なので、約20ms の窓で Low の時間が半分未満なら正極性)。
     `pol` を外から渡したときはそちらを使う(シミュレーション用)。
 
+    ## 短いノイズ
+
+    HS/VS は **4サンプル(89ns)続けて同じ値になったときだけ**変わったとみなす。
+    色4本が一斉に切り替わるときに幅1サンプルのひげが乗り、ライン数が数えられなく
+    なることがあった(2026-12-17、`docs/TODO.md` §0b)。色も同じだけ遅らせるので、
+    ドットの位置は変わらない。
+
+    ## 複合同期(HS の線に HSYNC と VSYNC が混ざって来る機種)
+
+    VS の線が 1024 ライン動かなければ、自動で HS の線から VSYNC を取り出す。
+    **アクティブが 1/4 ラインより長く続いたら VSYNC の中**、それより短いパルスが
+    1つ終わったら VSYNC の外。OR 型(VSYNC の間ずっとアクティブ)でも XOR 型
+    (VSYNC の間は波形が反転する)でも同じ判定で取れる。
+
+    VSYNC の間は HS の縁が消えたり(OR)、HS の幅だけずれたり(XOR)する。そこで
+    ラインの始まりは**平均のライン長から予想した位置の縁だけ**を採り、来なければ
+    予想位置で1本数える(はずみ車)。これは VS が別の機種でも同じに働く。
+    予想位置の縁が 32 ライン続けて来なければ予想を捨て、どの縁も採るところから
+    やり直す。
+
+    ★**VSYNC と気づくのは始まりから 1/4 ライン後。** VS が別の線で来るときと、
+      行の数え始めが1ライン違うことがある(管面の V 位置で合わせる)。
+
     ## 診断(CONFIG 0x70〜0x75 で読む)
 
     stat_fh / stat_fv / stat_lines / stat_hlen / stat_level / stat_pol。
@@ -78,7 +100,7 @@ class DigitalRgbCapture(Module):
 
     def __init__(self, pads, pol=None, width=2048, height=2048, nface=4, fifo_depth=2,
                  sys_clk_freq=45e6, meas_clks=None, frame_timeout=None,
-                 avg_log2=8, pol_clks=None):
+                 avg_log2=8, vs_lost_log2=10, pol_clks=None):
         # avg_log2: ライン長を平均する本数(2のべき乗の指数)。実機は 8(256本)。
         #   シミュレーションでは小さくして、平均が確定するまでの時間を縮める
         assert width % 8 == 0 and (width & (width - 1)) == 0, "width は2のべき乗"
@@ -132,7 +154,7 @@ class DigitalRgbCapture(Module):
         self.stat_lines = self.meas_vtotal    # 0x72 VS 間のライン数
         self.stat_hlen = Signal(16)           # 0x73 1ラインの sys クロック数(平均)
         self.stat_level = Signal(8)           # 0x74 いまの生レベル {vs,hs,i,b,g,r}
-        self.stat_pol = Signal(8)             # 0x75 bit0=HS 負極性 bit1=VS 負極性
+        self.stat_pol = Signal(8)             # 0x75 bit0=HS 負 bit1=VS 負 bit2=複合同期
 
         # # #
 
@@ -143,30 +165,53 @@ class DigitalRgbCapture(Module):
         self.comb += self.stat_level.eq(s2)
 
         # --- 極性を測る ---
+        pol_meas = Signal(2)
         if pol is None:
             pol_cnt = Signal(max=pol_clks + 1)
             hs_low = Signal(max=pol_clks + 1)
             vs_low = Signal(max=pol_clks + 1)
             self.sync += If(pol_cnt == pol_clks - 1,
                 pol_cnt.eq(0),
-                self.stat_pol.eq(Cat(hs_low < (pol_clks >> 1),
-                                     vs_low < (pol_clks >> 1), C(0, 6))),
+                pol_meas.eq(Cat(hs_low < (pol_clks >> 1),
+                                vs_low < (pol_clks >> 1))),
                 hs_low.eq(0), vs_low.eq(0),
             ).Else(
                 pol_cnt.eq(pol_cnt + 1),
                 If(~s2[4], hs_low.eq(hs_low + 1)),
                 If(~s2[5], vs_low.eq(vs_low + 1)),
             )
-            pol = self.stat_pol[:2]
-        else:
-            self.comb += self.stat_pol.eq(pol)
+            pol = pol_meas
+        # --- 短いノイズを捨てる ---
+        # 4サンプル続けて同じなら採る。縁は4サイクル遅れるので色も4段遅らせる
+        hist = [s2] + [Signal(6) for _ in range(4)]
+        self.sync += [b.eq(a) for a, b in zip(hist, hist[1:])]
+        sync_f = Signal(2)
+        for k in range(2):
+            same = [h[4 + k] for h in hist[:4]]
+            self.sync += If(Cat(*same) == 0b1111, sync_f[k].eq(1),
+                         ).Elif(Cat(*same) == 0, sync_f[k].eq(0))
+
+        # ★**HS と色を VS より 12 サイクル(0.27us)遅らせる。** HS と VS が同時に
+        #   変わる機種では、ノイズで縁が数サンプル動くだけで「VS の後の最初の HS」が
+        #   次のラインになり、絵が1ライン上下に揺れる。VS を必ず先に見せて防ぐ
+        late = [Cat(hist[4][0:4], sync_f[0])] + [Signal(5) for _ in range(12)]
+        self.sync += [b.eq(a) for a, b in zip(late, late[1:])]
+
         color = Signal(4)
-        hs_act = Signal(); vs_act = Signal()
+        hs_act = Signal(); vs_act = Signal(); vs_pin = Signal()
+        vs_sep = Signal()                           # 複合同期から取り出した VSYNC
+        vs_idle = Signal(vs_lost_log2 + 1, reset=1 << vs_lost_log2)
+        csync = Signal()                            # VS の線が動いていない
         self.comb += [
-            color.eq(s2[0:4]),
-            hs_act.eq(s2[4] ^ pol[0]),
-            vs_act.eq(s2[5] ^ pol[1]),
+            color.eq(late[-1][0:4]),
+            hs_act.eq(late[-1][4] ^ pol[0]),
+            vs_pin.eq(sync_f[1] ^ pol[1]),
+            csync.eq(vs_idle[vs_lost_log2]),
+            vs_act.eq(Mux(csync, vs_sep, vs_pin)),
+            self.stat_pol.eq(Cat(pol, csync)),
         ]
+        vs_pin_d = Signal()
+        self.sync += vs_pin_d.eq(vs_pin)
         hs_d = Signal(); vs_d = Signal()
         hs_edge = Signal(); vs_edge = Signal()
         self.sync += [hs_d.eq(hs_act), vs_d.eq(vs_act)]
@@ -181,9 +226,14 @@ class DigitalRgbCapture(Module):
         self.stat_hsw = Signal(16)
         self.stat_vsw = Signal(24)
         hs_run = Signal(16); vs_run = Signal(24)
+        broad = Signal(16, reset=0xFFFF)  # これより長いアクティブは VSYNC(1/4 ライン)
         self.sync += [
             If(hs_act, hs_run.eq(hs_run + 1)).Else(hs_run.eq(0)),
-            If(hs_d & ~hs_act, self.stat_hsw.eq(hs_run)),
+            If(hs_d & ~hs_act,
+                # VSYNC の中の長いアクティブは HS の幅ではない
+                If(hs_run < broad, self.stat_hsw.eq(hs_run), vs_sep.eq(0)),
+            ),
+            If(hs_act & (hs_run == broad), vs_sep.eq(1)),
             If(vs_act, vs_run.eq(vs_run + 1)).Else(vs_run.eq(0)),
             If(vs_d & ~vs_act, self.stat_vsw.eq(vs_run)),
         ]
@@ -201,18 +251,64 @@ class DigitalRgbCapture(Module):
         hrej = Signal(8)
         href = Signal(16)
         hok = Signal()
+        ref = Signal(16); prev_len = Signal(16)
         seen_hs = Signal()
         self.comb += [
             href.eq(hsum[avg_log2:]),
-            hok.eq((hsum == 0)
-                   | ((hcnt > href - (href >> 4)) & (hcnt < href + (href >> 4)))),
+            # ★平均がまだ無いときは**直前のラインの長さ**と比べる。何でも足すと、
+            #   複合同期の VSYNC 前後の乱れたラインが最初の平均に混ざってずれ、
+            #   正しいラインの方が外れ扱いになって抜け出せなかった(シミュレーション)
+            ref.eq(Mux(hsum == 0, prev_len, href)),
+            hok.eq((hcnt > ref - (ref >> 4)) & (hcnt < ref + (ref >> 4))),
             self.stat_hsum.eq(hsum),
             self.stat_hlen.eq(href),
         ]
-        self.sync += If(hs_edge,
+        # --- ラインの始まり(はずみ車) ---
+        lo = Signal(16); hi = Signal(16)
+        free = Signal(reset=1)      # 予想がまだ無い(どの縁も採る)
+        real_d = Signal()           # 前のラインは本物の縁で始まった
+        virt_n = Signal(5)          # 縁が来ないまま数えたライン
+        start_real = Signal(); start_virt = Signal(); start = Signal()
+        # ★**予想の位置がずれたまま固まらないようにする。** XOR の複合同期で VSYNC が
+        #   HSYNC の少し前(インベーダーは 5%)から始まると、その縁を次のラインの
+        #   始まりと取り違え、以後の本物の縁がすべて「早すぎる」扱いになった
+        #   (実機で 262 → 263 ライン、2026-12-17)。**縁どうしの間隔**が1ラインちょうど
+        #   なら本物とみなし、ラインを増やさずに位置だけ合わせ直す
+        ecnt = Signal(16)           # 直前の縁から(ラインの数え方とは無関係)
+        good = Signal(); rephase = Signal()
+        self.comb += [
+            good.eq(hs_edge & ~vs_sep & ~free & (ecnt >= lo) & (ecnt <= hi)),
+            rephase.eq(good & (hcnt < (href >> 1))),
+            start_real.eq(hs_edge & (free | (hcnt >= lo)
+                                     | (good & (hcnt >= (href >> 1))))),
+            start_virt.eq(~hs_edge & ~free & (hcnt == hi)),
+            start.eq(start_real | start_virt),
+        ]
+        self.sync += [
+            lo.eq(href - (href >> 6)),
+            If(hs_edge, ecnt.eq(1)).Elif(ecnt != 0xFFFF, ecnt.eq(ecnt + 1)),
+            hi.eq(href + (href >> 6)),
+            broad.eq(Mux(hsum == 0, 0xFFFF, href >> 2)),
+            If(start, real_d.eq(start_real)).Elif(rephase, real_d.eq(1)),
+            If(start_real, prev_len.eq(hcnt)),
+            If(start_real, virt_n.eq(0)).Elif(start_virt, virt_n.eq(virt_n + 1)),
+            If((hsum == 0) | (start_virt & (virt_n == 31)),
+                free.eq(1),
+            ).Elif(start_real & real_d & hok,
+                free.eq(0),
+            ),
+            # VS の線が動いているか(ライン数で数える)
+            If(vs_pin & ~vs_pin_d, vs_idle.eq(0),
+            ).Elif(start & ~csync, vs_idle.eq(vs_idle + 1)),
+        ]
+        self.sync += If(start_virt,
+            hcnt.eq((href >> 6) + 1),
+        ).Elif(rephase,
+            hcnt.eq(1),
+        ).Elif(start_real,
             hcnt.eq(1),
             seen_hs.eq(1),
-            If(seen_hs,
+            If(real_d,
                 If(hok,
                     hrej.eq(0),
                     If(hsum_n == AVG_N - 1,
@@ -256,7 +352,7 @@ class DigitalRgbCapture(Module):
             dot.eq(0),
             If(~ready,
                 acc.eq(0), dotn.eq(0x1FFF),
-            ).Elif(hs_edge,
+            ).Elif(start | rephase,
                 acc.eq(acc0),
                 dotn.eq(0x1FFF),       # 次に拾うドットが 0
             ).Elif(acc >= hsum,
@@ -290,7 +386,7 @@ class DigitalRgbCapture(Module):
             self.rd_data.eq(Cat(rd.dat_r, C(0, 32))),
         ]
 
-        # --- 行・フレーム・ts。HS ごとに1ラインを閉じる ---
+        # --- 行・フレーム・ts。ラインの始まりごとに1本を閉じる ---
         line = Signal(16)
         frame = Signal(16)
         ts_line = Signal(32)
@@ -302,7 +398,7 @@ class DigitalRgbCapture(Module):
         self.submodules += meta
         push_ok = Signal()
         self.comb += [
-            push_ok.eq(hs_edge & ready & seen_hs & (line < (height >> 1))),
+            push_ok.eq(start & ready & seen_hs & (line < (height >> 1))),
             meta.sink.valid.eq(push_ok),
             meta.sink.face.eq(wface),
             meta.sink.row.eq(Cat(C(0, 1), line)),
@@ -315,8 +411,8 @@ class DigitalRgbCapture(Module):
                     wface.eq(wface + 1),
                 ).Else(self.stat_drops.eq(self.stat_drops + 1)),
             ),
-            If(vs_edge & ~hs_edge, vs_pend.eq(1)),
-            If(hs_edge,
+            If(vs_edge & ~start, vs_pend.eq(1)),
+            If(start,
                 ts_line.eq(ts_line + self.cfg_htotal),
                 If(vs_now,
                     vs_pend.eq(0),
@@ -350,7 +446,7 @@ class DigitalRgbCapture(Module):
             hs_n.eq(0), vs_n.eq(0), dot_n.eq(0),
         ).Else(
             tick.eq(tick + 1),
-            If(hs_edge, hs_n.eq(hs_n + 1)),
+            If(start, hs_n.eq(hs_n + 1)),
             If(vs_edge, vs_n.eq(vs_n + 1)),
             If(dot, dot_n.eq(dot_n + 1)),
         )
@@ -371,7 +467,7 @@ class DigitalRgbCapture(Module):
         ]
         self.sync += [
             self.meas_frame_new.eq(0),
-            If(hs_edge & vs_now,
+            If(start & vs_now,
                 fclk.eq(1),
                 prev_clk.eq(fclk),
                 prev_lines.eq(cur_lines),
