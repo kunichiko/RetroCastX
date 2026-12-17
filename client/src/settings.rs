@@ -1057,7 +1057,7 @@ impl Settings {
             let geos = profiles::PROFILES
                 .iter()
                 .map(|p| p.key.to_string())
-                .chain(Port::ALL.into_iter().filter(|p| p.has_generic())
+                .chain(Port::ALL.into_iter().filter(|p| p.has_generic() && p.uses_tvp())
                            .map(|p| profiles::geo_key(p, "")));
             for g in geos {
                 for (khz, m) in &legacy_mon {

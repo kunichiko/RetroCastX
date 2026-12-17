@@ -321,9 +321,8 @@ impl Port {
     /// 「汎用」(機種を決めずに広く探す)を選べるか。
     ///
     /// ビデオ端子の3つは機種ではなく信号の方式なので、汎用に当たるものが無い。
-    /// デジタルRGBはまだ取り込みが無く、広く探す仕組みも無い。
     pub fn has_generic(self) -> bool {
-        matches!(self, Port::Rgb21 | Port::Rgb15)
+        self != Port::Video
     }
 
     /// この端子と組になる音声の系統(source: 0=15ピン / 1=21ピン / 2=S/PDIF / 3=RCA)。
@@ -489,8 +488,19 @@ pub fn migrate_key(key: &str) -> Option<(&'static str, Port)> {
 ///   してしまう。人に「〜のようです」と言う以上、水晶が本当に合っているものだけに
 ///   絞る。正しい水晶の相対誤差は実測 3〜5e-5、違う水晶は 1.6e-4 以上
 ///   (`Candidate::rel_err`)なので、その間で切る。
+///
+/// デジタルRGB は PC-6001mkIISR / PC-8801 / CGA が同じ 14.318MHz で、fH も近いので
+/// クロックからは区別できない。2つ以上の機種が当たるときは答えない。
 pub fn estimate(port: Port, fh_hz: f64) -> Option<(&'static Profile, Candidate)> {
     const MAX_REL_ERR: f64 = 1e-4;
+    if port == Port::Digital {
+        let mut hits = port.profiles()
+            .filter(|p| p.has_mode_near(fh_hz))
+            .filter_map(|p| best(p, fh_hz).map(|c| (p, c)))
+            .filter(|(_, c)| c.rel_err() <= MAX_REL_ERR);
+        let first = hits.next()?;
+        return hits.next().is_none().then_some(first);
+    }
     let mut ranked: Vec<(&'static Profile, Candidate)> = port
         .profiles()
         .filter(|p| p.auto_pick && p.has_mode_near(fh_hz))
@@ -2230,7 +2240,8 @@ pub fn scan_candidates_vt(p: &Profile, fh_hz: f64, vtotal: u32) -> Vec<ScanPoint
 fn closest_table_match(ps: impl Iterator<Item = &'static Profile>, fh_hz: f64, vtotal: u32)
                        -> Option<(&'static Profile, Candidate)> {
     let off = |c: &Candidate| ((c.f_dot / c.htotal.max(1) as f64) / fh_hz - 1.0).abs();
-    ps.filter(|p| p.auto_pick)
+    // デジタルRGB の機種は、アナログの端子の候補に混ぜないために auto_pick を外してある
+    ps.filter(|p| p.auto_pick || p.port == Port::Digital)
         .filter_map(|p| table_match(p, fh_hz, vtotal).map(|c| (p, c)))
         .min_by(|a, b| {
             let mode_off = |(p, c): &(&Profile, Candidate)| {
@@ -2254,8 +2265,28 @@ pub fn estimate_vt(port: Port, fh_hz: f64, vtotal: u32)
 
 /// `best_over_all` の、ライン数も使う版
 pub fn best_over_all_vt(fh_hz: f64, vtotal: u32) -> Option<(&'static Profile, Candidate)> {
-    closest_table_match(PROFILES.iter(), fh_hz, vtotal)
+    closest_table_match(PROFILES.iter().filter(|p| p.port.uses_tvp()), fh_hz, vtotal)
         .or_else(|| best_over_all(fh_hz))
+}
+
+/// 端子 `port` を「汎用」で受けるときの、いちばん確からしい機種と設定。
+///
+/// アナログの2つの端子は全機種から探す。デジタルRGB は自分の端子の機種だけから
+/// 探す(アナログの機種の水晶は TVP の下限に合わせて倍にした値になるし、
+/// デジタルRGB を出さない機種を候補にしても意味が無い)
+pub fn best_generic_vt(port: Port, fh_hz: f64, vtotal: u32)
+                       -> Option<(&'static Profile, Candidate)> {
+    if port != Port::Digital {
+        return best_over_all_vt(fh_hz, vtotal);
+    }
+    closest_table_match(port.profiles(), fh_hz, vtotal).or_else(|| {
+        // クロックが同じ機種どうしは相対誤差も同じなので、並びの先のものになる。
+        // ここで使うのは PLL だけなので、どれでも変わらない
+        port.profiles()
+            .filter(|p| p.has_mode_near(fh_hz))
+            .filter_map(|p| best(p, fh_hz).map(|c| (p, c)))
+            .min_by(|a, b| a.1.rel_err().partial_cmp(&b.1.rel_err()).unwrap())
+    })
 }
 
 /// プロファイルを人が選ばない場合。全部試していちばん確からしいものを返す。
@@ -2960,6 +2991,26 @@ mod tests {
         let points = scan_candidates_vt(p, 15600.0, 262);
         assert_eq!(points.iter().map(|c| (c.pll_divide, c.oversample)).collect::<Vec<_>>(), [(320, 1)]);
         assert_eq!(best_vt(p, 15600.0, 262).unwrap().pll_divide, 320);
+    }
+
+    /// 入力4 の汎用は、自分の端子の機種の水晶だけで探す。アナログの汎用に
+    /// デジタルの機種が混ざらないこと、区別できない機種を言い当てないことも見る
+    #[test]
+    fn digital_generic_finds_the_clock() {
+        assert!(Port::Digital.has_generic() && Port::Digital.default_profile().is_empty());
+        let pll = |fh, vt| best_generic_vt(Port::Digital, fh, vt).map(|(p, c)| (p.port, c.pll_divide));
+        assert_eq!(pll(15600.0, 262), Some((Port::Digital, 320)));
+        assert_eq!(pll(15700.0, 262), Some((Port::Digital, 912)));
+        assert_eq!(pll(15734.0, 262), Some((Port::Digital, 910)));
+        assert_eq!(pll(31500.0, 525), None);
+        for fh in [15600.0, 15700.0, 15734.0] {
+            if let Some((p, _)) = best_generic_vt(Port::Rgb15, fh, 262) {
+                assert!(p.port.uses_tvp(), "アナログの汎用が {} を選んだ", p.key);
+            }
+        }
+        let name = |fh| estimate_vt(Port::Digital, fh, 262).map(|(p, _)| p.key);
+        assert_eq!(name(15600.0), Some("arcade_invaders"));
+        assert_eq!(name(15700.0), None, "PC-8801 と CGA は区別できない");
     }
 
     /// 手で入れたドットクロックからの計算。アナログは TVP の下限まで倍にし、
