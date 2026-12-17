@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """デジタルRGB の取り込み(retrocastx_drgb_capture.py)をシミュレーションで確かめる。
 
-★**実機が無いので、これが唯一の確認。** 生成器(DigitalRgbGen)を音声の水晶の
-  代わりの別クロック(aud)で回し、取り込み(sys)へ直結する。2つのクロックは
+生成器(retrocastx_drgb_gen.py。2枚目の基板に焼いて実機の試験にも使う)を
+  別クロック(aud)で回し、取り込み(sys)へ直結する。2つのクロックは
   **割り切れない比**(3.66 サンプル/ドット)にする。整数比だとドット境界が
   毎ライン同じ位相に来て、分数の足し込みを試験できない。
   ★Migen の simulator は半周期で刻むので、周期は偶数にする(奇数は切り捨てられる)。
@@ -14,7 +14,8 @@
 1. 取り込み単体: 16色バーと1ドット縞が、HS から数えたドット位置どおりに
    ラインバッファへ入る(全有効ラインの全ドット)。行は VS の後の HS から数えた
    ライン × 2(半ライン単位のスロット)
-2. 測定: 極性(負極性と測れる)、vtotal、2フレームの組(クロック数とライン数)
+2. 測定: 極性(負極性・正極性のどちらも測れて、絵が同じ)、vtotal、2フレームの組(クロック数とライン数)
+   HS/VS に短いひげを乗せても、複合同期(OR / XOR)でも同じ絵になる
 3. 送出部まで通す: video_src = 1 で LINE が pixfmt 6(RGBI4)になり、ライン全体
    (htotal を8の倍数へ切り上げた画素数)が1パケットで届き、中身が 1 と同じ。
    MODE も pixfmt 6
@@ -27,118 +28,9 @@ from litex.soc.interconnect import stream
 from liteeth.common import eth_udp_user_description
 from retrocastx import protocol as proto
 from retrocastx_drgb_capture import DigitalRgbCapture, CaptureSel
+from retrocastx_drgb_gen import DigitalRgbSource
 from retrocastx_capture import TvpCapture
 from retrocastx_stream import RetroCastXStreamer, convert_ip
-
-# ---------------- 試験信号の生成器 ----------------
-#
-# ★以前は retrocastx_drgb.py にあり、実機でもデバッグ端子から出して J13 へ
-#   戻すループバック試験に使っていた。v1.0 基板には端子が無いので
-#   ゲートウェアからは外し(2026-11-23、ロジック使用率を下げるため)、
-#   シミュレーションの信号源としてここに残した。
-
-class DigitalRgbGen(Module):
-    """デバッグ端子へ擬似デジタルRGBを出す。
-
-    パターンは**2つの領域**に分ける:
-
-      上半分  16色の縦カラーバー  → R/G/B/I の4bitが全部通るか
-      下半分  1ドット幅の白黒縦縞  → ドットクロックの再生ができるか
-
-    ★**1ドット縞を必ず入れる。** カラーバーだけだと、ドットクロックが2倍
-      ずれていても「色は合っている」ように見えてしまう。細かい縞が潰れるか
-      どうかが、位相とクロックが合っている唯一の証拠になる。
-
-    寸法を引数にしてあるのは**シミュレーションを現実的な時間で回すため**。
-    実寸(953×262×3 = 74万サイクル/フレーム)を Migen で回すと1フレームに
-    数分かかり、試験として使えない。
-    """
-
-    def __init__(self, htotal, vtotal, hactive, vactive, hstart, vstart,
-                 hs_width, vs_width, dot_div=1):
-        self.htotal, self.vtotal = htotal, vtotal
-        self.hactive, self.vactive = hactive, vactive
-        self.hstart, self.vstart = hstart, vstart
-        self.dot_div = dot_div
-
-        # ★**「ピンの駆動」と「内部ロジック」を別々に止められるようにする。**
-        #   同じビットストリームのまま両方を切り替えられれば、**配置が変わらない
-        #   まま**「ピンを振ったせいか、論理を足したせいか」を切り分けられる。
-        #   ビルドを分けると配置も変わってしまい、どちらの効果か分からなくなる。
-        self.enable = Signal(reset=1)       # 0 = 6本とも Low に固定(駆動を止める)
-        self.run = Signal(reset=1)          # 0 = 内部カウンタを止める(論理を静める)
-        self.neg_sync = Signal(reset=1)     # 1 = アイドルHigh、パルスでLow
-
-        self.r = Signal(); self.g = Signal(); self.b = Signal(); self.i = Signal()
-        self.hs = Signal(); self.vs = Signal()
-        self.x = Signal(max=htotal)
-        self.y = Signal(max=vtotal)
-
-        # # #
-
-        dot = Signal()
-        if dot_div > 1:
-            div = Signal(max=dot_div)
-            self.sync += If(self.run,
-                If(div == dot_div - 1, div.eq(0)).Else(div.eq(div + 1)))
-            self.comb += dot.eq(self.run & (div == dot_div - 1))
-        else:
-            self.comb += dot.eq(self.run)
-
-        self.sync += If(dot,
-            If(self.x == htotal - 1,
-                self.x.eq(0),
-                If(self.y == vtotal - 1, self.y.eq(0)).Else(self.y.eq(self.y + 1)),
-            ).Else(self.x.eq(self.x + 1)),
-        )
-
-        # ★**enable は6本すべてを止める。** 以前は色の4本しか見ておらず、
-        #   HS/VS は出続けていた。そのため「生成器を切って切り分ける」が
-        #   成立せず、原因究明を一度誤らせた(2026-09-10)。
-        hs_pulse = Signal(); vs_pulse = Signal()
-        self.comb += [
-            hs_pulse.eq(self.x < hs_width),
-            vs_pulse.eq(self.y < vs_width),
-            self.hs.eq(self.enable & (hs_pulse ^ self.neg_sync)),
-            self.vs.eq(self.enable & (vs_pulse ^ self.neg_sync)),
-        ]
-
-        active = Signal()
-        px = Signal(max=htotal)
-        py = Signal(max=vtotal)
-        self.comb += [
-            active.eq((self.x >= hstart) & (self.x < hstart + hactive)
-                      & (self.y >= vstart) & (self.y < vstart + vactive)),
-            px.eq(self.x - hstart),
-            py.eq(self.y - vstart),
-        ]
-
-        # ★**バー幅は2のべき乗にする。** 640/16 = 40 で割ると除算器が要る。
-        #   幅をビットスライスで取れる値にして、余りは黒のままにする ─ 見たいのは
-        #   色が通るかどうかで、バーの幅そのものではない。
-        bar_shift = max(0, (hactive // 16).bit_length() - 1)
-        bar_w = 1 << bar_shift
-        self.bar_w = bar_w
-        bar = Signal(4)
-        in_bars = Signal()
-        self.comb += [
-            bar.eq(px[bar_shift:bar_shift + 4]),
-            in_bars.eq(px < bar_w * 16),
-        ]
-
-        rgbi = Signal(4)
-        self.comb += If(~active | ~self.enable | ~self.run,
-            rgbi.eq(0),
-        ).Elif(py < vactive // 2,
-            If(in_bars, rgbi.eq(bar)).Else(rgbi.eq(0)),
-        ).Else(
-            rgbi.eq(Mux(px[0], 0b1111, 0b0000)),     # 1ドット幅の白黒縞
-        )
-        self.comb += [
-            self.r.eq(rgbi[0]), self.g.eq(rgbi[1]),
-            self.b.eq(rgbi[2]), self.i.eq(rgbi[3]),
-        ]
-
 
 # 生成器の幾何(小さい寸法)。htotal は8の倍数でない値にして、末尾の扱いも通す
 G = dict(htotal=52, vtotal=20, hactive=32, vactive=12,
@@ -169,31 +61,38 @@ class Pads(Module):
             setattr(self, n, Signal())
 
 
-def _wire_gen(m, gen, pads):
-    m.comb += [
-        gen.neg_sync.eq(1),
-        pads.r.eq(gen.r), pads.g.eq(gen.g), pads.b.eq(gen.b),
-        pads.i.eq(gen.i), pads.hs.eq(gen.hs), pads.vs.eq(gen.vs),
-    ]
-
-
 # ---------------- 1. 取り込み単体 ----------------
 
 class CapDUT(Module):
-    def __init__(self, phase=16):
-        self.submodules.gen = gen = ClockDomainsRenamer("aud")(DigitalRgbGen(**G))
-        self.submodules.pads = pads = Pads()
-        _wire_gen(self, gen, pads)
+    def __init__(self, phase=16, neg_sync=True, sync="sep", noise=False, geo=G):
+        self.submodules.pads = out = Pads()
+        pads = out
+        if noise:
+            # HS/VS へ幅1サンプルのひげを乗せる(14〜85サイクルおき。実機で見た幅と頻度)
+            self.submodules.noisy = pads = Pads()
+            lfsr = Signal(16, reset=0xACE1); wait = Signal(7); spike = Signal()
+            self.sync += [
+                lfsr.eq(Cat(lfsr[1:], lfsr[0] ^ lfsr[2] ^ lfsr[3] ^ lfsr[5])),
+                spike.eq(0),
+                If(wait == 0, wait.eq(13 + lfsr[:6] + lfsr[6:9]), spike.eq(1),
+                ).Else(wait.eq(wait - 1)),
+            ]
+            self.comb += [getattr(pads, n).eq(getattr(out, n)) for n in "rgbi"]
+            self.comb += [pads.hs.eq(out.hs ^ spike),
+                          pads.vs.eq(out.vs ^ spike)]
+        # ★実機で信号を出すビットストリームと同じ回路(出力レジスタまで)を使う
+        self.submodules.src = ClockDomainsRenamer("aud")(
+            DigitalRgbSource(out, geo, neg_sync, sync))
         # 極性は取り込みが自分で測る(窓は1フレームより長く)
         self.submodules.cap = cap = DigitalRgbCapture(
             pads, width=W, height=H, sys_clk_freq=1e6,
             meas_clks=FRAME_SYS * 2, frame_timeout=FRAME_SYS * 4,
-            avg_log2=AVG_LOG2, pol_clks=FRAME_SYS + 7)
+            avg_log2=AVG_LOG2, pol_clks=FRAME_SYS + 7, vs_lost_log2=5)
         self.comb += [cap.cfg_htotal.eq(G["htotal"]), cap.cfg_phase.eq(phase)]
 
 
-def run_capture(phase=16, frames=5):
-    dut = CapDUT(phase)
+def run_capture(phase=16, frames=5, neg_sync=True, **kw):
+    dut = CapDUT(phase, neg_sync, **kw)
     lines = {}          # (frame, row) -> [色 × 56]
     res = {}
     n_words = (G["htotal"] + 7) // 8
@@ -228,8 +127,10 @@ def run_capture(phase=16, frames=5):
     return lines, res
 
 
-def check_lines(lines, label):
-    """最後の完全なフレームの全行・全ドットを期待値と比べる"""
+def check_lines(lines, label, shift=0):
+    """最後の完全なフレームの全行・全ドットを期待値と比べる。
+
+    shift は行 0 が生成器の何ライン目か(複合同期は VSYNC と気づくのが遅れる)"""
     frames = sorted({f for f, _ in lines})
     assert len(frames) >= 3, f"{label}: フレームが足りない {frames}"
     f = frames[-2]                      # 最後は途中かもしれない
@@ -240,10 +141,30 @@ def check_lines(lines, label):
         got = lines[(f, 2 * y)]
         # 8画素に満たない末尾(htotal 52 → 48〜51)は書かないので比べない
         for x in range(G["htotal"] // 8 * 8):
-            if got[x] != expect(x, y):
-                bad.append((y, x, got[x], expect(x, y)))
+            want = expect(x, (y + shift) % G["vtotal"])
+            if got[x] != want:
+                bad.append((y, x, got[x], want))
     assert not bad, f"{label}: {len(bad)} 画素が違う 例 {bad[:6]}"
     print(f"{label}: フレーム {f} の {G['vtotal']} 行 × {G['htotal'] // 8 * 8} ドットが一致")
+
+
+def check_noisy(lines, label, shift=0):
+    """ひげを乗せたとき。HS の縁そのものにひげが重なったラインだけは、縁の位置が
+    動いて横に 1〜2 ドットずれうる(4ラインに1本まで許す)。行の入れ替わりは許さない"""
+    frames = sorted({f for f, _ in lines})
+    f = frames[-2]
+    assert sorted(r for ff, r in lines if ff == f) == [2 * y for y in range(G["vtotal"])]
+    moved = []
+    for y in range(G["vtotal"]):
+        got = lines[(f, 2 * y)]
+        yy = (y + shift) % G["vtotal"]
+        near = all(got[x] in [expect(x + d, yy) for d in range(-2, 3)]
+                   for x in range(2, G["htotal"] // 8 * 8 - 2))
+        assert near, f"{label}: 行 {y} が別のラインの中身 {got}"
+        if any(got[x] != expect(x, yy) for x in range(G["htotal"] // 8 * 8)):
+            moved.append(y)
+    assert len(moved) <= G["vtotal"] // 4, f"{label}: ずれたラインが多い {moved}"
+    print(f"{label}: 全行が正しい位置。横にずれた行 {moved}")
 
 
 # ---------------- 3. 送出部まで ----------------
@@ -269,9 +190,8 @@ class StreamDUT(Module):
         self.clock_domains.cd_sys = ClockDomain()
         self.clock_domains.cd_pix = ClockDomain()
         self.clock_domains.cd_aud = ClockDomain()
-        self.submodules.gen = gen = ClockDomainsRenamer("aud")(DigitalRgbGen(**G))
         self.submodules.pads = pads = Pads()
-        _wire_gen(self, gen, pads)
+        self.submodules.src = ClockDomainsRenamer("aud")(DigitalRgbSource(pads, G))
         self.port = _FakeUDPPort()
         # TVP 側は何も来ない(選ばれていない側)
         self.submodules.tvp = TvpCapture(_TvpPads(), width=W, height=H)
@@ -386,6 +306,32 @@ def main():
     assert abs(res["stat_hsum"] - hs_exp) <= (1 << AVG_LOG2), (res["stat_hsum"], hs_exp)
     print(f"測定: vtotal {res['meas_vtotal_stable']} / 2フレーム {fc} クロック "
           f"{res['meas_frame_lines']} ライン / ライン長の合計 {res['stat_hsum']}(期待 {hs_exp})")
+
+    # 正極性の機種(CGA など)でも同じ絵になること
+    lines, res = run_capture(neg_sync=False)
+    assert res["stat_pol"] == 0b00, f"極性 {res['stat_pol']:#x}(期待 0 = HS/VS とも正極性)"
+    check_lines(lines, "取り込み(正極性)")
+
+    # 短いひげが乗っても同じ絵になること
+    lines, res = run_capture(noise=True)
+    check_noisy(lines, "取り込み(HS/VS にひげ)")
+    assert res["meas_vtotal_stable"] == G["vtotal"], res
+
+    # 複合同期(VS の線は来ない)。VS が行の頭と同時のとき(lead 0)と、インベーダーの
+    # ように少し前から始まるとき(lead 4)。ライン数が欠けず、絵が同じこと
+    # ★lead 2(4%)と 3(6%)はラインの始まりの許容の近くで、取り違えが起きやすい所
+    for sync, neg, lead in (("xor", True, 2), ("xor", True, 3), ("xor", False, 0),
+                            ("xor", True, 4), ("or", True, 3), ("or", True, 0)):
+        label = f"複合同期 {sync}({'負' if neg else '正'}極性、VS {lead} ドット前)"
+        lines, res = run_capture(frames=8, neg_sync=neg, sync=sync,
+                                 geo=dict(G, vs_width=3, vs_lead=lead))
+        assert res["stat_pol"] == 0b100 | int(neg), f"{label}: {res['stat_pol']:#x}"
+        assert res["meas_vtotal_stable"] == G["vtotal"], (label, res)
+        check_lines(lines, label, shift=1)
+    lines, res = run_capture(frames=8, sync="xor", noise=True,
+                             geo=dict(G, vs_width=3, vs_lead=3))
+    assert res["meas_vtotal_stable"] == G["vtotal"], res
+    check_noisy(lines, "複合同期 xor(ひげあり)", shift=1)
 
     check_stream(run_stream())
     print("\n[OK] デジタルRGB の取り込み: ドット位置 / 行 / 測定 / RGBI4 の送出 を確認")

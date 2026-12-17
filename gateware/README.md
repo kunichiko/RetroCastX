@@ -43,17 +43,40 @@ FPGA の内蔵プルアップで受けるので抵抗は要らない(光ると L
 
 `gateware/retrocastx_drgb_capture.py`。CONFIG 0x3A video_src = 1 で TVP の取り込みと
 切り替え、HSYNC からドットを作り直して RGBI4(pixfmt 6)で送る。作りと実機で
-試す手順は `docs/TODO.md` §0b。**実機ではまだ一度も映していない**
-(シミュレーション `sim_drgb_capture.py` だけ)。
+試す手順は `docs/TODO.md` §0b。2枚目の基板を信号源にして映ることを確認済み
+(2026-12-17)。**本物の PC はまだ繋いでいない**。
 
     python3 -m retrocastx.cfg get 0x0070   # fH
     python3 -m retrocastx.cfg get 0x0075   # 極性(測定値。決め打ちしていない)
     python3 -m retrocastx.cfg get 0x003B   # 256ライン分のライン長(0 なら絵が出ない)
 
-★以前はデバッグ端子 J4 から試験信号を出して J13 へ戻すループバック用の生成器と
-測定器(`retrocastx_drgb.py`)があった。v1.0 基板には J4 が無く、ロジック使用率を
-下げるため 2026-11-23 に外した(生成器はシミュレーションの信号源として
-`sim_drgb_capture.py` に残してある)。
+### 2枚目の基板を信号源にする
+
+`retrocastx_drgb_gen.py` は、デバッグ端子 J7 から擬似デジタルRGB を出すだけの
+専用ゲートウェア(キャプチャの機能は無い)。ジャンパ線10本で10芯フラットケーブルに
+つなぎ、v1.0 基板の入力4(J6)へ送る。絵は上半分が16色の縦バー、下半分が
+1ドット幅の白黒縞。
+
+```sh
+.venv/bin/python retrocastx_drgb_gen.py --build                     # IBM CGA(正極性の同期)
+.venv/bin/python retrocastx_drgb_gen.py --build --mode pc6001mk2sr  # PC-6001mkIISR(負極性)
+.venv/bin/python retrocastx_drgb_gen.py --build --mode invaders --sync xor  # 複合同期(or も可)
+```
+
+| ケーブル | 1(赤線) | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 信号 | GND | R | G | GND | B | I | GND | HS | VS | GND |
+| J7 | 11 | 13 | 14 | 12 | 15 | 16 | 21 | 17 | 18 | 22 |
+| FPGA | - | M4 | L4 | - | L5 | P16 | - | J16 | J18 | - |
+
+- v0.9.0 と v1.0.x の J7 は同じ並び。30番は 3.3V なのでつながない
+- ★**J6 からは出せない**。J6 の SN74LVC2G17 は入力専用で、FPGA 側を出力にすると
+  バッファの出力とぶつかる
+- 出力は 3.3V CMOS。5V TTL の機種とのレベルの相性は、これでは確かめられない
+- GND の4本はすべて繋ぐ。1本でも甘いと HS/VS にひげが乗る
+- 動いている間は LAN0 の緑LED が約1秒周期で点滅する
+
+## 起動時の個体設定とネットワーク
 
 `retrocastx_i2c.py` は起動時に基板の EUI-48 EEPROM(24AA025E48)から
 **MACと個体設定(ボード名 / 静的IP)** を読む。`sim_eeprom_cfg.py` は EEPROM を
