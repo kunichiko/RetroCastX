@@ -34,8 +34,65 @@ const TVP_DOTCLK_MIN: f64 = 12.0e6;
 
 /// 機種 `p` を受けるときのサンプリングの下限[Hz]。デジタルRGB は TVP を通らず、
 /// FPGA が 45MHz で読んで1ドットに1回拾うので、倍に増やす必要が無い
-fn dotclk_min(p: &Profile) -> f64 {
-    if p.port.uses_tvp() { TVP_DOTCLK_MIN } else { 0.0 }
+fn dotclk_min(port: Port) -> f64 {
+    if port.uses_tvp() { TVP_DOTCLK_MIN } else { 0.0 }
+}
+
+/// サンプリングの上限[Hz]。TVP の端子は取り込みの pix クロック(制約 75MHz、配線後
+/// 85MHz 前後。組み込みの機種の最大は 78.75MHz)、デジタルRGB は1ドットに1回は
+/// 読めるように FPGA の 45MHz まで
+fn dotclk_max(port: Port) -> f64 {
+    if port.uses_tvp() { 80.0e6 } else { 45.0e6 }
+}
+
+/// 手で入れたドットクロックから決めた取り込みの設定(「同期の調整」の入力欄)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DotClock {
+    /// 1ラインのドット数。整数に丸める前
+    pub dots: f64,
+    /// ボードへ書く値。TVP の下限に合わせて整数倍した後
+    pub pll_divide: i32,
+    pub oversample: i32,
+}
+
+impl DotClock {
+    /// いちばん近い整数からのずれ[ドット]
+    pub fn residual(&self) -> f64 {
+        (self.dots - self.dots.round()).abs()
+    }
+
+    /// 整数に乗っているとみなすか。`candidates` に渡している許容と同じ 0.15 ドット
+    pub fn fits(&self) -> bool {
+        self.residual() <= 0.15
+    }
+}
+
+/// ドットクロック `f_dot` と実測の fH[Hz] から取り込みの設定を出す。範囲を外れる
+/// ときは理由を返す。
+///
+/// ★**整数から外れていても値は返す。** 資料の無い基板で近い所から探すための欄
+///   なので、合っていないことは `fits` で知らせるだけにする
+pub fn from_dot_clock(port: Port, f_dot: f64, fh_hz: f64) -> Result<DotClock, String> {
+    if !(fh_hz > 0.0) {
+        return Err("水平同期がまだ測れていません".into());
+    }
+    let max = dotclk_max(port);
+    if !(f_dot > 0.0) || f_dot > max {
+        return Err(format!("ドットクロックは {:.0}MHz までです", max / 1e6));
+    }
+    let dots = f_dot / fh_hz;
+    let (mut pll, mut over) = (dots.round() as i32, 1);
+    while f_dot * (over as f64) < dotclk_min(port) && pll * 2 <= LINE_BUFFER_W {
+        pll *= 2;
+        over *= 2;
+    }
+    if f_dot * (over as f64) < dotclk_min(port) || pll < PLL_MIN {
+        return Err("ドットクロックが低すぎます".into());
+    }
+    if pll > LINE_BUFFER_W {
+        return Err(format!("1ラインが {LINE_BUFFER_W} ドットを超えます"));
+    }
+    Ok(DotClock { dots, pll_divide: pll, oversample: over })
 }
 
 pub const PLL_MIN: i32 = 200;
@@ -1896,7 +1953,7 @@ pub fn candidates(p: &Profile, fh_hz: f64, max_residual: f64, max_pll: i32) -> V
             // 情報は失われず、8の倍数のままでもある(15kHz 512x512 の 1:1 は
             // 608 = 9.7MHz で下限割れなので、2倍の1216を使う)
             let (mut pll, mut over) = (n, 1);
-            while f_dot * (over as f64) < dotclk_min(p) && pll * 2 <= max_pll {
+            while f_dot * (over as f64) < dotclk_min(p.port) && pll * 2 <= max_pll {
                 pll *= 2;
                 over *= 2;
             }
@@ -2085,7 +2142,7 @@ fn table_matches(p: &Profile, fh_hz: f64, vtotal: u32) -> Vec<Candidate> {
         .map(|(m, (ht, _))| {
             let f_dot = fh_hz * ht as f64;
             let (mut pll, mut over) = (ht as i32, 1);
-            while f_dot * (over as f64) < dotclk_min(p) && pll * 2 <= LINE_BUFFER_W {
+            while f_dot * (over as f64) < dotclk_min(p.port) && pll * 2 <= LINE_BUFFER_W {
                 pll *= 2;
                 over *= 2;
             }
@@ -2903,6 +2960,30 @@ mod tests {
         let points = scan_candidates_vt(p, 15600.0, 262);
         assert_eq!(points.iter().map(|c| (c.pll_divide, c.oversample)).collect::<Vec<_>>(), [(320, 1)]);
         assert_eq!(best_vt(p, 15600.0, 262).unwrap().pll_divide, 320);
+    }
+
+    /// 手で入れたドットクロックからの計算。アナログは TVP の下限まで倍にし、
+    /// デジタルは倍にしない。外れた値でも設定は返し、合っていないことだけ分かる
+    #[test]
+    fn dot_clock_to_pll() {
+        let f = |port, mhz: f64, fh| from_dot_clock(port, mhz * 1e6, fh);
+        let d = f(Port::Digital, 4.992, 15600.0).unwrap();
+        assert_eq!((d.pll_divide, d.oversample, d.fits()), (320, 1, true));
+        let d = f(Port::Digital, 14.318_18, 15700.0).unwrap();
+        assert_eq!((d.pll_divide, d.oversample, d.fits()), (912, 1, true));
+        // MSX(342 ドット、4倍)と X68000 の 31kHz は機種を選んだときと同じ値
+        let d = f(Port::Rgb21, 21.477_27 / 4.0, 15699.0).unwrap();
+        assert_eq!((d.pll_divide, d.oversample, d.fits()), (1368, 4, true));
+        let d = f(Port::Rgb15, 69.551_99 / 2.0, 31499.0).unwrap();
+        assert_eq!((d.pll_divide, d.oversample, d.fits()), (1104, 1, true));
+        // PC-6001 のつもりでインベーダーの信号を受けた値。近いが別のクロック
+        let d = f(Port::Digital, 5.0, 15600.0).unwrap();
+        assert_eq!((d.pll_divide, d.fits()), (321, false));
+        for (port, mhz, fh) in [(Port::Digital, 4.992, 0.0), (Port::Digital, 46.0, 15600.0),
+                                (Port::Rgb15, 108.0, 64000.0), (Port::Digital, 1.0, 15600.0),
+                                (Port::Digital, 0.0, 15600.0), (Port::Rgb15, 40.0, 15600.0)] {
+            assert!(f(port, mhz, fh).is_err(), "{port:?} {mhz}MHz {fh}Hz");
+        }
     }
 
     /// 複合同期の機種は入力2・入力3のどちらでも選べ、HSYNC/VSYNC が別々の機種は

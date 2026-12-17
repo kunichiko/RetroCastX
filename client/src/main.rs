@@ -1319,6 +1319,28 @@ impl Sig {
     }
 }
 
+/// MHz の入力欄1つ。(確定した値が変わったか, Enter で確定したか)。
+/// 打っている途中の値は `v` に入れない
+fn mhz_field(ui: &mut egui::Ui, v: &mut f64) -> (bool, bool) {
+    let r = ui.add(egui::DragValue::new(v)
+        .range(0.0..=400.0).speed(0.001).min_decimals(3).max_decimals(5)
+        .suffix(" MHz").update_while_editing(false));
+    (r.changed(), r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
+/// 「同期の調整」のドットクロックの欄(`dot_clock_ui`)の状態
+#[derive(Default)]
+struct DotClkUi {
+    /// どの機種・端子で入力した値か。替わったら捨てる
+    owner: String,
+    /// 入力したドットクロック[MHz]。None なら、いまの PLL から逆算した値を出す
+    draft: Option<f64>,
+    /// 分周(水晶 = ドットクロック × 分周)
+    div: u32,
+    /// `draft` を適用したときの PLL。ほかの操作で PLL が動いたら `draft` を捨てる
+    applied: Option<i32>,
+}
+
 /// 自分用の機種の欄(`profile_files_ui`)の状態
 #[derive(Default)]
 struct ProfUi {
@@ -1649,6 +1671,7 @@ struct Session {
     user_profiles: Vec<userprof::UserProfile>,
     /// 自分用の機種の欄の状態
     prof_ui: ProfUi,
+    dotclk_ui: DotClkUi,
     /// いまの端子に信号が来ているかの判定(`watch_signal`)
     signal: SignalWatch,
     tune_phase: u8,
@@ -2031,6 +2054,7 @@ impl Session {
             input_owner: None,
             user_profiles: userprof::load_all(),
             prof_ui: ProfUi::default(),
+            dotclk_ui: DotClkUi::default(),
             signal: SignalWatch::default(),
             tune_pending: Default::default(),
             tune_get_at: None,
@@ -5301,7 +5325,12 @@ impl Session {
     /// サンプリングできない**。下限を満たす最小の整数倍(2倍=1216)を使う。
     /// 整数倍なら位相ロックするのでドット間の混ざりは起きず、各ドットが2サンプルに
     /// なるだけで済む。
+    ///
+    /// デジタルRGB は TVP を通らないので、この下限は掛からない。
     fn pll_min_hw(&self) -> u32 {
+        if !self.input_port.uses_tvp() {
+            return AUTO_PLL_MIN;
+        }
         match self.shared.mode.lock().unwrap().as_ref() {
             Some(m) if m.hfreq_mhz_x1000 > 0 => {
                 let fh = m.hfreq_mhz_x1000 as f64 / 1000.0;
@@ -6103,6 +6132,119 @@ impl Session {
         self.queue_config(send);
     }
 
+    /// いまの PLL が表すドットクロック[MHz]と、機種の表から分かるその水晶の分周。
+    /// アナログの端子で何倍に読んでいるかは PLL だけからは分からないので、機種の
+    /// 候補と一致したときだけ元のドットクロックに戻す
+    fn current_dot_clock(&self, fh_hz: f64) -> (f64, u32) {
+        let pll = self.tune_pll_divide;
+        if let Some(p) = self.base_profile() {
+            let hit = profiles::candidates(p, fh_hz, 0.15, profiles::LINE_BUFFER_W)
+                .into_iter().find(|c| c.pll_divide == pll);
+            if let Some(c) = hit {
+                let div = p.oscillators.iter()
+                    .flat_map(|o| o.dividers.iter().map(move |d| (o.hz, *d as u32)))
+                    .find(|(hz, d)| (hz / *d as f64 - c.f_dot).abs() < 1.0)
+                    .map_or(1, |(_, d)| d);
+                return (c.f_dot / 1e6, div);
+            }
+        }
+        (pll as f64 * fh_hz / 1e6, 1)
+    }
+
+    /// 水晶・分周・ドットクロックから PLL を決める欄。
+    ///
+    /// 基板の刻印や資料に書いてあるのは周波数なので、割り算をこちらでする。
+    /// ★**打っている途中の値は送らない。** 1文字ごとに PLL が外れて絵が消えるので、
+    ///   Enter か「この値で合わせる」で初めて書く
+    fn dot_clock_ui(&mut self, ui: &mut egui::Ui) {
+        const DIVS: [u32; 12] = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24];
+        if self.pll_locked_by_format() {
+            ui.weak("この入力のクロックは規格で決まっているので、調整しません");
+            return;
+        }
+        let fh_hz = self.shared.mode.lock().unwrap().as_ref()
+            .map_or(0.0, |m| m.hfreq_mhz_x1000 as f64 / 1000.0);
+        let owner = self.geo();
+        let moved = self.dotclk_ui.applied.is_some_and(|p| p != self.tune_pll_divide);
+        if self.dotclk_ui.owner != owner || moved {
+            self.dotclk_ui = DotClkUi { owner, ..Default::default() };
+        }
+        let (cur, cur_div) = self.current_dot_clock(fh_hz);
+        let mut dot = self.dotclk_ui.draft.unwrap_or(cur);
+        let mut div = if self.dotclk_ui.div > 0 { self.dotclk_ui.div } else { cur_div };
+        let mut edited = false;
+        let mut enter = false;
+        let mut mhz = |ui: &mut egui::Ui, v: &mut f64| {
+            let (changed, e) = mhz_field(ui, v);
+            enter |= e;
+            changed
+        };
+        ui.horizontal(|ui| {
+            theme::label_col(ui, "水晶");
+            let mut xtal = dot * div as f64;
+            if mhz(ui, &mut xtal) {
+                dot = xtal / div as f64;
+                edited = true;
+            }
+            egui::ComboBox::from_id_salt("dotclk_div")
+                .selected_text(format!("÷ {div}"))
+                .width(64.0)
+                .show_ui(ui, |ui| {
+                    for d in DIVS {
+                        if ui.selectable_label(d == div, format!("÷ {d}")).clicked() && d != div {
+                            // 水晶の値はそのままで、ドットクロックが変わる
+                            dot = xtal / d as f64;
+                            div = d;
+                            edited = true;
+                        }
+                    }
+                });
+        }).response.on_hover_text("基板の水晶に書いてある周波数と、それを何分の1にして\n\
+                                   使っているか。分周が分からなければ順に試してください");
+        ui.horizontal(|ui| {
+            theme::label_col(ui, "ドットクロック");
+            edited |= mhz(ui, &mut dot);
+        });
+        if edited {
+            self.dotclk_ui.draft = Some(dot);
+            self.dotclk_ui.div = div;
+            self.dotclk_ui.applied = None;
+        }
+        match profiles::from_dot_clock(self.input_port, dot * 1e6, fh_hz) {
+            Err(e) => { ui.colored_label(theme::AMBER, e); }
+            Ok(d) => {
+                let over = if d.oversample > 1 {
+                    format!("(×{} で読み取り)", d.oversample)
+                } else {
+                    String::new()
+                };
+                ui.monospace(format!("→ 1ライン {:.2} ドット  PLL {}{over}", d.dots, d.pll_divide));
+                if d.fits() {
+                    ui.colored_label(theme::OK, "整数に乗っています");
+                } else {
+                    ui.colored_label(theme::AMBER, format!(
+                        "整数から {:.2} ドットずれています。クロックか分周が違うかもしれません",
+                        d.residual()));
+                }
+                let same = d.pll_divide == self.tune_pll_divide;
+                // ★同じ値のときも押せるままにする。数字を打ってそのまま押すと、押した
+                //   瞬間はまだ前の値(=同じ)なので、無効にしておくと1回目が効かない
+                let clicked = ui.horizontal(|ui| {
+                    let c = ui.button("この値で合わせる").clicked();
+                    if same { ui.weak("いまの設定と同じ"); }
+                    c
+                }).inner;
+                if (clicked || enter) && !same {
+                    self.set_pll(d.pll_divide as u32);
+                    self.dotclk_ui.draft = Some(dot);
+                    self.dotclk_ui.div = div;
+                    self.dotclk_ui.applied = Some(d.pll_divide);
+                    self.mark_settings_dirty();
+                }
+            }
+        }
+    }
+
     fn tune_ui(&mut self, ui: &mut egui::Ui) {
         let mut send: Vec<(u16, u32)> = Vec::new();
         // ★生の CONFIG レジスタは詳細送り。値そのものは保持したままなので、
@@ -6129,8 +6271,10 @@ impl Session {
         // 9.72MHz では白の青/赤比が上下で0.43も違った。
         // 上限はgateware側の制限と同じ。超えるとDATACLKがpixドメインのタイミング
         // 制約を超え、実機ではボードごとハングした(4095で14秒)。
+        // ★デジタルRGB は TVP を通らないので 12MHz の下限は無い(インベーダーは 4.992MHz)。
+        //   下限を掛けると DragValue が表示しただけで値を書き換えてしまう
         let pll_min = match self.shared.mode.lock().unwrap().as_ref() {
-            Some(m) if m.hfreq_mhz_x1000 > 0 => {
+            Some(m) if m.hfreq_mhz_x1000 > 0 && self.input_port.uses_tvp() => {
                 // fH[Hz] = hfreq_mhz_x1000 / 1000。pll_div >= 12e6 / fH
                 let fh = m.hfreq_mhz_x1000 as f64 / 1000.0;
                 ((12.0e6 / fh).ceil() as i32).clamp(200, 2304)
@@ -8671,6 +8815,32 @@ mod tests {
             s.toggle_fit();
             assert_eq!(s.mon, geometry::fit_mon_fill(&s.render_params(), fill).unwrap());
         }
+    }
+
+    /// ドットクロックの欄は、打っている途中では値を変えず、Enter で値の確定と
+    /// 「Enter が押された」が同じフレームに来る(そのフレームで適用するので)
+    #[test]
+    fn mhz_field_commits_only_on_enter() {
+        let ctx = egui::Context::default();
+        let mut v = 7.159_f64;
+        let mut frame = |v: &mut f64, events: Vec<egui::Event>| {
+            let mut out = (false, false);
+            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() },
+                               |ui| out = mhz_field(ui, v));
+            out
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers: Default::default(),
+        };
+        frame(&mut v, vec![]);
+        frame(&mut v, vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
+        frame(&mut v, vec![]);
+        for c in ["4", ".", "9", "9", "2"] {
+            frame(&mut v, vec![egui::Event::Text(c.into())]);
+            assert_eq!(v, 7.159, "打っている途中で値が変わった");
+        }
+        let got = frame(&mut v, vec![key(egui::Key::Enter, true)]);
+        assert_eq!((v, got), (4.992, (true, true)));
     }
 
     #[test]
