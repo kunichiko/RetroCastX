@@ -1335,12 +1335,26 @@ pub const PROFILES: &[Profile] = &[
     arcade_board("arcade_fx1b", "TAITO FX-1B（Gダライアス）", true,
         &[Clock { name: "53.693MHz", hz: 53.693e6, dividers: &[4] }],
         &[kmtu("Gダライアス（近似）", 15.732, 59.82, 853, 263)]),
-    arcade_board("arcade_truxton2", "東亜プラン（達人王）", true,
-        &[Clock { name: "27MHz", hz: 27e6, dividers: &[4] }],
-        &[arcade_mode("320x240", 6.75e6, 432, 262)]),
-    arcade_board("arcade_mahoudai", "ライジング（魔法大作戦）", true,
-        &[Clock { name: "27MHz", hz: 27e6, dividers: &[4] }],
-        &[arcade_mode("320x240", 6.75e6, 432, 262)]),
+    // 達人王と魔法大作戦は、実機で 15.63kHz / 59.41Hz(= 6.75MHz / 432 / 263)。262 ラインだと
+    // 59.64Hz = 60Hz の行になり、実機の信号(59Hz)で初期値が引かれない。
+    // 管面は実機の持ち主が合わせて書き出した値(Viewer 1.1.5、2026-12-16)。絵の中心は
+    // 録画の画面の目盛りから読んだ位置(1ラインの 0.569)とも合う
+    Profile {
+        presets: &[
+            Preset { band: 15, fv: Some(59), mon: Some([0.8200, -0.0700, 1.0139, -0.0323]), pll: None },
+        ],
+        ..arcade_board("arcade_truxton2", "東亜プラン（達人王）", true,
+            &[Clock { name: "27MHz", hz: 27e6, dividers: &[4] }],
+            &[arcade_mode("320x240", 6.75e6, 432, 263)])
+    },
+    Profile {
+        presets: &[
+            Preset { band: 15, fv: Some(59), mon: Some([0.8000, -0.0700, 1.0139, -0.0323]), pll: None },
+        ],
+        ..arcade_board("arcade_mahoudai", "ライジング（魔法大作戦）", true,
+            &[Clock { name: "27MHz", hz: 27e6, dividers: &[4] }],
+            &[arcade_mode("320x240", 6.75e6, 432, 263)])
+    },
     // ===== OUTLAW ビデオ信号ジェネレータの内蔵プリセットに合わせた機種 =====
     //
     // まどさん作の OUTLAW(取扱説明書 2026-11-27 版の 6章「内蔵プリセット」42 個)を
@@ -2966,8 +2980,8 @@ mod tests {
             ("arcade_naomi", 15734, 263, 858),
             ("arcade_f3", 15443, 262, 864),
             ("arcade_fx1b", 15732, 263, 853),
-            ("arcade_truxton2", 15625, 262, 864),
-            ("arcade_mahoudai", 15625, 262, 864),
+            ("arcade_truxton2", 15625, 263, 864),
+            ("arcade_mahoudai", 15625, 263, 864),
         ] {
             let p = by_key(key).unwrap();
             assert!(is_arcade(key) && !p.auto_pick && !p.verified);
