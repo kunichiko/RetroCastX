@@ -2689,7 +2689,8 @@ impl Session {
                             一覧に無い機種を繋いだときに。スキャンは遅くなる".into()));
             }
             for p in port.profiles() {
-                if profiles::is_arcade(p.key) && p.key != profiles::ARCADE { continue; }
+                // 基板別の機種は「アーケード」の一覧にまとめる。入力4 にはその一覧が無い
+                if port.uses_tvp() && profiles::is_arcade(p.key) && p.key != profiles::ARCADE { continue; }
                 // ★ボタンに「未検証」の印は付けない。機種が増えて多くのボタンに付き、
                 //   見栄えが悪く場所も食った。選んだ機種が実機で未確認なら、一覧の下に
                 //   一行で出す(下の unverified_note)

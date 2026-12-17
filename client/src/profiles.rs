@@ -31,6 +31,13 @@ use crate::protocol as proto;
 /// 下回るとクランプが効かなくなり画面の下ほど色がずれる(実測: 12.02MHz は正常、
 /// 11.25MHz から崩れ、9.72MHz では白の青/赤比が上下で0.43違った)。
 const TVP_DOTCLK_MIN: f64 = 12.0e6;
+
+/// 機種 `p` を受けるときのサンプリングの下限[Hz]。デジタルRGB は TVP を通らず、
+/// FPGA が 45MHz で読んで1ドットに1回拾うので、倍に増やす必要が無い
+fn dotclk_min(p: &Profile) -> f64 {
+    if p.port.uses_tvp() { TVP_DOTCLK_MIN } else { 0.0 }
+}
+
 pub const PLL_MIN: i32 = 200;
 /// ラインバッファの幅[サンプル](gateware の TvpCapture width)。1ラインが
 /// 入り切らないと外接矩形が有効映像の幅を表さなくなるので、実用上限はこちら
@@ -328,7 +335,7 @@ impl Profile {
     /// 時計回りの四半回転数。従来の汎用設定では映像モードごとの回転を使う。
     pub fn default_rotation(&self) -> Option<u32> {
         match self.key {
-            "arcade_truxton2" | "arcade_mahoudai" => Some(3),
+            "arcade_truxton2" | "arcade_mahoudai" | "arcade_invaders" => Some(3),
             key if is_arcade(key) && key != ARCADE => Some(0),
             _ => None,
         }
@@ -1714,6 +1721,32 @@ pub const PROFILES: &[Profile] = &[
             Preset { band: 15, fv: Some(60), mon: Some([0.7797, 0.0, 0.8482, 0.0038]), pll: None },
         ],
     },
+    // ★**実基板では未確認。** タイトーのスペースインベーダー(カラー版 / Part II)と、
+    //   同じ基板の系統(ルナレスキューなど)。R/G/B が各1本の8色で、複合同期を
+    //   HS に入れる(ゲートウェアが VSYNC を取り出す。VS は空けておく)。
+    //   タイミングは MAME の mw8080bw(19.968MHz / 4、320 ドット × 262 ライン、有効
+    //   256 × 224)。同期の混ぜ方・極性・出力の電圧は MAME からは分からない。
+    //   2枚目の基板を信号源にした試験(gateware/retrocastx_drgb_gen.py の invaders)では
+    //   OR / XOR とも映った。初期の白黒基板はコンポジットなので、ここでは受けられない
+    Profile {
+        key: "arcade_invaders",
+        label: "インベーダー系 (カラー基板)",
+        input_regs: &[],
+        csync: false,
+        auto_pick: false,
+        oscillators: &[Clock { name: "19.968MHz", hz: 19.968e6, dividers: &[4] }],
+        htotal_multiple: 1,
+        verified: false,
+        ycbcr: false,
+        palette: crate::palette::Palette::Rgb8,
+        port: Port::Digital,
+        modes: &[arcade_mode("256x224", 4.992e6, 320, 262)],
+        // 管面の 90%(上の機種と同じ式)。320 中 48〜304。縦は複合同期で VSYNC に
+        // 気づくのが1ライン遅れるぶんを入れて、262 ライン中 25〜249
+        presets: &[
+            Preset { band: 15, fv: Some(60), mon: Some([0.8889, -0.0500, 0.9500, -0.0229]), pll: None },
+        ],
+    },
 ];
 
 /// 自動推定で「その機種のモードの近く」とみなす fH の幅(相対)。ドットクロックの
@@ -1863,7 +1896,7 @@ pub fn candidates(p: &Profile, fh_hz: f64, max_residual: f64, max_pll: i32) -> V
             // 情報は失われず、8の倍数のままでもある(15kHz 512x512 の 1:1 は
             // 608 = 9.7MHz で下限割れなので、2倍の1216を使う)
             let (mut pll, mut over) = (n, 1);
-            while f_dot * (over as f64) < TVP_DOTCLK_MIN && pll * 2 <= max_pll {
+            while f_dot * (over as f64) < dotclk_min(p) && pll * 2 <= max_pll {
                 pll *= 2;
                 over *= 2;
             }
@@ -2052,7 +2085,7 @@ fn table_matches(p: &Profile, fh_hz: f64, vtotal: u32) -> Vec<Candidate> {
         .map(|(m, (ht, _))| {
             let f_dot = fh_hz * ht as f64;
             let (mut pll, mut over) = (ht as i32, 1);
-            while f_dot * (over as f64) < TVP_DOTCLK_MIN && pll * 2 <= LINE_BUFFER_W {
+            while f_dot * (over as f64) < dotclk_min(p) && pll * 2 <= LINE_BUFFER_W {
                 pll *= 2;
                 over *= 2;
             }
@@ -2857,6 +2890,19 @@ mod tests {
             assert_eq!(points[0].pll_divide, pll, "{key}");
             assert_eq!(best_vt(p, fh as f64, lines).unwrap().pll_divide as u32, pll, "{key}");
         }
+    }
+
+    /// インベーダー系は入力4 だけに出て、倍に増やさず 1ライン 320 で取る
+    #[test]
+    fn invaders_is_digital_and_not_oversampled() {
+        let p = by_key("arcade_invaders").unwrap();
+        assert!(!p.auto_pick && !p.verified && p.default_rotation() == Some(3));
+        for port in Port::ALL {
+            assert_eq!(p.on_port(port), port == Port::Digital);
+        }
+        let points = scan_candidates_vt(p, 15600.0, 262);
+        assert_eq!(points.iter().map(|c| (c.pll_divide, c.oversample)).collect::<Vec<_>>(), [(320, 1)]);
+        assert_eq!(best_vt(p, 15600.0, 262).unwrap().pll_divide, 320);
     }
 
     /// 複合同期の機種は入力2・入力3のどちらでも選べ、HSYNC/VSYNC が別々の機種は
