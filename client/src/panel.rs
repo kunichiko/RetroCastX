@@ -1372,6 +1372,10 @@ impl Session {
             "映らない・ずれるときの調整です。通常はホームの「スキャン」で合います。")
             .size(11.5).color(MUTED));
         ui.add_space(4.0);
+        group(ui, "ドットクロック", |ui| {
+            self.dot_clock_ui(ui);
+        });
+        ui.add_space(6.0);
         group(ui, "", |ui| {
             self.tune_ui(ui);
         });
