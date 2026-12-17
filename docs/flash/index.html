@@ -33,7 +33,9 @@ a{color:var(--accent-ink)}
 .note{font-size:13px;color:var(--muted)}
 /* リリースノートはタグの注釈文をそのまま入れるので、改行を保たないと
    箇条書きが1行に潰れて読めなくなる。ここだけ pre-wrap にする。 */
-#b-note{white-space:pre-wrap}
+#b-note,#latest-note{white-space:pre-wrap}
+#latest-ver{font-size:20px;font-weight:600;margin:0}
+summary{font-size:13px;color:var(--accent-ink);cursor:pointer}
 </style>
 </head>
 <body>
@@ -50,6 +52,17 @@ CH347F → ポゴピン → Colorlight i5 の JTAG で、ECP5 の SPI フラッ�
 <div class="warn" id="unsupported" style="display:none">
 このブラウザは WebUSB に対応していません。Chrome または Edge で開いてください
 (Safari / Firefox は非対応です)。
+</div>
+
+<div class="card">
+  <h2>最新のゲートウェア</h2>
+  <p id="latest-ver">確認中…</p>
+  <p class="note">いまボードに入っている版は、Viewer のボード一覧に「fw 1.2.3」の形で出ます。
+  過去の版と変更点は、下の「2. ビットストリームを選ぶ」で接続しなくても見られます。</p>
+  <details id="latest-detail" style="display:none">
+    <summary>この版の変更点</summary>
+    <p class="note" id="latest-note"></p>
+  </details>
 </div>
 
 <div class="card">
@@ -171,7 +184,7 @@ $('btn-connect').addEventListener('click', async () => {
     $('btn-connect').textContent = '接続済み';
     log(`接続しました: ${info.product} IF${info.interface}`, 'ok');
     await readIdcode();
-    await loadManifest();
+    warnIdcodeMismatch();   // 接続前に選んであった場合はここで初めて照合できる
   } catch (e) {
     log(`接続エラー: ${e.message}`, 'ng');
     $('btn-connect').disabled = false;
@@ -207,6 +220,8 @@ $('btn-refresh').addEventListener('click', async () => {
 });
 
 // --- ビットストリームの一覧 (同一オリジンの manifest.json) ---------------
+// 更新が出ているかを見るだけの人もいるので、接続を待たずページを開いた時点で
+// 読む。WebUSB 非対応のブラウザでも一覧と変更点は見られる。
 async function loadManifest() {
   const sel = $('sel-bit');
   sel.innerHTML = '';
@@ -215,21 +230,33 @@ async function loadManifest() {
   sel.appendChild(ph);
   try {
     const res = await fetch('bitstreams/manifest.json', { cache: 'no-cache' });
-    if (res.ok) {
-      const list = (await res.json()).bitstreams || [];
-      for (const b of list) {
-        const o = new Option(`${b.name}${b.date ? ` (${b.date})` : ''}`, `bitstreams/${b.file}`);
-        o.dataset.note = b.note || '';
-        sel.appendChild(o);
-      }
-      if (list.length === 0) log('配布済みビットストリームはまだありません。ローカルファイルを選んでください。');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const list = (await res.json()).bitstreams || [];
+    showLatest(list[0]);   // 新しい順に並んでいる (gateware-release.yml が先頭に足す)
+    for (const b of list) {
+      const o = new Option(`${b.name}${b.date ? ` (${b.date})` : ''}`, `bitstreams/${b.file}`);
+      o.dataset.note = b.note || '';
+      sel.appendChild(o);
     }
+    if (list.length === 0) log('配布済みビットストリームはまだありません。ローカルファイルを選んでください。');
   } catch (e) {
-    log(`一覧を取得できませんでした: ${e.message}`);
+    $('latest-ver').textContent = '一覧を取得できませんでした';
+    log(`一覧を取得できませんでした: ${e.message}。ページを再読み込みしてください。`, 'ng');
   }
   sel.appendChild(new Option('ローカルファイルから選択...', '__local__'));
   sel.disabled = false;
 }
+
+function showLatest(b) {
+  if (!b) { $('latest-ver').textContent = 'まだありません'; return; }
+  $('latest-ver').textContent = `${b.name}${b.date ? ` (${b.date})` : ''}`;
+  if (b.note) {
+    $('latest-note').textContent = b.note;
+    $('latest-detail').style.display = '';
+  }
+}
+
+loadManifest();
 
 $('sel-bit').addEventListener('change', async () => {
   const sel = $('sel-bit');
@@ -265,10 +292,14 @@ function setBitstream(buf, name) {
   $('b-idcode').textContent = parsed.idcode === null ? '(取得できず)' : `0x${hex8(parsed.idcode)}`;
   $('bitinfo').style.display = '';
   log(`${name} を読み込みました (${parsed.data.length.toLocaleString()} bytes, Part=${parsed.header.Part || '?'})`);
-  if (parsed.idcode !== null && deviceIdcode !== null && parsed.idcode !== deviceIdcode) {
-    log(`警告: ビットストリームの IDCODE (0x${hex8(parsed.idcode)}) が実機 (0x${hex8(deviceIdcode)}) と一致しません`, 'ng');
-  }
+  warnIdcodeMismatch();
   updateFlashButton();
+}
+
+function warnIdcodeMismatch() {
+  if (bitstream && bitstream.idcode !== null && deviceIdcode !== null && bitstream.idcode !== deviceIdcode) {
+    log(`警告: ビットストリームの IDCODE (0x${hex8(bitstream.idcode)}) が実機 (0x${hex8(deviceIdcode)}) と一致しません`, 'ng');
+  }
 }
 
 // --- 書き込み -----------------------------------------------------------
