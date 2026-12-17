@@ -452,6 +452,17 @@ pub fn machines() -> Vec<Machine> {
                     .pal(crate::palette::Palette::Rgbi16),
             ],
         },
+        Machine {
+            key: "arcade_invaders",
+            label: "インベーダー系 (カラー基板)",
+            port: Port::Digital,
+            kind: Kind::Rgb,
+            modes: vec![
+                m("256x224", t(4.992, 320, 16, 48, 256, 262, 4, 26, 224, Progressive),
+                  1, false, "MAME の mw8080bw の値。8色")
+                    .pal(crate::palette::Palette::Rgb8),
+            ],
+        },
     ]
 }
 

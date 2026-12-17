@@ -1300,7 +1300,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     let mut last_geom: Option<Instant> = None;
     let mut last_report = Instant::now();
     let mut bytes_since = 0u64;
-    let mut frames_since = 0u32;
+    let mut frame_rate = FrameRate::default();
     // フレーム差し替えでUIを待った時間(合計と最大)。統計で出す
     let mut publish_wait_us = 0u64;
     let mut publish_wait_max_us = 0u64;
@@ -1715,7 +1715,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             Err(_) => {
                 asm.finish_seq_if_idle(Instant::now());
                 tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
-                   &mut bytes_since, &mut frames_since,
+                   &mut bytes_since, &mut frame_rate,
                    &mut publish_wait_us, &mut publish_wait_max_us);
                 continue;
             }
@@ -1923,7 +1923,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             repaint();
         }
         if let Some(mut frame) = fed.or_else(|| asm.take_decoded()) {
-            frames_since += 1;
+            frame_rate.frame(Instant::now());
             *shared.mode.lock().unwrap() = asm.mode.clone();
             // UI は Arc を受け取るだけ。GPU 転送と並行して次のフレームを公開できる。
             let t_wait = Instant::now();
@@ -1977,7 +1977,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         let _ = free_tx.send(buf);
 
         tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
-                   &mut bytes_since, &mut frames_since,
+                   &mut bytes_since, &mut frame_rate,
                    &mut publish_wait_us, &mut publish_wait_max_us);
     }
 }
@@ -2086,6 +2086,44 @@ fn reset_counters(shared: &Shared, asm: &mut FrameAssembler) {
     s.lost_per_s = 0.0;
 }
 
+/// 組み立て終えたフレームの毎秒の枚数。
+///
+/// ★**枚数を集計の長さで割らない。** 集計は 0.5 秒ごとなので、59.54Hz は 30 枚の回と
+///   29 枚の回があり、60.0 と 57.9 を行き来して「落としている」ように見えた。
+///   前の集計の最後のフレームから今回の最後のフレームまでの時間で割れば、端数が出ない。
+#[derive(Default)]
+struct FrameRate {
+    n: u32,
+    /// いちばん新しいフレームの時刻
+    last: Option<Instant>,
+    /// 前の集計の最後のフレームの時刻
+    mark: Option<Instant>,
+}
+
+impl FrameRate {
+    fn frame(&mut self, now: Instant) {
+        self.n += 1;
+        self.last = Some(now);
+    }
+
+    /// 集計して次の区間へ移る。`secs` は集計の長さで、基準にするフレームがまだ無い
+    /// とき(映り始め・途切れた後)だけ使う
+    fn take(&mut self, secs: f32) -> f32 {
+        let n = std::mem::take(&mut self.n);
+        if n == 0 {
+            // 途切れていた時間を次の区間に含めない
+            self.mark = None;
+            return 0.0;
+        }
+        let span = self.mark.zip(self.last).map(|(a, b)| (b - a).as_secs_f32());
+        self.mark = self.last;
+        match span {
+            Some(t) if t > 0.0 => n as f32 / t,
+            _ => n as f32 / secs,
+        }
+    }
+}
+
 fn tick_stats(
     shared: &Shared,
     asm: &mut FrameAssembler,
@@ -2095,7 +2133,7 @@ fn tick_stats(
     weave: &WeaveMeter,
     last_report: &mut Instant,
     bytes_since: &mut u64,
-    frames_since: &mut u32,
+    frame_rate: &mut FrameRate,
     publish_wait_us: &mut u64,
     publish_wait_max_us: &mut u64,
 ) {
@@ -2148,7 +2186,7 @@ fn tick_stats(
         pps,
         lost_per_s,
         mbps: (*bytes_since as f32 * 8.0) / secs / 1e6,
-        fps: *frames_since as f32 / secs,
+        fps: frame_rate.take(secs),
         lost_packets: asm.stats.lost_packets,
         queue_drops: shared.queue_drops.load(Ordering::Relaxed),
         orphan_lines: asm.stats.orphan_lines,
@@ -2187,7 +2225,6 @@ fn tick_stats(
     };
     *last_report = Instant::now();
     *bytes_since = 0;
-    *frames_since = 0;
     *publish_wait_us = 0;
     *publish_wait_max_us = 0;
 }
@@ -2196,6 +2233,29 @@ fn tick_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 59.54Hz を 0.5 秒ごとに集計しても 58 と 60 を行き来しない。途切れたら 0 に落ち、
+    /// 戻った最初の区間に途切れた時間を含めない
+    #[test]
+    fn frame_rate_has_no_counting_error() {
+        let t0 = Instant::now();
+        let at = |s: f64| t0 + Duration::from_secs_f64(s);
+        let mut r = FrameRate::default();
+        let (mut k, mut got): (u32, Vec<f32>) = (0, Vec::new());
+        for tick in 1..=20 {
+            while k as f64 / 59.54 < tick as f64 * 0.5 {
+                r.frame(at(k as f64 / 59.54));
+                k += 1;
+            }
+            got.push(r.take(0.5));
+        }
+        assert!(got[1..].iter().all(|f| (f - 59.54).abs() < 0.05), "{got:?}");
+        assert_eq!(r.take(0.5), 0.0);
+        for k in 0..30 {
+            r.frame(at(100.0 + k as f64 / 60.0));
+        }
+        assert_eq!(r.take(0.5), 60.0);
+    }
 
     #[test]
     fn blanking_publishes_black_while_the_renderer_holds_the_previous_frame() {
@@ -2505,7 +2565,7 @@ mod stats_reset_tests {
         shared.queue_drops.store(7, Ordering::Relaxed);
         let (noise, abox, tune, weave) = (NoiseMeter::default(), ActiveBox::default(),
                                           TuneMeter::default(), WeaveMeter::default());
-        let (mut bytes, mut frames, mut w, mut wmax) = (0u64, 0u32, 0u64, 0u64);
+        let (mut bytes, mut frames, mut w, mut wmax) = (0u64, FrameRate::default(), 0u64, 0u64);
         let mut last = Instant::now() - Duration::from_secs(1);
         tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last,
                    &mut bytes, &mut frames, &mut w, &mut wmax);
@@ -2545,7 +2605,7 @@ mod jumbo_tests {
         asm.stats.lost_packets = lost;
         let (noise, abox, tune, weave) = (NoiseMeter::default(), ActiveBox::default(),
                                           TuneMeter::default(), WeaveMeter::default());
-        let (mut bytes, mut frames, mut w, mut wmax) = (0u64, 0u32, 0u64, 0u64);
+        let (mut bytes, mut frames, mut w, mut wmax) = (0u64, FrameRate::default(), 0u64, 0u64);
         let mut last = Instant::now() - Duration::from_secs(1);
         tick_stats(shared, asm, &noise, &abox, &tune, &weave, &mut last,
                    &mut bytes, &mut frames, &mut w, &mut wmax);
