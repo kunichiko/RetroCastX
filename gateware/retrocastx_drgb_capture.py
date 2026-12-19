@@ -397,6 +397,23 @@ class DigitalRgbCapture(Module):
         line = Signal(16)
         frame = Signal(16)
         ts_line = Signal(32)
+        # ★**timestamp はドットクロックの時計で数える。** 以前は始まりごとに htotal を
+        #   足すだけで、ラインの長さの揺れが消えていた(TVP の経路は DATACLK の自走
+        #   カウンタを HS の縁で読む)。
+        #   ★**拾ったドット(dot)を数えてはいけない。** 拾う位置はラインの始まりごとに
+        #   合わせ直すので、端数のドットがラインごとに切り捨て・切り上げられ、時計と
+        #   してずれていく(シミュレーションで 20 ライン 6 ドット)。ここでは同じ
+        #   平均のドット長で、**合わせ直さない**分数の足し込みを別に回す
+        clk_acc = Signal(25)
+        dot_cnt = Signal(32)
+        self.sync += If(~ready,
+            clk_acc.eq(0),
+        ).Elif(clk_acc >= hsum,
+            clk_acc.eq(clk_acc - hsum + step),
+            dot_cnt.eq(dot_cnt + 1),
+        ).Else(
+            clk_acc.eq(clk_acc + step),
+        )
         vs_pend = Signal()
         vs_now = Signal()
         self.comb += vs_now.eq(vs_pend | vs_edge)
@@ -419,8 +436,11 @@ class DigitalRgbCapture(Module):
                 ).Else(self.stat_drops.eq(self.stat_drops + 1)),
             ),
             If(vs_edge & ~start, vs_pend.eq(1)),
+            # 縁が予想より遅れて来たら(はずみ車が先に数えたライン)、本物の縁で
+            # 読み直す。timestamp はそのラインを送るときに使うので間に合う
+            If(rephase, ts_line.eq(dot_cnt)),
             If(start,
-                ts_line.eq(ts_line + self.cfg_htotal),
+                ts_line.eq(dot_cnt),
                 If(vs_now,
                     vs_pend.eq(0),
                     line.eq(0),
