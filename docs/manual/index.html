@@ -270,6 +270,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p>Intel の有線 LAN などでは、受信バッファーの既定値(256)では足りず、映像が欠けたり音が途切れたりします。管理者の PowerShell で次を実行して 2048 にします。</p>
 <pre><code>Set-NetAdapterAdvancedProperty -Name 'イーサネット' -RegistryKeyword '*ReceiveBuffers' -RegistryValue 2048</code></pre>
 <p>足りないときは Viewer が起動時に知らせ、アダプタ名を入れたコマンドを出します。</p>
+<div class="warn">NIC の種類によっては、受信バッファーを 512 程度までしか増やせないものがあります。そうした NIC ではパケットを落とし、映像が欠けたり音が途切れたりして、まともに使えない可能性があります。その場合は、受信バッファーを 2048 まで増やせる NIC を使うことを検討してください。</div>
 <h4 id="win-firewall">ファイアウォール</h4>
 <p>Windows のファイアウォールが Viewer の受信を許可していないと、ボードがルータやハブの先にあるときに、ボードからの応答がブロックされて見つかりません。PC とボードを LAN ケーブルで直結しているときは、許可が無くても見つかります。</p>
 <p>ボードがしばらく見つからないと、Viewer がファイアウォールの設定を調べ、許可されていなければ「ファイアウォールで許可する」ボタンを出します。押すと管理者の確認(UAC)が出て、プライベートとパブリックの両方のネットワークで許可します。Windows 自身の許可の確認ダイアログは出ないので、このボタンを使ってください。</p>
@@ -597,7 +598,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <h3 id="trouble-dropout">映像が欠ける / 音が途切れる</h3>
 <ul>
-  <li>Windows なら、NIC の受信バッファーを広げてください(<a href="#win-nic-buffer">NIC の受信バッファーを広げる</a>)。</li>
+  <li>Windows なら、NIC の受信バッファーを広げてください(<a href="#win-nic-buffer">NIC の受信バッファーを広げる</a>)。512 程度までしか増やせない NIC では、改善しないことがあります。</li>
   <li>Wi-Fi ではなく有線 LAN でつないでください。</li>
   <li>「通信」の「いまの通信」で「ロスト」が増えて琥珀色になっているときは、通信量を減らします。通信量は「伝送形式 × 間引き × 1行おき」で決まります。
     <ul>
