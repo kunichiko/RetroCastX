@@ -108,6 +108,7 @@ figure img{max-width:100%;height:auto;border-radius:8px;border:1px solid var(--l
 figcaption{font-size:13px;color:var(--muted);margin-top:6px}
 /* C109 本の線画は白地で描いてあるので、黒地の上では白い台紙に載せる */
 figure img.diagram{background:#fff;padding:14px 18px;border-color:transparent}
+figure.shot-page img{max-width:min(100%,365px)}
 figure.ph{border:1px dashed var(--line);border-radius:8px;padding:40px 16px;color:var(--muted);background:var(--surface)}
 figure.ph figcaption::before{content:"(図を用意する)";display:block;font-size:12px}
 dl.keys{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:12px 0}
@@ -299,7 +300,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>前回開いていたボードは、次に起動したとき自動で開き直します。</li>
 </ul>
 <p>ボードが見つからないあいだは「ボードの電源と LAN ケーブルを確かめてください。」と出ます。見つからないときは<a href="#trouble-no-board">困ったとき</a>を見てください。</p>
-<figure class="ph"><figcaption>ランチャーの画面</figcaption></figure>
+<figure><img src="img/launcher.jpg" alt="ランチャー。見つかったボード devsim が一覧に出ている" loading="lazy" style="max-width:min(100%,440px)"><figcaption>ランチャー(ダミーデバイスを表示しているところ)</figcaption></figure>
 
 <h3 id="select-input">入力と機種を選ぶ</h3>
 <p>パネルの「ホーム」で、まず「入力」の4つのボタン(入力1 ビデオ / 入力2 RGB 21ピン / 入力3 RGB 15ピン / 入力4 デジタルRGB)から端子を選び、次に「入力N の機種」でつないだ機種を選びます。一覧に無い機種は「汎用」を、アーケード基板は「アーケード」の一覧から選びます。実機で確かめていない機種を選ぶと「実機では未確認の機種です」と出ます。</p>
@@ -389,8 +390,8 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p>同期の種類としくみの詳しい説明は、<a href="https://github.com/kunichiko/RetroCastX/blob/main/docs/rgb-input-guide.md">入力2・入力3の使い分けについて</a>にあります。</p>
 
 <h3 id="digital-rgb-cable">入力4(デジタルRGB)のケーブル</h3>
-<figure><img class="diagram" src="../images/input4-digital-rgb-pinout.svg" alt="入力4 のピン配置図"><figcaption>入力4(10ピンヘッダ)のピン配置</figcaption></figure>
-<p>コネクタは 2×5 のボックスヘッダ(2.54mm ピッチ)で、一般的な10芯のフラットケーブルと圧接ソケットが使えます。基板 v0.9.0 はコネクタもピン配置も違うので、この図は使えません。</p>
+<figure><img class="diagram" src="img/input4-digital-rgb-pinout.svg" alt="入力4 のピン配置図"><figcaption>入力4(10ピンヘッダ)のピン配置</figcaption></figure>
+<p>コネクタは 2×5 のボックスヘッダ(2.54mm ピッチ)で、一般的な10芯のフラットケーブルと圧接ソケットが使えます。</p>
 <div class="table-wrap"><table>
   <thead><tr><th>ピン</th><th>信号</th><th>内容</th></tr></thead>
   <tr><td>1</td><td>GND</td><td>グランド(フラットケーブルの赤い線)</td></tr>
@@ -418,6 +419,8 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <h3 id="viewer-panel">パネル</h3>
 <p><kbd>Tab</kbd> でパネルを出したり隠したりします。パネルは「ホーム」と、そこから開く次のページに分かれています。</p>
+<figure><img src="img/viewer-panel.jpg" alt="映像の右側にパネルを出した Viewer のウィンドウ" loading="lazy"><figcaption>パネルを出したところ(ホーム)。パネルは映像の上に重なって表示されます。映像はダミーデバイスの試験信号です</figcaption></figure>
+<figure><img src="img/viewer-nopanel.jpg" alt="パネルを閉じて映像だけを表示した Viewer のウィンドウ" loading="lazy"><figcaption>パネルを閉じたところ</figcaption></figure>
 <div class="table-wrap"><table>
   <thead><tr><th>ページ</th><th>内容</th></tr></thead>
   <tr><td>ホーム</td><td>入力の端子と機種、音量。「スキャン」「ベゼル」「低遅延全画面」のボタンと、ほかのページを開くボタン</td></tr>
@@ -430,12 +433,12 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td>同期の調整(上級)</td><td>映らない・ずれるときの調整。ドットクロック、位相、フルスキャン</td></tr>
   <tr><td>診断</td><td>解像度・周波数などの数値、受信の統計、タイミングチャート、表示遅延の計測</td></tr>
 </table></div>
-<p class="todo">ページごとのスクリーンショットを1枚ずつ。</p>
 
 <h3 id="viewer-fit">画面の大きさを合わせる</h3>
 <p><kbd>F</kbd> を押すたびに、映像を管面の 90% と 100% に交互に合わせます。「映像」の「90%」「100%」からも選べます。RGB は実測した映像の範囲を、コンポジット / S端子は規格の範囲を 100% とします。</p>
 <p>管面(H幅・H位置・V幅・V位置)と PLL・位相は、<b>機種 × 周波数帯</b>ごとに覚えます。31kHz の X68000 で合わせた値が、31kHz の別機種に使われることはありません。</p>
 <p>「映像」の「形と見せ方」では、管面の縦横比(そのまま / 4:3 / 1:1 / 16:9)と、拡大のしかた(ニアレスト / バイリニア / sharp-bilinear)も選べます。</p>
+<figure class="shot-page"><img src="img/page-video.jpg" alt="パネルの「映像」ページ" loading="lazy"><figcaption>「映像」ページ</figcaption></figure>
 
 <h3 id="viewer-bezel">筐体の枠</h3>
 <p>モニタの枠(ベゼル)を映像のまわりに出せます。「映像」→「形と見せ方」の「枠」で選びます。いま選べるのは「SHARP CZ-612D」だけです。</p>
@@ -471,6 +474,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>「枠なし」でタイトルバーを消せます(最初から入っています)。</li>
   <li>ウィンドウの大きさはプルダウンで選びます。映像の解像度が変わってもウィンドウの大きさは変わりません。縦画面は「4:3 縦長」を選びます。</li>
 </ul>
+<figure class="shot-page"><img src="img/page-output.jpg" alt="パネルの「出力・連携」ページ" loading="lazy"><figcaption>「出力・連携」ページ。低遅延全画面の設定、配信(OBS 用)、リモート入力</figcaption></figure>
 
 <h3 id="viewer-multi">複数のボードを使う</h3>
 <p>RetroCast X を何台もハブにつないでおけば、ケーブルを差し替えずに、PC の側で見たいボードを選んで映せます。</p>
@@ -483,9 +487,11 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li><b>IP</b>: ふつうは「自動」のままで使えます。「固定」にすると、IP アドレスを指定できます。固定の値を間違えても、Viewer はボードを見つけられるので元に戻せます。</li>
   <li>名前と IP はボードの側に保存されます。「適用」だけでは電源を切ると元に戻るので、残すときは「EEPROMへ焼く」を押します。</li>
 </ul>
+<figure class="shot-page"><img src="img/page-board.jpg" alt="パネルの「ボード」ページ" loading="lazy"><figcaption>「ボード」ページ。「個体設定(名前 / IP)」は「接続」の中にあります</figcaption></figure>
 
 <h3 id="viewer-remote">MimicX でリモート操作する(macOS)</h3>
-<p>RetroCast X の画面を見ながら、MimicX(HID アダプタ)経由で実機にキー入力を送れます。</p>
+<p>RetroCast X の画面を見ながら、MimicX(HID アダプタ)経由で実機にキー入力を送れます。Viewer から MimicX へ転送するのはキーボードの入力だけで、MimicX がいま対応しているキーボードは X68000 のものだけです。そのため、この機能でキー入力を送れるのは、いまのところ X68000 だけです。</p>
+<p>ゲームコントローラーの操作は Viewer を通しません。Viewer が前面にあっても MimicX のアプリが直接受け取り、ATARI 仕様のジョイスティック(MSX、FM TOWNS など)として実機に送る仕組みになっています。</p>
 <ol>
   <li>MimicX を起動し、アダプタに接続して、キーボード操作の画面に入ります。</li>
   <li>RetroCast X のパネルの「出力・連携」→「リモート入力」で転送をオンにするか、<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> を押します。</li>
@@ -504,10 +510,12 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>入力1(ビデオ)はクロックが規格で決まっているので、この調整はありません。</li>
 </ul>
 <p>位相は「位相」の欄(0〜31)と −/+ で動かせます。文字や細い線がいちばんくっきり見える位置に合わせます。迷ったら「スキャン」で自動で合わせ直せます。</p>
+<figure class="shot-page"><img src="img/page-sync.jpg" alt="パネルの「同期の調整」ページ" loading="lazy"><figcaption>「同期の調整」ページ。上が「ドットクロック」、下の方に「位相」</figcaption></figure>
 
 <h3 id="tuning-profile">機種の設定をファイルに書き出す</h3>
 <p>一覧に無い機種を合わせたら、「機種」ページで自分用の機種として保存できます。「この機種を元に自分用の機種を作る」や「複製して新しい機種」で作り、「ファイルに書き出す…」でテキストファイルにできます。管面や同期を合わせたモードは「カスタム」と表示されます。</p>
 <p>自分用の機種は、設定ファイル(<code>viewer.conf</code>)と同じフォルダの <code>profiles/</code> に置かれ、機種の一覧に ★ 付きで出ます。「自分用の機種のフォルダを開く」でこのフォルダを開けます。</p>
+<figure class="shot-page"><img src="img/page-machine.jpg" alt="パネルの「機種」ページ" loading="lazy"><figcaption>「機種」ページ</figcaption></figure>
 <div class="table-wrap"><table>
   <thead><tr><th>OS</th><th>設定ファイルの場所</th></tr></thead>
   <tr><td>macOS</td><td><code>~/.config/retrocastx/viewer.conf</code></td></tr>
@@ -536,6 +544,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>複数チェックすると、ミックスして再生します。</li>
   <li>いま再生している音声が表の下に表示されます。「既定に戻す」で最初の状態に戻せます。</li>
 </ul>
+<figure class="shot-page"><img src="img/page-audio.jpg" alt="パネルの「音声」ページ" loading="lazy"><figcaption>「音声」ページ。上が「映像の入力ごとの音声」の表</figcaption></figure>
 
 <h3 id="audio-volume">音量と出力先</h3>
 <ul>
@@ -553,7 +562,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h3 id="firmware-steps">書き込みの手順</h3>
 <ol>
   <li>本体の USB-C と PC を USB ケーブルでつなぎます。充電専用のケーブル(データ線の無いもの)では書き込めません。</li>
-  <li>Chrome か Edge で<a href="../flash/">ゲートウェア書き込みのページ</a>を開きます。<br><a class="url" href="https://kunichiko.github.io/RetroCastX/flash/">https://kunichiko.github.io/RetroCastX/flash/</a></li>
+  <li>Chrome か Edge で<a class="url" href="https://kunichiko.github.io/RetroCastX/flash/">ゲートウェア書き込みのページ</a>を開きます。<br><a class="url" href="https://kunichiko.github.io/RetroCastX/flash/">https://kunichiko.github.io/RetroCastX/flash/</a></li>
   <li>「1. 基板に接続」の「接続」を押し、出てきた一覧から本体を選びます。</li>
   <li>「2. ビットストリームを選ぶ」で、配布済みのバージョンを選びます(ふつうは最新のバージョン)。バージョンごとの変更点もここで見られます。</li>
   <li>「3. 書き込む」の「フラッシュに書き込む」を押します。終わると新しいゲートウェアが自動で起動します。</li>
@@ -611,6 +620,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>「ジャンボフレームで受ける」を使うと、パケットの数を減らせます。PC の NIC の MTU を 9000 にする必要があります(届かなければ自動で元に戻ります)。</li>
   <li>音だけ途切れるときは、「音声」の buffer を大きくします。</li>
 </ul>
+<figure class="shot-page"><img src="img/page-net.jpg" alt="パネルの「通信」ページ" loading="lazy"><figcaption>「通信」ページ。「いまの通信」にビットレートとロストが出ます</figcaption></figure>
 
 <h3 id="trouble-audio">音が割れる</h3>
 <ul>
