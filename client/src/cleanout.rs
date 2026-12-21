@@ -28,6 +28,9 @@
 
 use eframe::egui;
 
+/// ウィンドウタイトル。Windows ではこれで自分の窓を探す(`square_corners`)
+const TITLE: &str = "RetroCastX 配信出力";
+
 /// プリセット。**物理画素での目安**を併記する(実際の画素数は表示倍率で変わる)。
 /// 一覧では見出し付きのグループに分けて並べる。
 ///
@@ -126,7 +129,7 @@ pub fn show(
     paint: impl FnOnce(&mut egui::Ui, egui::Rect),
 ) -> bool {
     let builder = egui::ViewportBuilder::default()
-        .with_title("RetroCastX 配信出力")
+        .with_title(TITLE)
         .with_inner_size(opts.size)
         // ★枠を消すのは見た目の問題ではない。OBS のウィンドウキャプチャは
         //   タイトルバーごと取り込むので、枠があると配信に枠が写る。
@@ -151,6 +154,8 @@ pub fn show(
         if opts.redecorate {
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!opts.undecorated));
         }
+        #[cfg(windows)]
+        square_corners();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
             .show(ctx, |ui| {
@@ -188,6 +193,58 @@ pub fn show(
     keep_open
 }
 
+/// ★**Windows 11 は窓の角を丸め、1px の縁取りを付ける。** 枠なしでも同じで、
+///   丸めた角は透けるので OBS の WGC キャプチャでは角に背景(デスクトップや
+///   OBS の下地)が写る。配信窓は映像の矩形そのものであってほしいので、
+///   DWM に「丸めない・縁取りしない」を指示する。Mac は枠なしなら角は立つ。
+///
+/// egui のビューポートからは winit の窓(`set_corner_preference`)に手が
+/// 届かないので、自スレッドの窓をタイトルで探して HWND に直接指示する。
+/// egui は窓をメインスレッドで作り、この関数もそこで呼ばれる。窓は開閉の
+/// たびに作り直されるので毎フレーム探し、済んだ HWND は覚えて飛ばす。
+/// Windows 10 では属性が無く失敗するが、元々角が立っているので害はない。
+#[cfg(windows)]
+fn square_corners() {
+    use std::cell::RefCell;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowTextW, IsWindow};
+    use windows_sys::core::BOOL;
+
+    thread_local! {
+        /// 指示済みの HWND。閉じた窓の分は毎回捨てる(番号は使い回されるので)
+        static DONE: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn visit(hwnd: HWND, _: LPARAM) -> BOOL {
+        let key = hwnd as usize;
+        if DONE.with_borrow(|d| d.contains(&key)) {
+            return 1;
+        }
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if n <= 0 || String::from_utf16_lossy(&buf[..n as usize]) != TITLE {
+            return 1;
+        }
+        let corner = DWMWCP_DONOTROUND;
+        let border = DWMWA_COLOR_NONE;
+        unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const corner).cast(), size_of_val(&corner) as u32);
+            DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32,
+                (&raw const border).cast(), size_of_val(&border) as u32);
+        }
+        DONE.with_borrow_mut(|d| d.push(key));
+        1
+    }
+
+    DONE.with_borrow_mut(|d| d.retain(|&h| unsafe { IsWindow(h as HWND) } != 0));
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(visit), 0) };
+}
 
 #[cfg(test)]
 mod tests {
