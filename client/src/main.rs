@@ -8232,14 +8232,34 @@ impl eframe::App for App {
         audio_dump::finish();
     }
 
+    /// ★**窓が全部隠れている間も Viewer の窓を出し続ける。** eframe は主ウィンドウと
+    ///   その子の窓がどれも見えていない(最小化か occluded)周には `ui` を呼ばず、
+    ///   `logic` だけを呼ぶ。egui はその周に `show_viewport_immediate` されなかった
+    ///   子の窓を**捨てる**ので、Space を切り替えて全部が隠れた瞬間に Viewer の窓が
+    ///   閉じられ、次に描いたときに**今いる Space へ既定の大きさで**作り直されていた
+    ///   (位置と大きさは初回しか指定しないため。`viewport_shown`)。
+    ///   隠れている周はここで同じ窓を出す。描画先が隠れているので wgpu は
+    ///   取得を断って(Occluded)描かずに戻る。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if MOBILE || self.sessions.is_empty() {
+            return;
+        }
+        // eframe が `ui` を飛ばす条件(is_viewport_or_descendant_visible)と同じ。
+        // 見えるかどうか分からない窓は見えているとみなす
+        let any_visible = ctx.input(|i| {
+            i.raw.viewports.is_empty()
+                || i.raw.viewports.values().any(|v| v.visible().unwrap_or(true))
+        });
+        if !any_visible {
+            self.session_windows(ctx);
+        }
+    }
+
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
-        // どれかの窓が前面にあり、その窓が映像を受けているか(スリープ抑止の条件)
-        let mut playing_in_front = false;
-        let mut closed: Vec<u32> = Vec::new();
-        let only_window = self.sessions.len() == 1;
-        let mut lowlat: Option<Vec<String>> = None;
         if MOBILE {
+            // どれかの窓が前面にあり、その窓が映像を受けているか(スリープ抑止の条件)
+            let mut playing_in_front = false;
             // ★**モバイルは窓が1枚。** Viewer を開いている間はそれを、閉じたら一覧を出す
             if let Some(s) = self.sessions.first_mut() {
                 playing_in_front |= ctx.input(|i| i.focused) && s.receiving_video();
@@ -8248,11 +8268,27 @@ impl eframe::App for App {
             } else {
                 self.launcher_ui(root);
             }
+            self.finish_pass(&ctx, playing_in_front, Vec::new(), None);
         } else {
             // ここの ctx.input は主ウィンドウ(ランチャー)のもの
             let (inner, outer) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
             self.launcher_geom.observe(inner, outer);
             self.launcher_ui(root);
+            self.session_windows(&ctx);
+        }
+    }
+}
+
+impl App {
+    /// デスクトップの Viewer の窓を出す。`ui` からと、窓が全部隠れている周は
+    /// `logic` から呼ぶ(どちらか一方だけ)。
+    fn session_windows(&mut self, ctx: &egui::Context) {
+        // どれかの窓が前面にあり、その窓が映像を受けているか(スリープ抑止の条件)
+        let mut playing_in_front = false;
+        let mut closed: Vec<u32> = Vec::new();
+        let only_window = self.sessions.len() == 1;
+        let mut lowlat: Option<Vec<String>> = None;
+        {
             // Viewer の窓。**ここで &mut Ui が降ってくる**ので、どの窓も同じ描画関数
             for s in self.sessions.iter_mut() {
                 let mut builder = egui::ViewportBuilder::default().with_title(s.window_title());
@@ -8318,6 +8354,12 @@ impl eframe::App for App {
                 }
             }
         }
+        self.finish_pass(ctx, playing_in_front, closed, lowlat);
+    }
+
+    /// 窓を出し終えたあとの後始末(スリープ抑止・閉じた窓・低遅延全画面への移行)
+    fn finish_pass(&mut self, ctx: &egui::Context, playing_in_front: bool,
+                   mut closed: Vec<u32>, lowlat: Option<Vec<String>>) {
         self.awake.set(playing_in_front);
         for s in &mut self.sessions {
             // モバイルの「一覧へ」
@@ -8329,7 +8371,7 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
             }
         }
-        self.close_sessions(&ctx, &closed);
+        self.close_sessions(ctx, &closed);
         if let Some(extra) = lowlat {
             if relaunch(&extra) {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
