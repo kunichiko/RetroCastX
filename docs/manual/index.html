@@ -196,6 +196,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h3 id="what">RetroCast X とは</h3>
 <p>RetroCast X は、レトロPC やゲーム機の映像を LAN ケーブルで PC / Mac に送り、Viewer アプリで映す機器です。本体は取り込んだ映像を加工せずに送り、フレームの再構成や拡大・表示は PC / Mac 側の Viewer で行います。</p>
 <figure><img class="diagram" src="img/signal-path.svg" alt="レトロ機 → 映像 → RetroCast X → LAN → PC(Viewer)"><figcaption>レトロ機から PC のモニタまでの信号の流れ</figcaption></figure>
+<div class="note">このマニュアルでいう「ゲートウェア」は、本体の FPGA に書き込むファームウェアのことです。Viewer(PC / Mac のアプリ)とは別に、本体側で更新します(<a href="#firmware">ゲートウェアを更新する</a>)。</div>
 
 <h3 id="features">できること</h3>
 <ul>
@@ -261,11 +262,11 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p><a class="url" href="https://github.com/kunichiko/RetroCastX/releases">https://github.com/kunichiko/RetroCastX/releases</a></p>
 
 <h3 id="install-mac">macOS</h3>
-<p><code>RetroCastX_macos-&lt;版&gt;.zip</code> を展開し、「RetroCast X.app」をアプリケーションフォルダへ移します。macOS 11 以降が対象です。Apple シリコン用と Intel 用の両方が入っています(Intel の Mac ではまだ動かして確かめていません)。</p>
+<p><code>RetroCastX_macos-&lt;バージョン&gt;.zip</code> を展開し、「RetroCast X.app」をアプリケーションフォルダへ移します。macOS 11 以降が対象です。Apple シリコン用と Intel 用の両方が入っています(Intel の Mac ではまだ動かして確かめていません)。</p>
 <p>初めて起動すると、ローカルネットワークへのアクセスを許可するか聞かれます。ボードを見つけるのに必要なので、許可してください。あとから変えるときは、システム設定の「プライバシーとセキュリティ」→「ローカルネットワーク」で RetroCast X を入れます。</p>
 
 <h3 id="install-win">Windows</h3>
-<p>インストーラ(<code>RetroCastX_windows-setup-&lt;版&gt;.exe</code>)か zip(<code>RetroCastX_windows-&lt;版&gt;.zip</code>)のどちらかを使います。中身は同じです。</p>
+<p>インストーラ(<code>RetroCastX_windows-setup-&lt;バージョン&gt;.exe</code>)か zip(<code>RetroCastX_windows-&lt;バージョン&gt;.zip</code>)のどちらかを使います。中身は同じです。</p>
 <h4 id="win-nic-buffer">NIC の受信バッファーを広げる(必須)</h4>
 <p>Intel の有線 LAN などでは、受信バッファーの既定値(256)では足りず、映像が欠けたり音が途切れたりします。管理者の PowerShell で次を実行して 2048 にします。</p>
 <pre><code>Set-NetAdapterAdvancedProperty -Name 'イーサネット' -RegistryKeyword '*ReceiveBuffers' -RegistryValue 2048</code></pre>
@@ -293,7 +294,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h3 id="open-board">Viewer でボードを開く</h3>
 <p>Viewer を起動すると、LAN 上のボードを探す画面(ランチャー)が出ます。見つかったボードが一覧に表示されるので、クリックすると、そのボードの映像のウィンドウが開きます。</p>
 <ul>
-  <li>一覧には、ボードの名前、前に選んでいた入力と IP アドレス、MAC アドレスとゲートウェアの版(fw)が出ます。</li>
+  <li>一覧には、ボードの名前、前に選んでいた入力と IP アドレス、MAC アドレスとゲートウェアのバージョン(fw)が出ます。</li>
   <li>右端の表示は「開く ›」(開ける)、「表示中」(この PC で開いている)、「他の Viewer が使用中」(別の PC などが開いている)のどれかです。1枚のボードは、同時に1つの Viewer でしか見られません。</li>
   <li>前回開いていたボードは、次に起動したとき自動で開き直します。</li>
 </ul>
@@ -408,7 +409,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>パソコン側のピン配置は機種ごとに違います。機種の資料で確かめてください。+12V などの電源の端子は、どこにもつながないでください。</li>
   <li>差し込む前に、1番ピンと GND の導通と、隣り合う線がショートしていないことをテスターで確かめてください。</li>
   <li>音声の線はありません。音声は別の端子につないでください。</li>
-  <li>複合同期しか出ない機種は、複合同期を HS に入れ、VS は空けておきます(ゲートウェア gw-v1.13.0 より新しい版が必要です)。</li>
+  <li>複合同期しか出ない機種は、複合同期を HS に入れ、VS は空けておきます(ゲートウェア gw-v1.13.0 より新しいバージョンが必要です)。</li>
 </ul>
 <p>デジタルRGB の取り込みは、2枚目の RetroCast X を信号源にして映ることを確かめました。本物のパソコンやアーケード基板では、まだ確かめていません。</p>
 
@@ -546,15 +547,15 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <!-- ============================================================ -->
 <h2 id="firmware">ゲートウェアを更新する</h2>
-<p>本体の FPGA のゲートウェアは、Chrome か Edge から書き換えられます。追加のソフトは要りません(Windows だけは下の準備が要ります)。Safari と Firefox では書き込めません。</p>
-<p>いま本体に入っている版は、Viewer のボード一覧に「fw 1.2.3」の形で出ます。</p>
+<p>本体の FPGA のゲートウェア(FPGA のファームウェア)は、Chrome か Edge から書き換えられます。追加のソフトは要りません(Windows だけは下の準備が要ります)。Safari と Firefox では書き込めません。</p>
+<p>いま本体に入っているバージョンは、Viewer のボード一覧に「fw 1.2.3」の形で出ます。</p>
 
 <h3 id="firmware-steps">書き込みの手順</h3>
 <ol>
   <li>本体の USB-C と PC を USB ケーブルでつなぎます。充電専用のケーブル(データ線の無いもの)では書き込めません。</li>
   <li>Chrome か Edge で<a href="../flash/">ゲートウェア書き込みのページ</a>を開きます。<br><a class="url" href="https://kunichiko.github.io/RetroCastX/flash/">https://kunichiko.github.io/RetroCastX/flash/</a></li>
   <li>「1. 基板に接続」の「接続」を押し、出てきた一覧から本体を選びます。</li>
-  <li>「2. ビットストリームを選ぶ」で、配布済みの版を選びます(ふつうは最新の版)。版ごとの変更点もここで見られます。</li>
+  <li>「2. ビットストリームを選ぶ」で、配布済みのバージョンを選びます(ふつうは最新のバージョン)。バージョンごとの変更点もここで見られます。</li>
   <li>「3. 書き込む」の「フラッシュに書き込む」を押します。終わると新しいゲートウェアが自動で起動します。</li>
 </ol>
 <div class="warn">書き込み中は USB を抜かないでください。書き込みのあいだは FPGA が止まるので、映像と音声も止まります。</div>
@@ -574,7 +575,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>ドライバに WinUSB を選んでインストールします。</li>
 </ol>
 <div class="warn">必ず Interface 4 を選んでください。Interface 0〜3 はシリアル(UART)なので、そちらに入れるとシリアルが使えなくなります。WCH 純正の CH347 ドライバが入っていると競合します。</div>
-<p class="todo">Zadig の画面のスクリーンショット。Viewer とゲートウェアの版の組み合わせで気をつけること(あれば)。</p>
+<p class="todo">Zadig の画面のスクリーンショット。Viewer とゲートウェアのバージョンの組み合わせで気をつけること(あれば)。</p>
 
 <!-- ============================================================ -->
 <h2 id="trouble">困ったとき</h2>
@@ -623,7 +624,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p>次のことを書いていただけると、原因を探しやすくなります。</p>
 <ul>
   <li>つないだ機種と画面モード、使った入力と、Viewer で選んだ機種</li>
-  <li>PC / Mac の OS、Viewer の版、ゲートウェアの版(ランチャーの一覧の「fw」)</li>
+  <li>PC / Mac の OS、Viewer のバージョン、ゲートウェアのバージョン(ランチャーの一覧の「fw」)</li>
   <li>「診断」の「映像」に出る数値(解像度、周波数など)。「タイミングチャートを開く」で出る図は PNG で保存して添付できます</li>
   <li>うまく映らない様子のスクリーンショットや写真</li>
 </ul>
