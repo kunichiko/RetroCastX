@@ -126,6 +126,10 @@ KNOWN = [
     (0x0099, "kled_color",  "小亀LEDの色 0x00RRGGBB(固定色・点滅・呼吸)"),
     (0x009A, "kled_rate",   "小亀LEDの周期。1msごとに16bitの位相へ足す量 = 65536/周期[ms]"),
     (0x009B, "kled_spread", "小亀LED レインボーで LED ごとにずらす色相(16bitで1周)"),
+    # 0x00C0〜0x00C6 は --spdif-hist で作ったときだけ。読み出しは retrocastx.spdif_hist
+    (0x00C0, "spdif_hist",  "S/PDIFパルス幅の分布 SET=数え直し / GET bit0=済 [15:8]=High の 3UI [23:16]=Low の 3UI"),
+    (0x00C1, "spdif_hist_idx", "読み出すビン [5:0]=幅 bit6=1 で High"),
+    (0x00C2, "spdif_hist_count", "0x00C1 のビンの数(RO)"),
 ]
 
 

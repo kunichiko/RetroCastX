@@ -5,7 +5,7 @@
 - FPGAはMCLKを分周して BCK(64fs)/LRCK(fs) を全ADCへ共通供給、DOUTのみ個別
 - S/PDIFはTOSLINK受信モジュールのビットストリームがE4に直結 → 高速ドメイン
   ("spdif" = 3×sys = 135MHz)でオーバーサンプリングしてBMC(バイフェーズマーク)
-  復号。32k〜192kHz
+  復号。32k〜176.4kHz(192kHz も復号はできるが、光部品が 16Mbps 品なので非対応)
 
 出力はいずれも sysドメインの stream.Endpoint(data[15:0]=L, [31:16]=R, s16)。
 """
