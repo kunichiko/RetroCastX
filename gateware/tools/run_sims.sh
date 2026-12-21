@@ -24,7 +24,7 @@ if [ $# -gt 0 ]; then
 else
     # ★長いものを先に並べる。xargs は並べた順に始めるので、長い1本が最後に
     #   残って全体が伸びるのを避けられる
-    SIMS="sim_vtotal_glitch.py sim_dualport.py sim_capture_csync.py sim_stream.py
+    SIMS="sim_vtotal_glitch.py sim_dualport.py sim_audio.py sim_capture_csync.py sim_stream.py
           sim_drgb_capture.py sim_eeprom_cfg.py sim_capture_frameclk.py sim_status.py
           sim_capture_meas.py sim_capture_syncwidth.py sim_arp.py sim_ethled.py sim_mdio.py
           sim_capture_jumbo.py"

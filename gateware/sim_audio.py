@@ -3,8 +3,9 @@
 
 - I2sCapture: PCM1808のI2S出力(24bit, MSBファースト, LRCKエッジ+1BCK遅れ)を
   忠実にモデル化した波形を食わせ、上位16bitのL/Rペアが取れることを確認
-- SpdifDecoder: 48kHz相当(UI≈8.14サイクル、非整数)のBMC波形を生成して食わせ、
-  デコードされたL/Rペアがビット一致することを確認
+- SpdifDecoder: 32k〜192kHz の BMC 波形を 135MHz の "spdif" ドメインで食わせ、
+  sys 側に出た L/R ペアがビット一致することと rate_hz を確認する。
+  受信モジュールのパルス幅の歪みと、途中でのレート切替も試す
 
 実行: .venv/bin/python sim_audio.py
 """
@@ -106,19 +107,28 @@ def bmc_subframe(preamble, audio16):
     return runs
 
 
-def spdif_waveform(frames, ui_cycles=8.14):
-    """(L,R)列 → sysサイクル単位の(レベル, 幅)列。非整数UIは誤差蓄積で再現。"""
+FAST_HZ = 135e6          # 実機の "spdif" ドメイン(3×sys)
+SIM_SYS_HZ = 3000        # rate_hz の「1秒」をシミュレーションで回せる長さに縮める
+                         # (sys 3000 サイクル = spdif 9000 サイクル)
+
+
+def spdif_waveform(frames, ui_cycles, pwd=0.0, start_level=1):
+    """(L,R)列 → spdifサイクル単位の(レベル, 幅)列。
+
+    非整数UIは誤差蓄積で再現する。pwd は受信モジュールのパルス幅の歪み
+    (High が pwd サイクル伸び、Low が同じだけ縮む)。
+    """
     runs_ui = []
     for i, (l, r) in enumerate(frames):
         pre = PRE_B if i == 0 else PRE_M
         runs_ui += bmc_subframe(pre, l)
         runs_ui += bmc_subframe(PRE_W, r)
-    level = 1
+    level = start_level
     acc = 0.0
     out = []
     pos = 0
     for ui in runs_ui:
-        acc += ui * ui_cycles
+        acc += ui * ui_cycles + (pwd if level else -pwd)
         width = round(acc) - pos
         pos += width
         out.append((level, width))
@@ -126,7 +136,9 @@ def spdif_waveform(frames, ui_cycles=8.14):
     return out
 
 
-def spdif_driver(dut, waveform):
+def spdif_driver(dut, waveform, idle=0):
+    for _ in range(idle):
+        yield
     for level, width in waveform:
         yield dut.pad.eq(level)
         for _ in range(width):
@@ -135,44 +147,95 @@ def spdif_driver(dut, waveform):
     yield
 
 
-def spdif_collector(dut, out, n, max_cycles):
+def spdif_collector(dut, out, rates, max_cycles):
+    """sys ドメイン側: 復号結果と、rate_hz が変わるたびの値を集める。"""
     yield dut.dec.source.ready.eq(1)
-    cycles = 0
-    while len(out) < n and cycles < max_cycles:
+    last = None
+    for _ in range(max_cycles):
         if (yield dut.dec.source.valid):
             d = yield dut.dec.source.data
             out.append((d & 0xFFFF, d >> 16))
+        r = yield dut.dec.rate_hz
+        if r != last:
+            rates.append(r)
+            last = r
         yield
-        cycles += 1
 
 
 class SpdifDut(Module):
     def __init__(self):
         self.pad = Signal()
-        self.submodules.dec = SpdifDecoder(self.pad, sys_clk_freq=int(50e6))
+        self.submodules.dec = SpdifDecoder(self.pad, sys_clk_freq=SIM_SYS_HZ,
+                                           fast_clk_freq=FAST_HZ)
 
 
-def test_spdif():
-    rnd = random.Random(7)
-    frames = [(0x1234, 0xABCD), (0x0001, 0x8000), (0xFFFF, 0x0000)] + \
-             [(rnd.randrange(65536), rnd.randrange(65536)) for _ in range(12)]
+def _contains(got, target):
+    return any(got[i:i + len(target)] == target
+               for i in range(max(1, len(got) - len(target) + 1)))
+
+
+def run_spdif(fs_list, n_frames=16, pwd=0.0, seed=7):
+    """fs_list のレートを順に続けて流し、最後のレートの後半が復号できたかを返す。"""
+    rnd = random.Random(seed)
+    wave = []
+    tail = None
+    level = 1
+    for fs in fs_list:
+        frames = [(rnd.randrange(65536), rnd.randrange(65536))
+                  for _ in range(n_frames)]
+        w = spdif_waveform(frames, FAST_HZ / (128 * fs), pwd, level)
+        level = w[-1][0] ^ 1
+        wave += w
+        tail = frames[n_frames // 2:-1]
     dut = SpdifDut()
-    got = []
-    wave = spdif_waveform(frames)
-    total = sum(w for _, w in wave) + 1000
-    run_simulation(dut, [spdif_driver(dut, wave),
-                         spdif_collector(dut, got, len(frames), total)])
-    target = frames[1:-1]
-    ok = any(got[i:i + len(target)] == target
-             for i in range(max(1, len(got) - len(target) + 1)))
-    assert ok, "S/PDIF sequence not found: got %s expect %s" % (
-        [("%04x" % l, "%04x" % r) for l, r in got[:6]],
-        [("%04x" % l, "%04x" % r) for l, r in target[:6]])
-    print("S/PDIF: OK — %d/%d frames decoded, sequence bit-exact"
-          % (len(got), len(frames)))
+    got, rates = [], []
+    total = sum(w for _, w in wave) + 2000
+    run_simulation(dut, {"spdif": [spdif_driver(dut, wave, idle=50)],
+                         "sys": [spdif_collector(dut, got, rates, total // 3)]},
+                   clocks={"spdif": 2, "sys": 6})
+    return got, tail, rates
+
+
+def test_spdif_rates():
+    for fs in (32000, 44100, 48000, 88200, 96000, 176400, 192000):
+        got, tail, _ = run_spdif([fs])
+        assert _contains(got, tail), "S/PDIF %d Hz: 後半が復号できない(%d フレーム)" % (
+            fs, len(got))
+        print("S/PDIF %6d Hz: OK — %d frames, bit-exact" % (fs, len(got)))
+
+
+def test_spdif_rate_hz():
+    """rate_hz は sys の「1秒」(ここでは 3000 サイクル = spdif 9000 サイクル)に
+    sys へ渡ったフレーム数。192kHz なら 1窓 12.8 フレーム。"""
+    got, _, rates = run_spdif([192000], n_frames=48)
+    want = 3 * SIM_SYS_HZ * 192000 / FAST_HZ
+    assert len(rates) >= 3 and abs(rates[-1] - want) <= 1, \
+        "rate_hz の推移 %s(期待 %.1f)" % (rates, want)
+    print("S/PDIF rate_hz: OK — 推移 %s(期待 %.1f/窓)" % (rates, want))
+
+
+def test_spdif_pwd():
+    """受信モジュールのパルス幅の歪み(High が伸び Low が縮む)に耐えること。
+    192kHz の 1UI は 40.7ns。物差しを極性ごとに持つので ±22ns まで通る
+    (±26ns で落ちる。平均1本の物差しだった版は ±12ns で落ちた)。"""
+    for fs, pwd_ns in ((192000, 20.0), (96000, 40.0), (44100, 100.0)):
+        got, tail, _ = run_spdif([fs], pwd=pwd_ns * 1e-9 * FAST_HZ)
+        assert _contains(got, tail), "S/PDIF %d Hz, PWD %gns: 復号できない" % (
+            fs, pwd_ns)
+        print("S/PDIF %6d Hz PWD ±%gns: OK" % (fs, pwd_ns))
+
+
+def test_spdif_switch():
+    """途中でレートが変わっても(48k → 192k → 44.1k)次の窓で追い付くこと。"""
+    got, tail, _ = run_spdif([48000, 192000, 44100])
+    assert _contains(got, tail), "S/PDIF レート切替後に復号できない"
+    print("S/PDIF 48k→192k→44.1k: OK")
 
 
 if __name__ == "__main__":
     test_i2s()
-    test_spdif()
+    test_spdif_rates()
+    test_spdif_rate_hz()
+    test_spdif_pwd()
+    test_spdif_switch()
     print("all audio unit sims passed")

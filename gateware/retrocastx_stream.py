@@ -1884,6 +1884,9 @@ class RetroCastXStreamer(LiteXModule):
         )
 
 
+SPDIF_CLK_MULT = 3     # "spdif" ドメイン = 3×sys = 135MHz
+
+
 class _CRG(LiteXModule):
     def __init__(self, platform, sys_clk_freq):
         self.cd_sys = ClockDomain()
@@ -1891,6 +1894,10 @@ class _CRG(LiteXModule):
         self.pll = pll = ECP5PLL()
         pll.register_clkin(clk25, 25e6)
         pll.create_clkout(self.cd_sys, sys_clk_freq)
+        # S/PDIF のオーバーサンプリング用(retrocastx_audio.SpdifDecoder)。
+        # 45MHz では 96kHz 以上の 1UI が 4サイクルを割るので、復号だけ 3倍で回す
+        self.cd_spdif = ClockDomain()
+        pll.create_clkout(self.cd_spdif, SPDIF_CLK_MULT * sys_clk_freq)
 
 
 _ETH_SHARED = ("rst_n", "mdio", "mdc")
@@ -2161,7 +2168,7 @@ class RetroCastXStream(SoCMini):
             )
 
         # 音声: 12.288MHz XO入力の "aud" ドメインでI2Sキャプチャ、
-        # S/PDIFはsysドメインでオーバーサンプリング復号
+        # S/PDIFは "spdif" ドメイン(3×sys)でオーバーサンプリング復号
         from migen.genlib.resetsync import AsyncResetSynchronizer
         from retrocastx_audio import I2sCapture, SpdifDecoder
         platform.add_extension(_audio_io)
@@ -2183,7 +2190,8 @@ class RetroCastXStream(SoCMini):
         self.i2s = I2sCapture(audio_pads.bck, audio_pads.lrck,
                               [audio_pads.dout_dsub, audio_pads.dout_din8,
                                audio_pads.dout_kokame])
-        self.spdif = SpdifDecoder(audio_pads.spdif, sys_clk_freq)
+        self.spdif = SpdifDecoder(audio_pads.spdif, sys_clk_freq,
+                                  fast_clk_freq=SPDIF_CLK_MULT * sys_clk_freq)
 
         # --- ステータス表示 + TVP7002 I2C (共有バス) ---
         # 1本のI2Cマスタで TVP(0x5C)のRESETB解除/レジスタR/W と OLED(0x3C)描画を時分割。
