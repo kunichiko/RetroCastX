@@ -2364,6 +2364,28 @@ impl Session {
         }
     }
 
+    /// 窓が全部隠れている周に、配信窓を捨てられないよう出しておく
+    /// (App::keep_session_windows)。映像は描かず、大きさや枠の変更も送らない
+    /// (見えている周の `clean_output` が送る)。
+    fn keep_clean_output(&mut self, ctx: &egui::Context) {
+        if !self.clean_open {
+            return;
+        }
+        let opts = cleanout::Opts {
+            session: self.slot_id,
+            size: self.clean_size_applied,
+            resize: false,
+            undecorated: self.clean_undecorated_applied,
+            redecorate: false,
+            aspect: cleanout::display_aspect(self.shown_tube_aspect(), self.rotate),
+            has_video: false,
+        };
+        if !cleanout::show(ctx, &opts, |_, _| {}) {
+            self.clean_open = false;
+            self.mark_settings_dirty();
+        }
+    }
+
     /// いまの映像のタイミング(チャートと表の元)。モード未受信なら None
     fn timing_now(&self) -> Option<timing::Timing> {
         let m = self.shared.mode.lock().unwrap().clone()?;
@@ -8238,8 +8260,12 @@ impl eframe::App for App {
     ///   子の窓を**捨てる**ので、Space を切り替えて全部が隠れた瞬間に Viewer の窓が
     ///   閉じられ、次に描いたときに**今いる Space へ既定の大きさで**作り直されていた
     ///   (位置と大きさは初回しか指定しないため。`viewport_shown`)。
-    ///   隠れている周はここで同じ窓を出す。描画先が隠れているので wgpu は
-    ///   取得を断って(Occluded)描かずに戻る。
+    ///   隠れている周はここで同じ窓を出す(`keep_session_windows`)。
+    ///
+    /// ★**隠れている周に Viewer の UI を回さない。** 描画先が隠れていると wgpu は
+    ///   取得を断って(Occluded)すぐ戻るので vsync で待たない。そこで UI が出す
+    ///   「8ms 後にまた描け」が待たれずにすぐ次の周を呼び、**毎秒 1900 周**回って
+    ///   音が途切れた(実測)。窓を捨てさせないだけなら中身は要らない。
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if MOBILE || self.sessions.is_empty() {
             return;
@@ -8251,7 +8277,7 @@ impl eframe::App for App {
                 || i.raw.viewports.values().any(|v| v.visible().unwrap_or(true))
         });
         if !any_visible {
-            self.session_windows(ctx);
+            self.keep_session_windows(ctx);
         }
     }
 
@@ -8280,8 +8306,24 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// デスクトップの Viewer の窓を出す。`ui` からと、窓が全部隠れている周は
-    /// `logic` から呼ぶ(どちらか一方だけ)。
+    /// 窓が全部隠れている周に、Viewer の窓(と配信窓)を egui に捨てさせないよう
+    /// 出しておく。中身は描かず、再描画も頼まない(`logic` 参照)。
+    fn keep_session_windows(&mut self, ctx: &egui::Context) {
+        let mut closed: Vec<u32> = Vec::new();
+        for s in self.sessions.iter_mut() {
+            let builder = egui::ViewportBuilder::default().with_title(s.window_title());
+            ctx.show_viewport_immediate(session_viewport(s.slot_id), builder, |ui, _class| {
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    closed.push(s.slot_id);
+                    return;
+                }
+                s.keep_clean_output(ui.ctx());
+            });
+        }
+        self.finish_pass(ctx, false, closed, None);
+    }
+
+    /// デスクトップの Viewer の窓を出す(`ui` から)。
     fn session_windows(&mut self, ctx: &egui::Context) {
         // どれかの窓が前面にあり、その窓が映像を受けているか(スリープ抑止の条件)
         let mut playing_in_front = false;
