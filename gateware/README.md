@@ -77,6 +77,35 @@ FPGA の内蔵プルアップで受けるので抵抗は要らない(光ると L
 - GND の4本はすべて繋ぐ。1本でも甘いと HS/VS にひげが乗る
 - 動いている間は LAN0 の緑LED が約1秒周期で点滅する
 
+## S/PDIF の信号源(2枚目の基板 + PLT133/T10W)
+
+`retrocastx_spdif_gen.py` は、2枚目の基板から S/PDIF を出す専用ゲートウェア。
+手元の音源が 44.1k / 48kHz しか無くても、受け側の復号を 32k〜192kHz・16/20/24bit
+で試せる。デバッグ端子 J7 から光送信モジュール PLT133/T10W(秋月 109598)を駆動し、
+光ケーブルで v1.0 基板の光入力(J8)へ送る。
+
+```sh
+.venv/bin/python retrocastx_spdif_gen.py --build                      # 全21モードを5秒ずつ巡回
+.venv/bin/python retrocastx_spdif_gen.py --build --rate 192000        # 192kHz の 16/20/24bit を巡回
+.venv/bin/python retrocastx_spdif_gen.py --build --rate 96000 --bits 24 --dwell 10
+.venv/bin/python sim_spdif_gen.py                                     # 送信の検査と、受信へつないだ検査
+```
+
+| PLT133/T10W | J7 | |
+|---|---|---|
+| 1 Vin | 26(dbg20 = F18) | |
+| 2 Vcc | 30(3.3V) | Vcc–GND に 0.1µF をモジュールの近くに |
+| 3 GND | 28 | |
+
+- 音は左 1kHz / 右 1.5kHz の正弦波、-12dBFS。チャネルステータスにレートと語長を載せる
+- 受け側では `python3 -m retrocastx.cfg get 0x0002`(spdif_rate_hz)で今のレートが分かる。
+  クロックは 25MHz から1段の PLL で作るので、**48k 系は +298ppm、44.1k 系は -118ppm** ずれて
+  測れる(48000 → 48014、44100 → 44095)
+- 語長は受け側の復号が上位16bit しか取らないので見えない
+- ★**192kHz は PLT133 と PLR135 の両方の仕様外**(どちらも 16Mbps 品、192kHz は 24.6Mbaud)
+- デジタルRGB の信号源とは別のゲートウェアなので、同時には使えない。配線(J7 11〜18 / 21・22)は
+  ぶつからないので付けたままでよい
+
 ## 起動時の個体設定とネットワーク
 
 `retrocastx_i2c.py` は起動時に基板の EUI-48 EEPROM(24AA025E48)から
