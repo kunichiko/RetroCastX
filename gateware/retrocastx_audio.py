@@ -85,6 +85,16 @@ class _SpdifCore(LiteXModule):
         self.t2 = Signal(9, reset=0x1FF)         # 3UI(High) + 3UI(Low)。診断用
         self.resync = Signal()                   # ウォッチドッグ発火(1サイクル)
         self.locked = Signal()
+        # パルス幅の分布(_SpdifHist)に渡す口。使わなければ合成で消える
+        self.tap_edge = Signal()                 # エッジ(width/lvl が確定)
+        self.tap_lvl = Signal()                  # いま終わったパルスのレベル
+        self.tap_width = Signal(8)               # いま終わったパルスの幅
+        self.tap_pre = Signal()                  # 3UI を見てプリアンブルへ入った
+        self.tap_sub = Signal()                  # サブフレームを最後まで復号した
+        self.tap_e_cell = Signal()               # 1UI の後半が 1UI でなかった
+        self.tap_e_pre = Signal()                # プリアンブル2本目が 3UI だった
+        self.tap_t_h = Signal(8)
+        self.tap_t_l = Signal(8)
 
         # # #
 
@@ -254,6 +264,21 @@ class _SpdifCore(LiteXModule):
             in_audio.eq((slot >= 12) & (slot <= 27)),
             at_end.eq(slot == 31),
         ]
+        fsm_data = fsm.ongoing("DATA")
+        fsm_pre = fsm.ongoing("PREAMBLE")
+        fsm_hunt = fsm.ongoing("HUNT")
+        self.comb += [
+            self.tap_edge.eq(edge),
+            self.tap_lvl.eq(lvl),
+            self.tap_width.eq(width),
+            self.tap_pre.eq(ev & is_t & (fsm_hunt | fsm_data) & ~resync),
+            self.tap_sub.eq(bit_done & at_end),
+            self.tap_e_cell.eq(ev & fsm_data & ~is_t & cell_open & ~is_s &
+                               ~resync),
+            self.tap_e_pre.eq(ev & fsm_pre & is_t & (pre_idx == 1) & ~resync),
+            self.tap_t_h.eq(t_h),
+            self.tap_t_l.eq(t_l),
+        ]
         self.sync += [
             self.source.valid.eq(0),
             If(bit_done,
@@ -298,6 +323,123 @@ class _SpdifCore(LiteXModule):
         ]
 
 
+class _SpdifHist(LiteXModule):
+    """パルス幅の分布(診断用)。"sys" ドメインで書き、高速ドメインへ付け替える。
+
+    192kHz で取りこぼすとき、原因が受信モジュールの歪み(1UI と 2UI の山が
+    判定の境目を越えて重なる)なのか、デコーダ(山は離れているのに落とす)なのかを
+    分けるために、**レベル別・幅別のパルス数**を数える。
+
+    - arm のトグルが変わるたびに、表を0にして N_EDGES 本のエッジを数え、止まる
+    - 表は 128 語: 番地 = {lvl, min(幅, 63)}。幅は高速ドメインのサイクル数
+    - 同じ窓で、プリアンブルに入った回数 / 復号し切ったサブフレーム数 /
+      エラーで HUNT に戻った回数(2種)も数える
+    - 止まっている間は idx 番地を読み出せる(値は動かないので sys で読んでよい)
+    """
+    N_EDGES = (1 << 18) - 1                 # 192kHz で約20ms
+
+    def __init__(self, core, n_edges=None):
+        if n_edges is not None:
+            self.N_EDGES = n_edges
+        self.arm = Signal()                      # トグル(MultiReg 済みで渡す)
+        self.idx = Signal(7)
+        self.count = Signal(18)
+        self.done = Signal()
+        self.n_pre = Signal(18)
+        self.n_sub = Signal(18)
+        self.e_cell = Signal(18)
+        self.e_pre = Signal(18)
+        self.t_h = Signal(8)
+        self.t_l = Signal(8)
+
+        # # #
+
+        mem = Memory(18, 128)
+        # ★**BRAM に置かない(非同期読み出しにして LUT RAM に置く)。** BRAM は
+        #   clk-to-q が 5.8ns あり、そこから加算につなぐと 135MHz で 90MHz しか
+        #   出なかった。出力をレジスタに受けても、別ポート同士の同時読み書きの
+        #   結果を決めるために yosys が BRAM の後ろに LUT を足し、122MHz止まり
+        #   だった。128語×18bit なら LUT RAM で足りる
+        rd = mem.get_port(async_read=True)
+        wr = mem.get_port(write_capable=True)
+        self.specials += mem, rd, wr
+
+        arm_d = Signal()
+        state = Signal(2)                        # 0=止まっている 1=消去 2=計数
+        clr = Signal(7)
+        n = Signal(18)
+        self.sync += arm_d.eq(self.arm)
+
+        # 読み-足し-書き(3段)。c0 でエッジの番地をレジスタに受け、c1 でその番地を
+        #   読んでレジスタに受け、c2 で +1 して書く。c1 の読みには c0 の終わりまでの
+        #   書き込みが入っているが、c1 の終わりの書き込み(直前のエッジ)はまだ
+        #   入っていない。同じ番地ならそちらを使う
+        # ★**番地の比較は c1 で済ませてレジスタ(hit)に置く。** c2 で比較 → 選択 →
+        #   18bit 加算とつなぐと、LUT 91% の混んだ配置で 94MHz しか出なかった
+        addr = Signal(7)
+        self.comb += addr.eq(Cat(Mux(core.tap_width > 63, 63, core.tap_width[:6]),
+                                 core.tap_lvl))
+        v1 = Signal()
+        a1 = Signal(7)
+        v2 = Signal()
+        a2 = Signal(7)
+        d2 = Signal(18)
+        hit = Signal()
+        fa_d = Signal(18)
+        new = Signal(18)
+        counting = Signal()
+        self.comb += [
+            counting.eq(state == 2),
+            rd.adr.eq(Mux(counting, a1, self.idx)),
+            new.eq(Mux(hit, fa_d, d2) + 1),
+            If(state == 1,
+                wr.adr.eq(clr),
+                wr.dat_w.eq(0),
+                wr.we.eq(1),
+            ).Else(
+                wr.adr.eq(a2),
+                wr.dat_w.eq(new),
+                wr.we.eq(v2),
+            ),
+            self.count.eq(rd.dat_r),
+            self.done.eq(state == 0),
+        ]
+        self.sync += [
+            v1.eq(counting & core.tap_edge & (n != self.N_EDGES)),
+            a1.eq(addr),
+            v2.eq(v1),
+            a2.eq(a1),
+            d2.eq(rd.dat_r),
+            hit.eq(v2 & (state != 1) & (a2 == a1)),     # c2 の書き込みが同じ番地
+            fa_d.eq(new),
+            If(self.arm != arm_d,
+                state.eq(1),
+                clr.eq(0),
+            ).Elif(state == 1,
+                clr.eq(clr + 1),
+                If(clr == 127,
+                    state.eq(2),
+                    n.eq(0),
+                    self.n_pre.eq(0),
+                    self.n_sub.eq(0),
+                    self.e_cell.eq(0),
+                    self.e_pre.eq(0),
+                ),
+            ).Elif(state == 2,
+                If(core.tap_edge, n.eq(n + 1)),
+                If(core.tap_pre, self.n_pre.eq(self.n_pre + 1)),
+                If(core.tap_sub, self.n_sub.eq(self.n_sub + 1)),
+                If(core.tap_e_cell, self.e_cell.eq(self.e_cell + 1)),
+                If(core.tap_e_pre, self.e_pre.eq(self.e_pre + 1)),
+                If(n == self.N_EDGES,
+                    state.eq(0),
+                    self.t_h.eq(core.tap_t_h),
+                    self.t_l.eq(core.tap_t_l),
+                ),
+            ),
+        ]
+
+
 class SpdifDecoder(LiteXModule):
     """S/PDIF(BMC)デコーダ。高速ドメインでオーバーサンプリングし、sys へ渡す。
 
@@ -315,7 +457,7 @@ class SpdifDecoder(LiteXModule):
     - resyncs: ウォッチドッグで立て直した回数(診断用)
     """
     def __init__(self, pad, sys_clk_freq, fast_clk_freq, fast_cd="spdif",
-                 watchdog_cycles=None):
+                 watchdog_cycles=None, hist=False, hist_edges=None):
         self.source = stream.Endpoint(AUDIO_LAYOUT)
         self.rate_hz = Signal(32)
         self.ui_now = Signal(12)
@@ -325,6 +467,8 @@ class SpdifDecoder(LiteXModule):
 
         self.core = core = ClockDomainsRenamer(fast_cd)(
             _SpdifCore(pad, fast_clk_freq, watchdog_cycles))
+        if hist:
+            self._add_hist(core, fast_cd, hist_edges)
 
         # ★**sys への受け渡しはトグルで行う(非同期FIFOを置かない)。**
         #   最初は stream.ClockDomainCrossing と BusSynchronizer で渡していたが、
@@ -385,3 +529,39 @@ class SpdifDecoder(LiteXModule):
                 frames.eq(0),
             ).Else(sec.eq(sec + 1)),
         ]
+
+    def _add_hist(self, core, fast_cd, n_edges):
+        """パルス幅の分布(_SpdifHist)を付ける。いずれも sys ドメイン:
+        - hist_arm(入力): 1サイクルのパルスで数え直す
+        - hist_idx(入力): 読む番地 {lvl, 幅}
+        - hist_count / hist_stat / hist_n_pre / hist_n_sub / hist_e_cell /
+          hist_e_pre(出力)。hist_stat = done | t_h<<8 | t_l<<16
+        止まっている間しか値は意味を持たない(done を見てから読む)。
+        """
+        self.hist_arm = Signal()
+        self.hist_idx = Signal(7)
+        self.hist_count = Signal(18)
+        self.hist_stat = Signal(32)
+        self.hist_n_pre = Signal(18)
+        self.hist_n_sub = Signal(18)
+        self.hist_e_cell = Signal(18)
+        self.hist_e_pre = Signal(18)
+        self.hist = h = ClockDomainsRenamer(fast_cd)(_SpdifHist(core, n_edges))
+        arm_tog = Signal()
+        self.sync += If(self.hist_arm, arm_tog.eq(~arm_tog))
+        done = Signal()
+        self.specials += [
+            MultiReg(arm_tog, h.arm, fast_cd),
+            MultiReg(self.hist_idx, h.idx, fast_cd),
+            MultiReg(h.done, done, "sys"),
+            MultiReg(h.count, self.hist_count, "sys"),
+            MultiReg(h.n_pre, self.hist_n_pre, "sys"),
+            MultiReg(h.n_sub, self.hist_n_sub, "sys"),
+            MultiReg(h.e_cell, self.hist_e_cell, "sys"),
+            MultiReg(h.e_pre, self.hist_e_pre, "sys"),
+        ]
+        t_h = Signal(8)
+        t_l = Signal(8)
+        self.specials += [MultiReg(h.t_h, t_h, "sys"),
+                          MultiReg(h.t_l, t_l, "sys")]
+        self.comb += self.hist_stat.eq(Cat(done, C(0, 7), t_h, t_l))

@@ -163,10 +163,10 @@ def spdif_collector(dut, out, rates, max_cycles):
 
 
 class SpdifDut(Module):
-    def __init__(self):
+    def __init__(self, **kw):
         self.pad = Signal()
         self.submodules.dec = SpdifDecoder(self.pad, sys_clk_freq=SIM_SYS_HZ,
-                                           fast_clk_freq=FAST_HZ)
+                                           fast_clk_freq=FAST_HZ, **kw)
 
 
 def _contains(got, target):
@@ -232,10 +232,122 @@ def test_spdif_switch():
     print("S/PDIF 48k→192k→44.1k: OK")
 
 
+HIST_EDGES = 1500
+
+
+def run_hist(fs, pwd_ns, n_frames=40, seed=3):
+    """パルス幅分布の診断(hist=True)を、物差しが合ってから1回数えて全部読む。"""
+    rnd = random.Random(seed)
+    frames = [(rnd.randrange(65536), rnd.randrange(65536))
+              for _ in range(n_frames)]
+    wave = spdif_waveform(frames, FAST_HZ / (128 * fs),
+                          pwd_ns * 1e-9 * FAST_HZ)
+    dut = SpdifDut(hist=True, hist_edges=HIST_EDGES)
+    res = {}
+
+    def reader():
+        dec = dut.dec
+        for _ in range(2000):           # 256エッジの窓が1回回って物差しが合うまで
+            yield
+        yield dec.hist_arm.eq(1)
+        yield
+        yield dec.hist_arm.eq(0)
+        for _ in range(20):             # 数え始める(done が落ちる)のを待つ
+            yield
+        while not ((yield dec.hist_stat) & 1):
+            yield
+        bins = []
+        for i in range(128):
+            yield dec.hist_idx.eq(i)
+            for _ in range(8):
+                yield
+            bins.append((yield dec.hist_count))
+        st = yield dec.hist_stat
+        res.update(bins=bins, t_h=(st >> 8) & 0xFF, t_l=(st >> 16) & 0xFF,
+                   n_pre=(yield dec.hist_n_pre), n_sub=(yield dec.hist_n_sub),
+                   e_cell=(yield dec.hist_e_cell), e_pre=(yield dec.hist_e_pre))
+
+    run_simulation(dut, {"spdif": [spdif_driver(dut, wave, idle=50)],
+                         "sys": [reader()]},
+                   clocks={"spdif": 2, "sys": 6})
+    return res, wave
+
+
+def test_spdif_hist():
+    """パルス幅分布: 数えた本数が窓の本数と一致し、山が 1/2/3UI に立つこと。
+    エラーが無い波形ではエラー0、落ちる歪みでは数えること。"""
+    ui = FAST_HZ / (128 * 192000)
+    res, _ = run_hist(192000, 0.0)
+    bins = res["bins"]
+    assert sum(bins) == HIST_EDGES, "本数 %d ≠ %d" % (sum(bins), HIST_EDGES)
+    for lvl in (0, 1):
+        for w in range(64):
+            c = bins[lvl * 64 + w]
+            if c:
+                assert any(abs(w - k * ui) < 1.01 for k in (1, 2, 3)), \
+                    "幅 %d(lvl %d)に %d 本: 1/2/3UI のどれでもない" % (w, lvl, c)
+    assert res["e_cell"] == 0 and res["e_pre"] == 0, res
+    assert 0 <= res["n_pre"] - res["n_sub"] <= 1, res
+    assert abs(res["t_h"] - 3 * ui) < 1.01 and abs(res["t_l"] - 3 * ui) < 1.01, res
+    print("S/PDIF hist 192k: OK — 本数 %d, プリアンブル %d / サブフレーム %d, "
+          "3UI %d/%d" % (sum(bins), res["n_pre"], res["n_sub"],
+                         res["t_h"], res["t_l"]))
+
+    # 歪み ±20ns: High の山が右へ、Low の山が左へずれる(エラーは出ない)
+    res, _ = run_hist(192000, 20.0)
+    hi = [w for w in range(64) if res["bins"][64 + w]]
+    lo = [w for w in range(64) if res["bins"][w]]
+    assert min(hi) > min(lo) + 3, (hi, lo)
+    assert res["e_cell"] == 0 and res["e_pre"] == 0, res
+    print("S/PDIF hist 192k ±20ns: OK — High %s / Low %s" % (hi, lo))
+
+    # 歪み ±30ns(デコーダが落ちる): 落としたことが数に出る
+    res, _ = run_hist(192000, 30.0)
+    lost = res["n_pre"] - res["n_sub"]
+    assert lost > 1 or res["e_cell"] or res["e_pre"], res
+    print("S/PDIF hist 192k ±30ns: OK — 落としたサブフレーム %d, "
+          "e_cell %d, e_pre %d" % (lost, res["e_cell"], res["e_pre"]))
+
+    # 1〜3 サイクルのグリッチが続く(同じ番地のエッジが 2 サイクルおき)。
+    #   読み-足し-書きの転送が効いていれば、1本も取りこぼさない
+    pat = [1, 1, 1, 1, 2, 1, 3, 1, 1, 2, 2, 3, 3, 1]
+    wave = [(i & 1, pat[i % len(pat)]) for i in range(4000)]
+    dut = SpdifDut(hist=True, hist_edges=1000)
+    got = {}
+
+    def reader():
+        dec = dut.dec
+        yield dec.hist_arm.eq(1)
+        yield
+        yield dec.hist_arm.eq(0)
+        for _ in range(20):
+            yield
+        while not ((yield dec.hist_stat) & 1):
+            yield
+        bins = []
+        for i in range(128):
+            yield dec.hist_idx.eq(i)
+            for _ in range(8):
+                yield
+            bins.append((yield dec.hist_count))
+        got["bins"] = bins
+
+    run_simulation(dut, {"spdif": [spdif_driver(dut, wave)], "sys": [reader()]},
+                   clocks={"spdif": 2, "sys": 6})
+    nz = {i: v for i, v in enumerate(got["bins"]) if v}
+    assert sum(nz.values()) == 1000, nz
+    assert all((i & 63) in (1, 2, 3) for i in nz), nz
+    print("S/PDIF hist グリッチ列: OK — %s" % nz)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["hist"]:
+        test_spdif_hist()
+        sys.exit(0)
     test_i2s()
     test_spdif_rates()
     test_spdif_rate_hz()
     test_spdif_pwd()
     test_spdif_switch()
+    test_spdif_hist()
     print("all audio unit sims passed")

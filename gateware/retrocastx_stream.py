@@ -2001,7 +2001,7 @@ class RetroCastXStream(SoCMini):
                  green_input=3, red_input=3, blue_input=3,
                  pll_divide=1104, hs_offset=0, vs_row_at_sync=525,
                  measure=True, mclk_out=True, auto_vtotal=True, vbp=0,
-                 interlace_cap=0, jumbo_payload=8972):
+                 interlace_cap=0, jumbo_payload=8972, spdif_hist=False):
         from litex_boards.platforms import colorlight_i5
         from liteeth.phy.ecp5rgmii import LiteEthPHYRGMII
         from retrocastx_net import RetroCastXUDPIPCore
@@ -2191,7 +2191,8 @@ class RetroCastXStream(SoCMini):
                               [audio_pads.dout_dsub, audio_pads.dout_din8,
                                audio_pads.dout_kokame])
         self.spdif = SpdifDecoder(audio_pads.spdif, sys_clk_freq,
-                                  fast_clk_freq=SPDIF_CLK_MULT * sys_clk_freq)
+                                  fast_clk_freq=SPDIF_CLK_MULT * sys_clk_freq,
+                                  hist=spdif_hist)
 
         # --- ステータス表示 + TVP7002 I2C (共有バス) ---
         # 1本のI2Cマスタで TVP(0x5C)のRESETB解除/レジスタR/W と OLED(0x3C)描画を時分割。
@@ -2552,6 +2553,8 @@ class RetroCastXStream(SoCMini):
             cfg_in_mux1=((2 << 6) | ((red_input - 1) << 4) |
                          ((green_input - 1) << 2) | (blue_input - 1)),
             extra_cfg={
+                # S/PDIF のパルス幅分布(--spdif-hist のときだけ)。0xC1 = 読む番地
+                **({0xC1: self.spdif.hist_idx} if spdif_hist else {}),
                 # MagJack LED のランプテスト(0=通常 / 1=全消灯 / 2=全点灯)
                 0x7E: self.eth_led_force,
                 # MDIO: [4:0]PHYAD [12:8]REGAD [19:16]リンクのビット位置
@@ -2574,6 +2577,18 @@ class RetroCastXStream(SoCMini):
                 **({0x3A: self.video_src} if capture else {}),
             },
             extra_stats={
+                # S/PDIF のパルス幅分布(--spdif-hist のときだけ。tools/spdif_hist.py)
+                #   0xC0 = bit0 止まっている / [15:8] 3UI(High) / [23:16] 3UI(Low)。
+                #          SET すると数え直す
+                #   0xC2 = 0xC1 番地の本数。番地 = {レベル, 幅[135MHz サイクル]}
+                #   0xC3 = プリアンブルに入った回数 / 0xC4 = 復号し切ったサブフレーム
+                #   0xC5 = 1UI の後半が 1UI でなかった / 0xC6 = プリアンブル2本目が 3UI
+                **({0xC0: self.spdif.hist_stat,
+                    0xC2: self.spdif.hist_count,
+                    0xC3: self.spdif.hist_n_pre,
+                    0xC4: self.spdif.hist_n_sub,
+                    0xC5: self.spdif.hist_e_cell,
+                    0xC6: self.spdif.hist_e_pre} if spdif_hist else {}),
                 # デジタルRGB の測定値(読み取り専用)。fH / fV / vtotal / 1ラインの
                 # sys クロック数 / 生レベル / 極性。0x3B は256ライン分の HS 間隔の
                 # 合計(0 = 未確定 = 絵が出ない)、0x3C は捨てたライン数
@@ -2631,6 +2646,9 @@ class RetroCastXStream(SoCMini):
         self.comb += [
             # TVP の設定は CONFIG でしか変わらないので、SET が来たときだけ書き直す
             self.status.cfg_touched.eq(self.streamer.cfg_wr_stb),
+            *([self.spdif.hist_arm.eq(self.streamer.cfg_wr_stb &
+                                      (self.streamer.cfg_wr_key == 0xC0))]
+              if spdif_hist else []),
             self.led_status.host_seen.eq(self.streamer.stat_host_seen),
             self.led_status.streaming.eq(self.streamer.stat_streaming),
             kled.streaming.eq(self.streamer.stat_streaming),
@@ -2858,6 +2876,8 @@ def main():
     ap.add_argument("--jumbo-payload", type=int, default=8972,
                     help="ジャンボフレームで送るときの UDP ペイロードの上限(MTU 9000 なら 8972)。"
                          "購読者が SUBSCRIBE で頼んだときだけ使う。0 で無効")
+    ap.add_argument("--spdif-hist", action="store_true",
+                    help="S/PDIF のパルス幅分布を数える診断を入れる(キー 0xC0〜0xC6)")
     ap.add_argument("--no-mclk-out", action="store_true",
                     help="P3 147のMCLK出力を0固定にする(音声は止まる)。ノイズ切り分け用")
     args = ap.parse_args()
@@ -2872,7 +2892,8 @@ def main():
                            mclk_out=not args.no_mclk_out,
                            auto_vtotal=not args.no_auto_vtotal,
                            vbp=args.vbp, interlace_cap=args.interlace,
-                           jumbo_payload=args.jumbo_payload or None)
+                           jumbo_payload=args.jumbo_payload or None,
+                           spdif_hist=args.spdif_hist)
     builder = Builder(soc, output_dir="build/colorlight_i5", compile_software=False)
     builder.build(run=args.build, seed=args.seed)
 
