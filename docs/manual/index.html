@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RetroCast X ユーザーマニュアル</title>
+<meta name="description" content="RetroCast X(レトロPC・ゲーム機の映像を LAN で PC/Mac に映すキャプチャ機器)の使い方。">
+<!--
+  書き方のメモ(表示されない)
+
+  - このページ1枚がマニュアルの全部。PDF はブラウザの「印刷 → PDF として保存」で出す。
+    印刷用の見た目は下の @media print にある。
+  - 見出しは h2(章)と h3(節)だけを使い、どちらにも id を付ける。目次は h2/h3 から
+    自動で作るので、手で書かない。id は URL の #… になるので、一度公開したら変えない。
+  - まだ書いていない所は <p class="todo">…</p> に何を書くかを書いておく。
+    件数はページ末尾に出る。全部消えたら完成。
+  - 図は docs/manual/img/ に置き、<figure> で入れる。まだ無い図は <figure class="ph">。
+-->
+<style>
+:root{
+  --bg:#eef2f1;--surface:#fff;--ink:#132220;--muted:#5c6f6c;--line:#d3dedb;
+  --accent:#0e8fa3;--accent-ink:#065c6a;--accent-bg:#e2f1f3;
+  --warn:#9a5b00;--warn-bg:#fff4e0;--todo:#7a4fb0;--todo-bg:#f3ecfb;
+  --code-bg:#e8eeed;--toc-w:260px
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0d1413;--surface:#131e1c;--ink:#e5efec;--muted:#8da09c;--line:#243330;
+  --accent:#37c2d6;--accent-ink:#8fe3ef;--accent-bg:#14302f;
+  --warn:#f0b357;--warn-bg:#2e2412;--todo:#c3a3f0;--todo-bg:#241b33;--code-bg:#1a2725
+}}
+*{box-sizing:border-box}
+html{color-scheme:light dark;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif;
+  font-size:16px;line-height:1.8}
+a{color:var(--accent-ink)}
+code,kbd,pre{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:.9em}
+code{background:var(--code-bg);padding:.1em .35em;border-radius:4px}
+pre{background:var(--code-bg);padding:12px 14px;border-radius:8px;overflow-x:auto;line-height:1.5}
+pre code{background:none;padding:0}
+kbd{display:inline-block;min-width:1.6em;text-align:center;padding:0 .4em;border:1px solid var(--line);
+  border-bottom-width:2px;border-radius:5px;background:var(--surface);line-height:1.5}
+
+/* レイアウト: 左に目次、右に本文 */
+.layout{display:grid;grid-template-columns:var(--toc-w) minmax(0,1fr);grid-template-rows:auto 1fr;max-width:1180px;margin:0 auto}
+nav.toc{grid-column:1;grid-row:1/3;align-self:start;position:sticky;top:0;height:100vh;overflow-y:auto;padding:28px 16px 40px 20px;
+  border-right:1px solid var(--line);font-size:14px;line-height:1.5}
+nav.toc .brand{font-weight:700;font-size:15px;margin:0 0 14px;color:var(--ink);text-decoration:none;display:block}
+nav.toc ol{list-style:none;margin:0;padding:0;counter-reset:toc}
+nav.toc li{counter-increment:toc}
+nav.toc #toc-list>li>a::before{content:counter(toc) ". "}
+nav.toc ol ol{counter-reset:toc2}
+nav.toc ol ol li{counter-increment:toc2}
+nav.toc li{margin:0}
+nav.toc a{display:block;padding:4px 8px;border-radius:6px;color:var(--muted);text-decoration:none}
+nav.toc a:hover{color:var(--ink);background:var(--accent-bg)}
+nav.toc a.current{color:var(--accent-ink);background:var(--accent-bg);font-weight:600}
+nav.toc ol ol a{padding-left:22px;font-size:13px}
+header.cover,main{grid-column:2;padding-left:40px;padding-right:40px;max-width:860px}
+header.cover{padding-top:32px}
+main{padding-bottom:80px}
+
+/* 表紙 */
+header.cover .cover-inner{border-bottom:2px solid var(--accent);padding-bottom:18px}
+.eyebrow{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent-ink);font-weight:600;margin:0 0 4px}
+h1{font-size:30px;line-height:1.3;margin:0 0 10px}
+.meta{color:var(--muted);font-size:14px;margin:0}
+.print-note{font-size:13px;color:var(--muted);margin:10px 0 0}
+
+/* 見出し(章番号は CSS で振る) */
+main{counter-reset:ch}
+h2{counter-increment:ch;counter-reset:sec;font-size:23px;line-height:1.35;margin:56px 0 12px;
+  padding-top:12px;border-top:1px solid var(--line)}
+h2::before{content:counter(ch) ". ";color:var(--accent)}
+h3{counter-increment:sec;font-size:18px;margin:32px 0 8px}
+h3::before{content:counter(ch) "." counter(sec) " ";color:var(--muted);font-weight:500}
+h4{font-size:16px;margin:22px 0 6px}
+h2 .anchor,h3 .anchor{margin-left:.4em;color:var(--line);text-decoration:none;font-weight:400;opacity:0}
+h2:hover .anchor,h3:hover .anchor,.anchor:focus{opacity:1}
+.anchor:hover{color:var(--accent)}
+
+/* 表 */
+.table-wrap{overflow-x:auto;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.55;background:var(--surface)}
+th,td{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
+th{background:var(--accent-bg);font-weight:600;white-space:nowrap}
+tr.group td{background:var(--code-bg);font-weight:700}
+td.num{text-align:center;font-weight:700;white-space:nowrap}
+
+/* 囲み */
+.note,.warn,.todo{border-radius:8px;padding:10px 14px;margin:14px 0;font-size:15px}
+.note{background:var(--accent-bg);border-left:4px solid var(--accent)}
+.warn{background:var(--warn-bg);border-left:4px solid var(--warn)}
+.warn::before{content:"注意 ";font-weight:700;color:var(--warn)}
+.todo{background:var(--todo-bg);border:1px dashed var(--todo);color:var(--todo)}
+.todo::before{content:"執筆中 ";font-weight:700}
+figure{margin:18px 0;text-align:center}
+figure img{max-width:100%;height:auto;border-radius:8px;border:1px solid var(--line)}
+figcaption{font-size:13px;color:var(--muted);margin-top:6px}
+figure.ph{border:1px dashed var(--line);border-radius:8px;padding:40px 16px;color:var(--muted);background:var(--surface)}
+figure.ph figcaption::before{content:"(図を用意する)";display:block;font-size:12px}
+dl.keys{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:12px 0}
+dl.keys dt{white-space:nowrap}
+dl.keys dd{margin:0}
+footer{margin-top:64px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+
+/* 狭い画面: 目次は上に畳む */
+@media (max-width:900px){
+  .layout{display:block}
+  nav.toc{position:static;height:auto;border-right:none;border-bottom:1px solid var(--line);padding:16px 20px}
+  nav.toc details:not([open]) ol{display:none}
+  header.cover,main{padding-left:18px;padding-right:18px}
+  header.cover{padding-top:24px}
+}
+nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:6px;list-style:none}
+@media (min-width:901px){nav.toc summary{display:none}}
+
+/* 印刷(PDF) */
+@page{size:A4;margin:16mm 15mm 18mm}
+@media print{
+  :root{--bg:#fff;--surface:#fff;--ink:#000;--muted:#444;--line:#bbb;--accent:#0e7f91;--accent-ink:#055866;
+    --accent-bg:#eef6f7;--code-bg:#f2f4f4;--warn-bg:#fff7e8;--todo-bg:#f7f2fc}
+  html{color-scheme:light}
+  body{font-size:10.5pt;line-height:1.65}
+  .layout{display:flex;flex-direction:column;max-width:none}
+  header.cover{order:1;padding:0;max-width:none;margin-bottom:10mm}
+  /* 目次は表紙と同じページに、ふつうの一覧として出す */
+  nav.toc{order:2;position:static;height:auto;border:none;padding:0;break-after:page;font-size:10pt}
+  main{order:3;padding:0;max-width:none}
+  pre{white-space:pre-wrap;word-break:break-all}
+  nav.toc summary,.print-note,.anchor{display:none}
+  nav.toc details ol{display:block!important}
+  nav.toc a{color:var(--ink);padding:1px 0}
+  nav.toc ol ol a{padding-left:16px}
+  nav.toc a.current{background:none;font-weight:400}
+  nav.toc .brand{font-size:14pt;margin-bottom:8px}
+  h2{break-before:page;border-top:none;margin-top:0}
+  h2,h3,h4{break-after:avoid}
+  figure,pre,.note,.warn,dl.keys{break-inside:avoid}
+  thead{display:table-header-group}
+  tr{break-inside:avoid}
+  a{color:inherit;text-decoration:none}
+  /* 外部リンクは URL を添える */
+  main a[href^="http"]:not(.url)::after{content:" <" attr(href) ">";font-size:.85em;color:var(--muted);word-break:break-all}
+  .todo{display:none}
+}
+</style>
+</head>
+<body>
+<div class="layout">
+
+<nav class="toc" aria-label="目次">
+  <a class="brand" href="#top">RetroCast X マニュアル</a>
+  <details><summary>目次</summary><ol id="toc-list"></ol></details>
+</nav>
+
+<header class="cover" id="top"><div class="cover-inner">
+  <p class="eyebrow">RetroCast X · User Manual</p>
+  <h1>RetroCast X ユーザーマニュアル</h1>
+  <p class="meta">対象: Viewer 1.2.2 / ゲートウェア v1.16.0 / 基板 v1.0 ・ 最終更新 2026-12-22</p>
+  <p class="print-note">このページ1枚がマニュアルの全部です。ページ内検索(<kbd>⌘</kbd>+<kbd>F</kbd> / <kbd>Ctrl</kbd>+<kbd>F</kbd>)で探せます。PDF が欲しいときは、ブラウザの「印刷」から「PDF として保存」を選んでください。</p>
+</div></header>
+
+<main>
+
+<!-- ============================================================ -->
+<h2 id="intro">はじめに</h2>
+
+<h3 id="what">RetroCast X とは</h3>
+<p>RetroCast X は、レトロPC やゲーム機の映像を LAN ケーブルで PC / Mac に送り、Viewer アプリで映す機器です。本体は映像をそのまま送るだけで、画面の組み立てや拡大は PC / Mac 側で行います。</p>
+<figure class="ph"><figcaption>機器 → RetroCast X → LAN → PC / Mac(Viewer)のつながり</figcaption></figure>
+
+<h3 id="features">できること</h3>
+<ul>
+  <li>元の機種のリフレッシュレートのまま映せます(VRR 対応モニタなら X68000 の 55.46Hz などもそのまま)。</li>
+  <li>ゲーム中の解像度の切り替えにも、画面を途切れさせずに追従します。</li>
+  <li>1ラインずつ送るので遅延が小さく、映像と一緒に音声も送れます。</li>
+</ul>
+<p class="todo">対応する入力(コンポジット / S端子 / コンポーネント / RGB21 / RGB15 / デジタルRGB)を一言ずつ。OBS への配信、複数ボードにも触れる。</p>
+
+<h3 id="whats-in-box">用意するもの</h3>
+<ul>
+  <li>RetroCast X 本体と電源</li>
+  <li>LAN ケーブル(ギガビット対応のもの)</li>
+  <li>Viewer を入れる PC / Mac(有線 LAN があるもの)</li>
+  <li>映したい機種と、本体につなぐケーブル(<a href="#connection-table">接続早見表</a>)</li>
+</ul>
+<p class="todo">電源の仕様(USB-C? 何V何A)、同梱物の有無を書く。Wi-Fi だけの PC では帯域が足りない旨も。</p>
+
+<!-- ============================================================ -->
+<h2 id="parts">各部の名前</h2>
+
+<h3 id="parts-front">端子</h3>
+<figure class="ph"><figcaption>本体の写真に端子名を書き込んだ図</figcaption></figure>
+<div class="table-wrap"><table>
+  <tr><th>端子</th><th>つなぐもの</th></tr>
+  <tr><td>入力1 ビデオ(RCA 黄・白・赤 / ミニDIN4)</td><td>コンポジット、S端子、コンポーネント、アナログ音声</td></tr>
+  <tr><td>入力2 RGB 21ピン(ミニDIN8)</td><td>複合同期(CSYNC)のアナログRGB</td></tr>
+  <tr><td>入力3 RGB 15ピン(D-SUB15)</td><td>HSYNC / VSYNC が別々のアナログRGB、TTL の複合同期。音声も同じケーブルで</td></tr>
+  <tr><td>入力4 デジタルRGB(10ピンヘッダ)</td><td>TTL のデジタルRGB(自作ケーブル)</td></tr>
+  <tr><td>LAN</td><td>PC / Mac、またはハブ・ルータ</td></tr>
+  <tr><td>USB</td><td>ゲートウェアの書き換え(<a href="#firmware">ゲートウェアを更新する</a>)</td></tr>
+</table></div>
+<p class="todo">LAN 端子が2つある理由と使い分け、電源端子、S/PDIF 出力など、ほかの端子を足す。実機の刻印と名前を揃える。</p>
+
+<h3 id="parts-leds">LED の見かた</h3>
+<p class="todo">LED ごとの点灯・点滅の意味(電源、リンク、映像を受けているか など)。</p>
+
+<!-- ============================================================ -->
+<h2 id="install">Viewer を入れる</h2>
+<p>Viewer は GitHub の Releases から入手します。</p>
+<p><a class="url" href="https://github.com/kunichiko/RetroCastX/releases">https://github.com/kunichiko/RetroCastX/releases</a></p>
+
+<h3 id="install-mac">macOS</h3>
+<p><code>RetroCastX_macos-&lt;版&gt;.zip</code> を展開し、「RetroCast X.app」をアプリケーションフォルダへ移します。Apple シリコン と Intel のどちらの Mac でも動きます。</p>
+<p class="todo">初回起動時のネットワーク許可ダイアログ(ローカルネットワーク)について。対応 macOS の版。</p>
+
+<h3 id="install-win">Windows</h3>
+<p>インストーラ(<code>RetroCastX_windows-setup-&lt;版&gt;.exe</code>)か zip(<code>RetroCastX_windows-&lt;版&gt;.zip</code>)のどちらかを使います。中身は同じです。</p>
+<h4 id="win-nic-buffer">NIC の受信バッファーを広げる(必須)</h4>
+<p>Intel の有線 LAN などでは、受信バッファーの既定値(256)では足りず、映像に穴が開いたり音が途切れたりします。管理者の PowerShell で次を実行して 2048 にします。</p>
+<pre><code>Set-NetAdapterAdvancedProperty -Name 'イーサネット' -RegistryKeyword '*ReceiveBuffers' -RegistryValue 2048</code></pre>
+<p>足りないときは Viewer が起動時に知らせ、アダプタ名を入れたコマンドを出します。</p>
+<h4 id="win-firewall">ファイアウォール</h4>
+<p class="todo">初回起動時の許可ダイアログ。直結なら許可しなくても見つかるが、ルータ越しでは許可が要ること。</p>
+
+<h3 id="install-linux">Linux</h3>
+<p class="todo">配布形式と入れ方。</p>
+
+<!-- ============================================================ -->
+<h2 id="quickstart">つないで映す</h2>
+
+<h3 id="connect-network">LAN につなぐ</h3>
+<p>本体と PC / Mac を LAN ケーブルで直接つなぐか、同じハブ・ルータにつなぎます。</p>
+<p class="todo">直結とルータ経由のそれぞれの注意(IP アドレスは自動で決まる / 169.254 など)。Wi-Fi 経由は帯域が足りないこと。</p>
+<div class="warn">VPN につないでいると、Viewer がボードを見つけられないことがあります。見つからないときは VPN を切って試してください。</div>
+
+<h3 id="connect-source">機種をつなぐ</h3>
+<p>どの機種をどの入力につなぐかは<a href="#connection-table">接続早見表</a>を見てください。</p>
+
+<h3 id="open-board">Viewer でボードを開く</h3>
+<p class="todo">起動するとランチャーにボードが並ぶ → 選んで開く、の流れ。スクリーンショット。ボードが出てこないときは「困ったとき」へ。</p>
+<figure class="ph"><figcaption>ランチャーの画面</figcaption></figure>
+
+<h3 id="select-input">入力と機種を選ぶ</h3>
+<p>パネルの「入力」で、まず端子(入力1〜4)を選び、次にその端子につないだ機種を選びます。一覧に無い機種は「汎用」を選びます。</p>
+<p>信号が来ると、Viewer が水平周波数から機種を推定して「〜のようです」と知らせます(勝手には切り替えません)。</p>
+<p>端子のボタンの点は信号の有無です。緑の丸 = あり、灰の丸 = なし、輪 = いまは測れない、です。</p>
+
+<h3 id="quick-scan">簡易スキャンで合わせる</h3>
+<p>機種を選んだら <kbd>S</kbd> を押して簡易スキャンします。ドットクロックと位相を自動で合わせます。画面モードが変わったときも、もう一度 <kbd>S</kbd> を押します。</p>
+<p class="todo">スキャン中の表示、終わったあと保存するかを聞かれること、うまくいかないときの次の手。</p>
+
+<!-- ============================================================ -->
+<h2 id="connection-table">接続早見表</h2>
+<p>どの機種を、RetroCast X のどの端子につなぐかの一覧です。「入力」は Viewer で選ぶ端子の番号です。「確認済み」と書いていない行は、実機ではまだ確かめていません(つなぎ方の目安です)。</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>機種</th><th>信号</th><th>接続先</th><th>入力</th><th>備考</th></tr></thead>
+  <tr class="group"><td colspan="5">家庭用ゲーム機</td></tr>
+  <tr><td>初代ファミコン</td><td>RF</td><td><b>未対応</b></td><td class="num">—</td><td>RF(アンテナ線)の入力はありません</td></tr>
+  <tr><td>AV仕様ファミコン</td><td>コンポジット</td><td>RCA(黄)</td><td class="num">1</td><td></td></tr>
+  <tr><td>PlayStation / PS2</td><td>コンポジット</td><td>RCA(黄)</td><td class="num">1</td><td>PS2 で確認済み</td></tr>
+  <tr><td>PlayStation / PS2</td><td>S端子</td><td>ミニDIN4</td><td class="num">1</td><td>PS2 で確認済み。コンポジットよりくっきり映ります</td></tr>
+  <tr><td>PS2</td><td>コンポーネント</td><td>RCA(黄・青・赤)</td><td class="num">1</td><td>PS2 で確認済み。緑(Y)のプラグは黄の端子に挿します。480i / 480p まで</td></tr>
+  <tr><td>PlayStation / PS2</td><td>RGB21</td><td>ミニDIN8</td><td class="num">2</td><td>RGB21 → ミニDIN8 変換を使います</td></tr>
+  <tr><td>その他(スーパーファミコン、セガサターンなど)</td><td>コンポジット / S端子</td><td>RCA(黄) / ミニDIN4</td><td class="num">1</td><td></td></tr>
+  <tr><td>その他(スーパーファミコン、セガサターンなど)</td><td>RGB21</td><td>ミニDIN8</td><td class="num">2</td><td>RGB21 → ミニDIN8 変換を使います</td></tr>
+  <tr class="group"><td colspan="5">パソコン(アナログRGB)</td></tr>
+  <tr><td>MSX</td><td>RGB21 / 8ピンDIN</td><td>ミニDIN8</td><td class="num">2</td><td>MSX turboR(8ピンDIN → ミニDIN8 の自作ケーブル)で確認済み</td></tr>
+  <tr><td>X68000</td><td>RGB15</td><td>D-SUB15</td><td class="num">3</td><td>確認済み。音声も同じケーブルで入ります</td></tr>
+  <tr><td>PC-9801 / PC-9821</td><td>RGB15</td><td>D-SUB15</td><td class="num">3</td><td></td></tr>
+  <tr><td>PC-8801(アナログRGB)</td><td>RGB15</td><td>D-SUB15</td><td class="num">3</td><td></td></tr>
+  <tr><td>FM TOWNS</td><td>RGB15</td><td>D-SUB15</td><td class="num">3</td><td></td></tr>
+  <tr><td>VGA 互換機</td><td>VGA(3列15ピン)</td><td>D-SUB15</td><td class="num">3</td><td>確認済み。そのままでは挿さらないので、3列 → 2列の変換ケーブルが要ります</td></tr>
+  <tr class="group"><td colspan="5">パソコン(デジタルRGB)</td></tr>
+  <tr><td>PC-6001mkII / mkIISR</td><td>デジタルRGB → RGB21変換</td><td>ミニDIN8</td><td class="num">2</td><td>変換器でアナログRGB + CSYNC にします(※1)</td></tr>
+  <tr><td>PC-6001mkII / mkIISR</td><td>デジタルRGB(直接)</td><td>10ピンヘッダ</td><td class="num">4</td><td>変換ケーブルは自作(※2)。機種は「PC-6001mkIISR」を選びます</td></tr>
+  <tr><td>PC-8801 / X1 など</td><td>デジタルRGB → RGB21変換</td><td>ミニDIN8</td><td class="num">2</td><td>変換器でアナログRGB + CSYNC にします(※1)</td></tr>
+  <tr><td>PC-8801 / X1 など</td><td>デジタルRGB(直接)</td><td>10ピンヘッダ</td><td class="num">4</td><td>変換ケーブルは自作(※2)。選べる機種は「PC-8801 (15kHz)」で、X1 などの設定はまだありません</td></tr>
+  <tr class="group"><td colspan="5">アーケード基板</td></tr>
+  <tr><td>アーケード</td><td>アナログRGB(CSYNC)</td><td>ミニDIN8</td><td class="num">2</td><td>負極性の CSYNC だけ受けられます。映らないときは次の行のつなぎ方を試してください</td></tr>
+  <tr><td>アーケード</td><td>アナログRGB(CSYNC、TTL)</td><td>D-SUB15</td><td class="num">3</td><td>マッピー系の信号で確認済み。CSYNC を HSYNC のピンに入れ、VSYNC は空けます。機種は「汎用」ではなく「アーケード」から選びます</td></tr>
+  <tr><td>アーケード</td><td>アナログRGB(HSYNC / VSYNC、TTL)</td><td>D-SUB15</td><td class="num">3</td><td>NAOMI など、同期が別々に出ている基板</td></tr>
+  <tr><td>アーケード</td><td>デジタルRGB → RGB21変換</td><td>ミニDIN8</td><td class="num">2</td><td>変換器でアナログRGB + CSYNC にします(※1)</td></tr>
+  <tr><td>アーケード</td><td>デジタルRGB(直接)</td><td>10ピンヘッダ</td><td class="num">4</td><td>変換ケーブルは自作(※2)。色の線が R/G/B/I の4本までで、HSYNC / VSYNC が別々の基板に限ります。アーケード用の機種設定はまだありません</td></tr>
+</table></div>
+<ul>
+  <li><b>※1</b> デジタルRGB の色の線(5V の TTL)を、入力2・入力3 の R/G/B に直接つながないでください。アナログRGB の信号レベルに変換してからつなぎます。</li>
+  <li><b>※2</b> 入力4 は、どの機種でもまだ実機で映したことがありません(シミュレーションで確かめた段階です)。5V の TTL のままつなげます。音声の線は無いので、音声は入力1 の RCA(白・赤)などに別につなぎます。</li>
+</ul>
+<div class="warn">入力3 のピン配置は X68000 に合わせています(1 = R、3 = G、5 = B、10 / 11 = 音声 L / R、14 = HSYNC、15 = VSYNC)。同じ15ピンでも並びの違う機種があるかもしれないので、つなぐ前に機種側のピン配置を確かめてください。</div>
+
+<h3 id="rgb2-vs-rgb3">入力2と入力3の使い分け</h3>
+<p>入力2 は複合同期(CSYNC)専用、入力3 は HSYNC / VSYNC が別々の機種と、TTL の複合同期を受けます。</p>
+<p class="todo">docs/rgb-input-guide.md の「パターン別のつなぎ方」「症状から探す」を利用者向けに要約して移す。</p>
+
+<h3 id="digital-rgb-cable">入力4(デジタルRGB)のケーブル</h3>
+<figure><img src="../images/input4-digital-rgb-pinout.svg" alt="入力4 のピン配置図"><figcaption>入力4(10ピンヘッダ)のピン配置</figcaption></figure>
+<p class="todo">docs/digital-rgb-cable.md の「作るときの注意」を移す。</p>
+
+<!-- ============================================================ -->
+<h2 id="viewer">Viewer の使い方</h2>
+
+<h3 id="viewer-panel">パネル</h3>
+<p><kbd>Tab</kbd> でパネルを出したり隠したりします。パネルは次のページに分かれています。</p>
+<div class="table-wrap"><table>
+  <tr><th>ページ</th><th>内容</th></tr>
+  <tr><td>ホーム</td><td>—</td></tr>
+  <tr><td>映像</td><td>—</td></tr>
+  <tr><td>機種</td><td>—</td></tr>
+  <tr><td>音声</td><td>—</td></tr>
+  <tr><td>通信</td><td>伝送形式・間引き・ビットレート(ネットワークの負荷を見て下げる)</td></tr>
+  <tr><td>ボード</td><td>—</td></tr>
+  <tr><td>出力・連携</td><td>—</td></tr>
+  <tr><td>同期の調整(上級)</td><td>うまく映らないときにだけ触るページ</td></tr>
+  <tr><td>診断</td><td>—</td></tr>
+</table></div>
+<p class="todo">ページごとの中身を書き、スクリーンショットを1枚ずつ。</p>
+
+<h3 id="viewer-fit">画面の大きさを合わせる</h3>
+<p><kbd>F</kbd> を押すたびに、映像を管面の 90% と 100% に交互に合わせます。「映像」の「90%」「100%」からも選べます。RGB は実測した映像の範囲を、コンポジット / S端子は規格の範囲を 100% とします。</p>
+<p>管面(H幅・H位置・V幅・V位置)と PLL・位相は、<b>機種 × 周波数帯</b>ごとに覚えます。31kHz の X68000 で合わせた値が、31kHz の別機種に使われることはありません。</p>
+
+<h3 id="viewer-bezel">筐体の枠</h3>
+<p><kbd>B</kbd> で筐体の枠(ベゼル)を出したり消したりします。</p>
+<p class="todo">枠の選び方。</p>
+
+<h3 id="viewer-rotate">画面の回転</h3>
+<p>縦画面のアーケード基板などは、「映像」の「回転」で向きを変えます。変えた向きは基板ごとに保存します。</p>
+
+<h3 id="viewer-fullscreen">低遅延全画面</h3>
+<p><kbd>⌘</kbd>+<kbd>F</kbd>(Windows / Linux は <kbd>Ctrl</kbd>+<kbd>F</kbd>)で低遅延の全画面になります。もう一度 <kbd>⌘</kbd>+<kbd>F</kbd> か <kbd>Esc</kbd> で戻ります。ウィンドウが1枚のときだけ使えます。</p>
+<p class="todo">VRR モニタでの見え方、通常の全画面との違い。</p>
+
+<h3 id="viewer-obs">配信(OBS)</h3>
+<p class="todo">「出力・連携」の「配信(OBS 用)」の窓を OBS で取り込む手順。</p>
+
+<h3 id="viewer-multi">複数のボードを使う</h3>
+<p><kbd>⌘</kbd>+<kbd>N</kbd>(Windows / Linux は <kbd>Ctrl</kbd>+<kbd>N</kbd>)でランチャーを出し、別のボードを別のウィンドウで開きます。</p>
+<p class="todo">個体設定(名前 / IP)で見分ける方法。</p>
+
+<h3 id="viewer-remote">MimicX でリモート操作する(macOS)</h3>
+<p>RetroCast X の画面を見ながら、MimicX(HID アダプタ)経由で実機にキーを打てます。</p>
+<ol>
+  <li>MimicX を起動し、アダプタに接続して、キーボード操作の画面に入ります。</li>
+  <li>RetroCast X のパネルの「出力・連携」→「リモート入力」で転送を入れるか、<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> を押します。</li>
+  <li>転送中は画面左上に赤いバッジが出ます。<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd> かバッジのクリックで止めます。</li>
+</ol>
+<p>転送中は <kbd>Tab</kbd> や <kbd>B</kbd> などのキーもすべて実機へ送られます。<kbd>⌘</kbd> 付きのキー(<kbd>⌘</kbd>+<kbd>Q</kbd> など)は Mac の操作のままです。</p>
+
+<!-- ============================================================ -->
+<h2 id="tuning">うまく映らない機種を合わせる</h2>
+
+<h3 id="tuning-dotclock">ドットクロックを入れる</h3>
+<p>一覧に無い機種は、「同期の調整」の「ドットクロック」に、水晶の周波数と分周(またはドットクロックそのもの)を入れて合わせられます。<kbd>Enter</kbd> か「この値で合わせる」を押すまで、ボードには送りません。</p>
+<p class="todo">1ラインのドット数の見かた、位相の合わせかた。</p>
+
+<h3 id="tuning-profile">機種の設定をファイルに書き出す</h3>
+<p>「プロファイルのファイル」→「いまの調整を書き出す」で、いまの機種の管面と PLL をテキストファイルに書き出せます。置き場所は設定ファイル(<code>viewer.conf</code>)と同じフォルダの <code>profiles/</code> です。このフォルダのファイルは起動時と「読み直す」で読み込まれ、機種の一覧に ★ 付きで出ます。</p>
+<p class="todo">設定ファイルのフォルダが OS ごとにどこか。作ったファイルを送ってもらう窓口(Issue など)。</p>
+
+<!-- ============================================================ -->
+<h2 id="audio">音声</h2>
+<p class="todo">入力ごとの音声の入り方(入力1 の RCA、入力3 は同じケーブル、入力4 は別に入れる)、「音声」ページの設定、S/PDIF。</p>
+<div class="note">音にノイズが乗るときは、まず機種側と Viewer の音量を確かめてください。音量を上げると、元から乗っているノイズも大きく聞こえます。</div>
+
+<!-- ============================================================ -->
+<h2 id="firmware">ゲートウェアを更新する</h2>
+<p>本体の FPGA のゲートウェアは、Chrome か Edge から書き換えられます。本体と PC を USB でつなぎ、次のページを開きます。</p>
+<p><a href="../flash/">ゲートウェア書き込みのページ</a>(<a class="url" href="https://kunichiko.github.io/RetroCastX/flash/">https://kunichiko.github.io/RetroCastX/flash/</a>)</p>
+<ul>
+  <li>macOS / Linux / ChromeOS / Android は、そのまま書けます。</li>
+  <li>Windows だけは、先に Zadig で WinUSB を入れる必要があります。</li>
+</ul>
+<div class="warn">Windows で Zadig を使うときは、必ず <code>UART+SPI+I2C+JTAG (Interface 4)</code> を選んでください。ほかの Interface に入れると、シリアルが使えなくなります。</div>
+<p class="todo">Zadig の手順をスクリーンショット付きで。書き込み中に抜かないこと、失敗したときの戻し方。Viewer とゲートウェアの版の組み合わせ。</p>
+
+<!-- ============================================================ -->
+<h2 id="trouble">困ったとき</h2>
+
+<h3 id="trouble-no-board">ボードが見つからない</h3>
+<ul>
+  <li>VPN を切ってみてください。</li>
+  <li>Windows では、ファイアウォールで Viewer を許可しているか確かめてください(<a href="#win-firewall">ファイアウォール</a>)。</li>
+</ul>
+<p class="todo">LAN のリンク LED、直結とルータ経由の違い、IP 指定で開く方法。</p>
+
+<h3 id="trouble-no-picture">映像が出ない / 乱れる</h3>
+<ul>
+  <li>端子と機種の選択が合っているか確かめてください(<a href="#connection-table">接続早見表</a>)。</li>
+  <li><kbd>S</kbd> で簡易スキャンをやり直してください。</li>
+</ul>
+<p class="todo">同期の種類が合わないとき(入力2 ↔ 入力3)、縦縞・横に流れる・色がおかしい などの症状別。</p>
+
+<h3 id="trouble-dropout">映像に穴が開く / 音が途切れる</h3>
+<ul>
+  <li>Windows なら、NIC の受信バッファーを広げてください(<a href="#win-nic-buffer">NIC の受信バッファーを広げる</a>)。</li>
+  <li>Wi-Fi ではなく有線 LAN でつないでください。</li>
+</ul>
+<p class="todo">「通信」ページで間引き・伝送形式を下げる方法。「診断」での確かめ方。</p>
+
+<h3 id="trouble-audio">音が割れる</h3>
+<p class="todo">機種側の出力レベル、Viewer の音量。</p>
+
+<h3 id="trouble-report">報告するとき</h3>
+<p>動作報告や不具合は GitHub の Issues にお寄せください。</p>
+<p><a class="url" href="https://github.com/kunichiko/RetroCastX/issues">https://github.com/kunichiko/RetroCastX/issues</a></p>
+<p class="todo">「診断」ページの情報のコピーのしかた、書いてほしいこと(機種・入力・OS・Viewer の版)。</p>
+
+<!-- ============================================================ -->
+<h2 id="shortcuts">キー操作の一覧</h2>
+<p>Windows / Linux では <kbd>⌘</kbd> を <kbd>Ctrl</kbd> に読み替えてください。</p>
+<dl class="keys">
+  <dt><kbd>Tab</kbd></dt><dd>パネルを出す / 隠す</dd>
+  <dt><kbd>S</kbd></dt><dd>簡易スキャン(入力欄に文字を打っている間は効きません)</dd>
+  <dt><kbd>F</kbd></dt><dd>映像を管面の 90% / 100% に合わせる</dd>
+  <dt><kbd>B</kbd></dt><dd>筐体の枠を出す / 消す</dd>
+  <dt><kbd>⌘</kbd>+<kbd>F</kbd></dt><dd>低遅延全画面にする / 戻す</dd>
+  <dt><kbd>Esc</kbd></dt><dd>低遅延全画面から戻る</dd>
+  <dt><kbd>⌘</kbd>+<kbd>N</kbd></dt><dd>ランチャーを出す(別のボードを開く)</dd>
+  <dt><kbd>⌘</kbd>+<kbd>W</kbd></dt><dd>このウィンドウを閉じる</dd>
+  <dt><kbd>⌘</kbd>+<kbd>L</kbd></dt><dd>表示遅延の計測を始める / 止める</dd>
+  <dt><kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd></dt><dd>MimicX へのキー転送を入れる / 切る(macOS)</dd>
+</dl>
+
+<!-- ============================================================ -->
+<h2 id="specs">仕様</h2>
+<p class="todo">入力端子の電気的な仕様(レベル・インピーダンス)、対応する水平周波数、伝送(ギガビット Ethernet、UDP)、電源、大きさ。</p>
+
+<h2 id="license">ライセンスと商標</h2>
+<p>ソフトウェア(Viewer・ゲートウェア)は Apache License 2.0、基板の設計は CERN-OHL-S-2.0、このマニュアルを含むドキュメントは CC BY-SA 4.0 です。</p>
+<p>「RetroCast X」「RetroCastX」の名称・ロゴ・アイコンは、これらのライセンスの許諾範囲に含まれません。</p>
+
+<footer>
+  <p>RetroCast X ユーザーマニュアル ・ <a href="https://github.com/kunichiko/RetroCastX">github.com/kunichiko/RetroCastX</a></p>
+  <p id="todo-count"></p>
+</footer>
+
+</main>
+</div>
+
+<script>
+// 目次を h2/h3 から作り、見出しに「#」のリンクを付ける
+(function(){
+  const list = document.getElementById('toc-list');
+  let cur = null;
+  const heads = document.querySelectorAll('main h2[id], main h3[id]');
+  heads.forEach(h => {
+    const a = document.createElement('a');
+    a.href = '#' + h.id;
+    a.textContent = h.textContent;
+    const li = document.createElement('li');
+    li.appendChild(a);
+    if (h.tagName === 'H2') {
+      list.appendChild(li);
+      cur = document.createElement('ol');
+      li.appendChild(cur);
+    } else if (cur) {
+      cur.appendChild(li);
+    }
+    const p = document.createElement('a');
+    p.className = 'anchor'; p.href = '#' + h.id; p.textContent = '#';
+    p.setAttribute('aria-label', 'この節へのリンク');
+    h.appendChild(p);
+  });
+  list.querySelectorAll('ol:empty').forEach(o => o.remove());
+
+  // 読んでいる節を目次で目立たせる
+  const links = new Map([...list.querySelectorAll('a')].map(a => [a.getAttribute('href').slice(1), a]));
+  const io = new IntersectionObserver(es => {
+    es.forEach(e => {
+      if (!e.isIntersecting) return;
+      links.forEach(a => a.classList.remove('current'));
+      const a = links.get(e.target.id);
+      if (a) a.classList.add('current');
+    });
+  }, {rootMargin: '0px 0px -75% 0px'});
+  heads.forEach(h => io.observe(h));
+
+  // 目次は広い画面では常に開き、狭い画面では畳んでおく(印刷前には開く)
+  const det = document.querySelector('nav.toc details');
+  const wide = matchMedia('(min-width:901px)');
+  const sync = () => { det.open = wide.matches; };
+  sync();
+  wide.addEventListener('change', sync);
+  addEventListener('beforeprint', () => { det.open = true; });
+  addEventListener('afterprint', sync);
+  // 狭い画面で目次の項目を選んだら畳む
+  list.addEventListener('click', e => { if (e.target.closest('a') && !wide.matches) det.open = false; });
+
+  // 書きかけの数
+  const n = document.querySelectorAll('.todo').length;
+  if (n) document.getElementById('todo-count').textContent = '執筆中の箇所: ' + n;
+})();
+</script>
+</body>
+</html>
