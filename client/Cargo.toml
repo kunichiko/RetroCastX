@@ -25,6 +25,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Power",
     # 受信・組立・全画面描画のスレッド優先度(receiver.rs の raise_thread_qos)
     "Win32_System_Threading",
+    # 配信窓の角丸と縁取りを消す(src/cleanout.rs の square_corners)
+    "Win32_Graphics_Dwm",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
