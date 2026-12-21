@@ -2150,7 +2150,7 @@ impl Session {
             mon_key: 0,
             geo_prof: String::new(),
             band_hold_until: None,
-            page: panel::Page::Home,
+            page: panel::Page::from_env(),
             mode_switch: modeswitch::ModeSwitch::default(),
             mode_band_seq: 0,
             mode_log_lines: 0,
