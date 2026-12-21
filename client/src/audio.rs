@@ -24,6 +24,11 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 /// 3=コンポジット(RCA))がそのまま添字になる。
 pub const N_SOURCES: usize = 4;
 
+/// 実在する入力レートの範囲。gateware の rate_hz は1秒間に数えたフレーム数なので、
+/// ロック直後の途中の値(12000 など)はこの外に出る
+const SRC_RATE_MIN: u32 = 32_000;
+const SRC_RATE_MAX: u32 = 192_000;
+
 /// どの系統を混ぜて鳴らすかと、系統ごとの音量。
 ///
 /// ★**ボードは4系統を常に全部送ってきている**(audio_enable_mask の既定が 0b1111)。
@@ -247,6 +252,15 @@ impl Ring {
         self.dry = false;
     }
 
+    /// プリバッファ量(出力のフレーム数)を、この系統の入力フレーム数に直す。
+    ///
+    /// ★**リングに溜まっているのは入力のフレーム。** 192kHz の S/PDIF を 48kHz で
+    ///   鳴らすと、同じフレーム数でも時間は 1/4 になる。出力のフレーム数のまま
+    ///   比べると、80ms のつもりの溜めが 20ms になって枯渇しやすい。
+    fn src_frames(&self, dev_frames: usize) -> usize {
+        (dev_frames as f64 * self.base_ratio).round() as usize
+    }
+
     /// 送られてきたレートに合わせて基準比を決める。
     /// 変化したときだけ動かす(毎パケット書き換えると追従が乱れる)。
     fn set_source_rate(&mut self, src_hz: u32, dev_hz: u32) {
@@ -257,7 +271,7 @@ impl Ring {
         //   なので、ロックした直後の1秒は途中までの値(12000 など)が乗る。
         //   そのまま基準比にすると 1/4 の速さで鳴って、次の1秒まで直らない。
         //   実在するレートの範囲から外れた値は無視する。
-        if !(32_000..=192_000).contains(&src_hz) {
+        if !(SRC_RATE_MIN..=SRC_RATE_MAX).contains(&src_hz) {
             return;
         }
         let base = src_hz as f64 / dev_hz as f64;
@@ -314,6 +328,8 @@ pub struct AudioFeed {
     pub stats: Arc<AudioStats>,
     /// どれを鳴らすか。再生器より長生きする(`MixCtl`)
     mix: Arc<MixCtl>,
+    /// 溜めの上限(出力のフレーム数)。入力のフレーム数へは push で直す
+    max_frames: usize,
 }
 
 pub struct AudioPlayer {
@@ -400,7 +416,11 @@ impl AudioPlayer {
 
         // 系統ごとのリング。鳴らさない系統の分も確保しておく——選んだ瞬間から
         // 積めるようにしておかないと、切り替えでデバイスを開き直すことになる。
-        let queues = std::array::from_fn(|_| Arc::new(ConcurrentQueue::bounded(max_frames.max(1))));
+        // ★**容量は一番速い入力(192kHz)で max_ms 分。** 溜めすぎの上限は
+        //   積む側(`AudioFeed::push`)が入力のレートに合わせて切る
+        let cap = (max_frames as u64 * SRC_RATE_MAX as u64).div_ceil(device_rate.max(1) as u64)
+            .max(max_frames as u64) as usize;
+        let queues = std::array::from_fn(|_| Arc::new(ConcurrentQueue::bounded(cap.max(1))));
         let mut rings = queues.clone().map(Ring::new);
         let stats = Arc::new(AudioStats::default());
         stats.device_rate.store(device_rate as u64, Ordering::Relaxed);
@@ -450,7 +470,7 @@ impl AudioPlayer {
         stream.play().ok()?;
 
         Some(Self {
-            feed: AudioFeed { queues, stats: stats.clone(), mix },
+            feed: AudioFeed { queues, stats: stats.clone(), mix, max_frames },
             stats,
             device_name: dev_name,
             _stream: Some(stream),
@@ -490,7 +510,7 @@ fn mix_into(
             if r.started || !r.buf.is_empty() {
                 r.clear();
             }
-        } else if !r.started && r.buf.len() >= prebuffer_frames {
+        } else if !r.started && r.buf.len() >= r.src_frames(prebuffer_frames) {
             r.started = true;
         }
     }
@@ -516,7 +536,8 @@ fn mix_into(
     //     (80msなら+1ms)。系統ごとに水晶もレートも違う(S/PDIF は別機材)ので別々に追う。
     for r in rings.iter_mut() {
         let have = r.buf.len() as f64;
-        r.ratio = track_ratio(r.ratio, r.base_ratio, have, prebuffer_frames as f64);
+        let target = r.src_frames(prebuffer_frames) as f64;
+        r.ratio = track_ratio(r.ratio, r.base_ratio, have, target);
         // ★**枯渇は「回数」で数える。** 以前はサンプルフレームごとに +1 していたので、
         //   1回の枯渇でコールバックの残り全部(512フレームなら最大512)が加算され、
         //   数として読めなかった。
@@ -572,7 +593,7 @@ impl AudioFeed {
         mix.set(mask, [1.0; N_SOURCES]);
         Self {
             queues: std::array::from_fn(|_| Arc::new(ConcurrentQueue::bounded(48_000))),
-            stats, mix,
+            stats, mix, max_frames: 48_000,
         }
     }
 
@@ -615,6 +636,20 @@ impl AudioFeed {
                 dropped += 1;
             }
         }
+        // 溜めすぎの上限は入力のレートで決める(容量は 192kHz に合わせてある)。
+        // レートがまだ分からない(ロック直後)あいだは出力のレートとみなす
+        let dev = self.stats.device_rate.load(Ordering::Relaxed);
+        let limit = if dev > 0 && (SRC_RATE_MIN..=SRC_RATE_MAX).contains(&rate_hz) {
+            (self.max_frames as u64 * rate_hz as u64 / dev) as usize
+        } else {
+            self.max_frames
+        };
+        while queue.len() > limit.max(1) {
+            if queue.pop().is_err() {
+                break;
+            }
+            dropped += 1;
+        }
         if lead && dropped > 0 {
             self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
         }
@@ -649,6 +684,21 @@ mod mix_tests {
         assert_eq!(feed.stats.dropped.load(Ordering::Relaxed), 2);
         assert_eq!(feed.queues[0].pop().unwrap(), [3, -3]);
         assert_eq!(feed.queues[0].pop().unwrap(), [4, -4]);
+    }
+
+    /// ★**溜めの上限は時間で揃える。** 出力 48kHz・上限 100 フレームなら、
+    ///   192kHz の入力は 400 フレームまで、48kHz の入力は 100 フレームまで溜める
+    #[test]
+    fn push_limit_follows_the_source_rate() {
+        let mut feed = AudioFeed::for_test(0b0101);
+        feed.max_frames = 100;
+        feed.push(2, &pcm(1, 1, 1000), 192_000);
+        feed.push(0, &pcm(1, 1, 1000), 48_000);
+        assert_eq!(feed.queues[2].len(), 400);
+        assert_eq!(feed.queues[0].len(), 100);
+        // ロック直後の途中のレートは出力のレートとみなす
+        feed.push(2, &pcm(1, 1, 1000), 12_000);
+        assert_eq!(feed.queues[2].len(), 100);
     }
 
     /// 2系統を選べば、系統ごとの音量を掛けて足した音が出る
@@ -808,6 +858,15 @@ mod rate_tests {
     }
 
     /// 同じレートが続く間は基準比を動かさない(毎パケット書き換えると追従が乱れる)
+    #[test]
+    fn prebuffer_is_counted_in_source_frames() {
+        let mut r = ring();
+        r.set_source_rate(192_000, 48_000);
+        assert_eq!(r.src_frames(3840), 15_360);   // 80ms は 192kHz で 15360 フレーム
+        r.set_source_rate(44_100, 48_000);
+        assert_eq!(r.src_frames(3840), 3528);
+    }
+
     #[test]
     fn base_ratio_is_stable_for_the_same_rate() {
         let mut r = ring();
