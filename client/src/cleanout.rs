@@ -28,7 +28,7 @@
 
 use eframe::egui;
 
-/// ウィンドウタイトル。Windows ではこれで自分の窓を探す(`square_corners`)
+/// ウィンドウタイトル。Windows ではこれで自分の窓を探す(`fix_frame`)
 const TITLE: &str = "RetroCastX 配信出力";
 
 /// プリセット。**物理画素での目安**を併記する(実際の画素数は表示倍率で変わる)。
@@ -155,7 +155,7 @@ pub fn show(
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!opts.undecorated));
         }
         #[cfg(windows)]
-        square_corners();
+        fix_frame(opts.undecorated);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
             .show(ctx, |ui| {
@@ -193,36 +193,69 @@ pub fn show(
     keep_open
 }
 
-/// ★**Windows 11 は窓の角を丸め、1px の縁取りを付ける。** 枠なしでも同じで、
-///   丸めた角は透けるので OBS の WGC キャプチャでは角に背景(デスクトップや
-///   OBS の下地)が写る。配信窓は映像の矩形そのものであってほしいので、
-///   DWM に「丸めない・縁取りしない」を指示する。Mac は枠なしなら角は立つ。
+/// ★**Windows では窓の縁を OS 任せにしない。** 次の2つを直す。
 ///
-/// egui のビューポートからは winit の窓(`set_corner_preference`)に手が
-/// 届かないので、自スレッドの窓をタイトルで探して HWND に直接指示する。
-/// egui は窓をメインスレッドで作り、この関数もそこで呼ばれる。窓は開閉の
-/// たびに作り直されるので毎フレーム探し、済んだ HWND は覚えて飛ばす。
-/// Windows 10 では属性が無く失敗するが、元々角が立っているので害はない。
+/// 1. **角丸と縁取り。** Windows 11 は枠なしの窓でも角を丸め、1px の縁取りを
+///    付ける。丸めた角は透けるので、OBS の WGC キャプチャでは角に背景
+///    (デスクトップや OBS の下地)が写る。DWM に「丸めない・縁取りしない」を
+///    指示する。Windows 10 では属性が無く失敗するが、元々角は立っている。
+/// 2. **上端の白い 1px。** egui は枠なしの窓に winit の「影を付ける」設定を
+///    必ず入れる(egui-winit の `with_undecorated_shadow(!decorations)`)。
+///    winit は影を出すために WM_NCCALCSIZE で上端 1px を非クライアント領域に
+///    残し、そこを DWM が白く塗る(winit 自身のコメントにも「上に 1px の線が
+///    出る」とある)。WGC はクライアント領域しか取らないので配信には写らないが、
+///    画面では映像の上に白線が見える。窓をサブクラス化して、枠なしの間は
+///    WM_NCCALCSIZE で窓全体をクライアント領域にする。影は出なくなるが、
+///    キャプチャには元々写らないので失うものはない。
+///
+/// egui のビューポートからは winit の窓に手が届かないので、自スレッドの窓を
+/// タイトルで探して HWND に直接指示する。egui は窓をメインスレッドで作り、
+/// この関数もそこで呼ばれる。窓は開閉のたびに作り直されるので毎フレーム
+/// 探し、済んだ HWND は枠なしかどうかと一緒に覚えて飛ばす。
 #[cfg(windows)]
-fn square_corners() {
-    use std::cell::RefCell;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+fn fix_frame(undecorated: bool) {
+    use std::cell::{Cell, RefCell};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
         DWMWCP_DONOTROUND, DwmSetWindowAttribute,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowTextW, IsWindow};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetWindowTextW, IsWindow, IsZoomed, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_NCCALCSIZE,
+    };
     use windows_sys::core::BOOL;
 
+    /// サブクラスの識別子(同じ窓に他から付くものと区別できれば何でもよい)
+    const SUBCLASS_ID: usize = 0x5243_5821;
+
     thread_local! {
-        /// 指示済みの HWND。閉じた窓の分は毎回捨てる(番号は使い回されるので)
-        static DONE: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        /// 指示済みの HWND と、そのときの「枠なし」。閉じた窓の分は毎回捨てる
+        /// (番号は使い回されるので)
+        static DONE: RefCell<Vec<(usize, bool)>> = const { RefCell::new(Vec::new()) };
+        /// EnumThreadWindows のコールバックへ渡す今回の「枠なし」
+        static WANT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// `refdata` が 1 の間(枠なし)は窓全体をクライアント領域にする。
+    /// 返す 0 は「渡された矩形をそのままクライアント領域にする」の意味。
+    /// 最大化中と枠ありのときは元の処理(winit)に任せる。
+    unsafe extern "system" fn subclass(
+        hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, refdata: usize,
+    ) -> LRESULT {
+        if msg == WM_NCCALCSIZE && wparam != 0 && refdata == 1 && unsafe { IsZoomed(hwnd) } == 0 {
+            return 0;
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
     unsafe extern "system" fn visit(hwnd: HWND, _: LPARAM) -> BOOL {
         let key = hwnd as usize;
-        if DONE.with_borrow(|d| d.contains(&key)) {
+        let want = WANT.get();
+        let prev = DONE.with_borrow(|d| d.iter().find(|e| e.0 == key).map(|e| e.1));
+        if prev == Some(want) {
             return 1;
         }
         let mut buf = [0u16; 64];
@@ -230,19 +263,30 @@ fn square_corners() {
         if n <= 0 || String::from_utf16_lossy(&buf[..n as usize]) != TITLE {
             return 1;
         }
-        let corner = DWMWCP_DONOTROUND;
-        let border = DWMWA_COLOR_NONE;
         unsafe {
-            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                (&raw const corner).cast(), size_of_val(&corner) as u32);
-            DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32,
-                (&raw const border).cast(), size_of_val(&border) as u32);
+            if prev.is_none() {
+                let corner = DWMWCP_DONOTROUND;
+                let border = DWMWA_COLOR_NONE;
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    (&raw const corner).cast(), size_of_val(&corner) as u32);
+                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32,
+                    (&raw const border).cast(), size_of_val(&border) as u32);
+            }
+            // 2回目以降の呼び出しは refdata の差し替えになる
+            SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, want as usize);
+            // WM_NCCALCSIZE を出し直させて、今の設定で領域を計算させる
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
-        DONE.with_borrow_mut(|d| d.push(key));
+        DONE.with_borrow_mut(|d| {
+            d.retain(|e| e.0 != key);
+            d.push((key, want));
+        });
         1
     }
 
-    DONE.with_borrow_mut(|d| d.retain(|&h| unsafe { IsWindow(h as HWND) } != 0));
+    WANT.set(undecorated);
+    DONE.with_borrow_mut(|d| d.retain(|e| unsafe { IsWindow(e.0 as HWND) } != 0));
     unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(visit), 0) };
 }
 
