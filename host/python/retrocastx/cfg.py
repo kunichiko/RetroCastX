@@ -46,7 +46,7 @@ KNOWN = [
     (0x0001, "audio_enable_mask", "bit0=RGB音声 bit1=MSX bit2=S/PDIF bit3=コンポジット"),
     (0x0002, "spdif_rate_hz", "S/PDIFの実測レート[Hz]。0=デコーダが出していない(RO)"),
     (0x0003, "spdif_fifo_level", "S/PDIF送出FIFOの滞留。レートが出ているのに0なら後段(RO)"),
-    (0x0004, "spdif_ui", "S/PDIFのUI長×16。45MHzなら48kHz≒117 / 44.1kHz≒128(RO)"),
+    (0x0004, "spdif_ui", "S/PDIFのUI長×16(135MHzのサイクル)。48kHz≒351 / 44.1kHz≒383 / 192kHz≒88(RO)"),
     (0x0005, "spdif_resyncs", "デコーダを立て直した回数。増えていれば罠に落ちて復帰している(RO)"),
     (0x0006, "mac_info", "bit0=EEPROM読めた bit1=0x51側 bit3:2=失敗箇所(1=addr 2=reg 3=rd)(RO)"),
     (0x0007, "mac_lo", "使用中のMAC 下位32bit(RO)"),

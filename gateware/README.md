@@ -180,8 +180,10 @@ GbE線速125MB/sに対しなお十分)。
    - I2Sキャプチャ×2: MCLK 12.288MHz(F1/PCLKC6_1)="aud"ドメイン、BCK/LRCK分周
      生成、DOUT(F3/J4)から上位16bit取得、AsyncFIFOでsysへ。PCM1808波形モデルで
      ビット一致検証(sim_audio.py)
-   - S/PDIFデコーダ(E19): sysクロックでBMC復号(UI長EWMA追従、プリアンブル
-     B/M/W判別、レート実測)。非整数UI(8.14サイクル)の波形でビット一致検証
+   - S/PDIFデコーダ(E4): "spdif" ドメイン(3×sys = 135MHz)でBMC復号。32k〜192kHz。
+     物差しは直近256エッジの最長パルス(=3UI)を High/Low 別に持つ。プリアンブル
+     B/M/W判別、レート実測。各レートとパルス幅の歪み、途中のレート切替で
+     ビット一致検証(sim_audio.py)
    - AUDIOパケット送出(ソース別FIFO、複数同時可)+ CONFIG受信/応答
      (音声マスク・ArgusX仮レジスタ)を統合sim(sim_stream.py シナリオC)で検証
    - 実機残タスク: TVP7002のI2C初期化、ArgusX宛CONFIGのI2C中継(仮レジスタを置換)、
