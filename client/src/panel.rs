@@ -36,6 +36,23 @@ pub enum Page {
 }
 
 impl Page {
+    /// 起動時に開くページ(環境変数 RCX_PAGE)。マニュアルのスクリーンショットを
+    /// クリックなしで撮るためのもの(RCX_DEMO と同じ用途)。名前は英小文字:
+    /// home / video / machine / audio / net / board / output / sync / diag
+    pub fn from_env() -> Page {
+        match std::env::var("RCX_PAGE").as_deref() {
+            Ok("video") => Page::Video,
+            Ok("machine") => Page::Machine,
+            Ok("audio") => Page::Audio,
+            Ok("net") => Page::Net,
+            Ok("board") => Page::Board,
+            Ok("output") => Page::Output,
+            Ok("sync") => Page::Sync,
+            Ok("diag") => Page::Diag,
+            _ => Page::Home,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Page::Home => "ホーム",
