@@ -170,7 +170,16 @@ class _SpdifCore(LiteXModule):
         is_t = Signal()
         lt_s = Signal()
         lt_d = Signal()
-        self.comb += [lt_s.eq((width << 1) < t_sel), lt_d.eq(w6 < t5_sel)]
+        # ★**シフトは幅を広げた Signal に受けてから比べる。** migen が出す Verilog は
+        #   `(width <<< 1) < t_sel` を両辺の広い方(8bit)で計算するので、128 以上の
+        #   幅が切り詰められる(migen のシミュレーションは Python の整数で計算する
+        #   ので気付けない)
+        w2 = Signal(9)
+        self.comb += [
+            w2.eq(width << 1),
+            lt_s.eq(w2 < t_sel),
+            lt_d.eq(w6 < t5_sel),
+        ]
         self.sync += [
             ev.eq(edge),
             is_s.eq(lt_s),
@@ -345,7 +354,12 @@ class SpdifDecoder(LiteXModule):
             If(tog_rs_s ^ tog_rs_d, self.resyncs.eq(self.resyncs + 1)),
         ]
         # UI×16 = t2×16/6 = t2×8/3。/3 は ×21846>>16(x < 32768 で切り捨てと一致)
-        self.sync += self.ui_now.eq(((t2_sys << 3) * 21846) >> 16)
+        # ★**積は幅を広げた Signal に受ける。** 式のまま `(t2 <<< 3) * 15'd21846 >>> 16`
+        #   と書くと、Verilog は式全体を一番広い被演算子(15bit)で計算するので上位が
+        #   切れて常に 0 になる。シミュレーションでは 1362 と出て、実機は 0 だった
+        prod = Signal(28)
+        self.comb += prod.eq(t2_sys * (8 * 21846))
+        self.sync += self.ui_now.eq(prod[16:])
 
         # サンプルレート実測(sys の1秒窓で、sys へ渡ったフレームを数える)
         frames = Signal(32)
