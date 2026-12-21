@@ -2044,7 +2044,13 @@ impl Session {
             reg_overrides: cfg.reg_overrides.clone(),
             loupe: Default::default(),
             gain_options: Default::default(),
-            gain_sweep: Default::default(),
+            // RCX_GAIN=1 で起動時にゲイン調整の窓を開く(マニュアルのスクリーンショット用。
+            // RCX_PAGE と同じ用途)
+            gain_sweep: {
+                let mut g = gain_hist::Sweep::default();
+                g.open = std::env::var("RCX_GAIN").is_ok_and(|v| v == "1");
+                g
+            },
             gain_run: None,
             gain_message: String::new(),
             source_profile: cfg.source_profile().to_string(),
