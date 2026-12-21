@@ -201,16 +201,25 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>画面モードが変わったことはボードから知らせるので、ゲーム中の解像度の切り替えにも追従するしくみになっています。</li>
   <li>本体は1枚分の画面をためずに1ラインずつ送るので、そのぶんの遅れがありません。映像と一緒に音声も送れます。</li>
 </ul>
-<p class="todo">対応する入力(コンポジット / S端子 / コンポーネント / RGB21 / RGB15 / デジタルRGB)を一言ずつ。OBS への配信、複数ボードにも触れる。</p>
+<p>つなげる信号は次のとおりです。機種ごとのつなぎ方は<a href="#connection-table">接続早見表</a>にあります。</p>
+<ul>
+  <li><b>入力1</b>: コンポジット、S端子、コンポーネント(家庭用ゲーム機など)</li>
+  <li><b>入力2</b>: RGB21ピン(複合同期のアナログRGB。MSX、ゲーム機の RGB 出力など)</li>
+  <li><b>入力3</b>: RGB15ピン(X68000、PC-98、VGA 互換機など)</li>
+  <li><b>入力4</b>: デジタルRGB(自作ケーブルでつなぐ)</li>
+</ul>
+<p>このほか、OBS などの配信ソフトに取り込むための窓を出したり(<a href="#viewer-obs">配信</a>)、何台もの RetroCast X を LAN につないで切り替えたり(<a href="#viewer-multi">複数のボードを使う</a>)できます。</p>
 
 <h3 id="whats-in-box">用意するもの</h3>
 <ul>
-  <li>RetroCast X 本体と電源</li>
+  <li>RetroCast X 本体</li>
+  <li>USB-C の電源: 5V・3A を出せる USB PD 充電器と、USB-C ⇔ USB-C のケーブル</li>
   <li>LAN ケーブル(ギガビット対応のもの)</li>
   <li>Viewer を入れる PC / Mac(有線 LAN があるもの)</li>
   <li>映したい機種と、本体につなぐケーブル(<a href="#connection-table">接続早見表</a>)</li>
 </ul>
-<p class="todo">電源の仕様(USB-C? 何V何A)、同梱物の有無を書く。Wi-Fi だけの PC では帯域が足りない旨も。</p>
+<p>映像は1秒に数百メガビット流れることがあるので、PC / Mac とは有線のギガビット LAN でつなぎます。</p>
+<p class="todo">同梱物があれば書く。</p>
 
 <!-- ============================================================ -->
 <h2 id="parts">各部の名前</h2>
@@ -225,14 +234,24 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td>入力2 RGB 21ピン(ミニDIN8、本体の表記は「MSX」)</td><td>複合同期(CSYNC)のアナログRGB</td></tr>
   <tr><td>入力3 RGB 15ピン(D-SUB15、本体の表記は「X68000 / PC-9801」)</td><td>HSYNC / VSYNC が別々のアナログRGB、TTL の複合同期。音声も同じケーブルで</td></tr>
   <tr><td>入力4 デジタルRGB(10ピンヘッダ)</td><td>TTL のデジタルRGB(自作ケーブル)</td></tr>
-  <tr><td>S/PDIF</td><td>デジタル音声</td></tr>
-  <tr><td>LAN0 / LAN1</td><td>PC / Mac、またはハブ・ルータ</td></tr>
-  <tr><td>USB-C</td><td>ゲートウェアの書き換え(<a href="#firmware">ゲートウェアを更新する</a>)</td></tr>
+  <tr><td>S/PDIF(光)</td><td>デジタル音声の入力(光ケーブル、TOSLINK)</td></tr>
+  <tr><td>LAN0 / LAN1</td><td>PC / Mac、またはハブ。どちらに挿してもかまいません</td></tr>
+  <tr><td>USB-C</td><td>電源の入力。ゲートウェアの書き換え(<a href="#firmware">ゲートウェアを更新する</a>)にも使います</td></tr>
 </table></div>
-<p class="todo">LAN0 / LAN1 の使い分け、USB-C が電源も兼ねるか、S/PDIF の向きと形(光 / 同軸)を確かめて書く。</p>
+<p>LAN 端子は2つとも常に動いていて、本体はデータを受け取った側の端子へ返事を返します。ふつうはどちらか一方を使えば十分です。</p>
 
 <h3 id="parts-leds">LED の見かた</h3>
-<p class="todo">LED ごとの点灯・点滅の意味(電源、リンク、映像を受けているか など)。</p>
+<p>メイン基板の状態 LED は、Viewer とのやりとりを色で知らせます。</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>色</th><th>意味</th></tr></thead>
+  <tr><td>赤</td><td>Viewer から何も届いていない</td></tr>
+  <tr><td>橙</td><td>Viewer に見つかっているが、映像はまだ送っていない</td></tr>
+  <tr><td>青</td><td>映像・音声を送っている</td></tr>
+</table></div>
+<p>Viewer がつながっていないあいだの光り方(そのまま光る / ゆっくり明滅 / 消える)は、設定で変えられます。</p>
+<p>LAN 端子の LED は、緑がリンクがつながっていること、黄が通信していることを表します。</p>
+<p>入力1 の基板の LED は、色や光り方(消灯・固定色・点滅・呼吸・レインボー)を Viewer から設定できます。</p>
+<p class="todo">状態 LED の各色を実機で確かめて、写真を添える。</p>
 
 <!-- ============================================================ -->
 <h2 id="install">Viewer を入れる</h2>
@@ -240,8 +259,8 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p><a class="url" href="https://github.com/kunichiko/RetroCastX/releases">https://github.com/kunichiko/RetroCastX/releases</a></p>
 
 <h3 id="install-mac">macOS</h3>
-<p><code>RetroCastX_macos-&lt;版&gt;.zip</code> を展開し、「RetroCast X.app」をアプリケーションフォルダへ移します。Apple シリコン用と Intel 用の両方が入っています(Intel の Mac ではまだ動かして確かめていません)。</p>
-<p class="todo">初回起動時のネットワーク許可ダイアログ(ローカルネットワーク)について。対応 macOS の版。</p>
+<p><code>RetroCastX_macos-&lt;版&gt;.zip</code> を展開し、「RetroCast X.app」をアプリケーションフォルダへ移します。macOS 11 以降が対象です。Apple シリコン用と Intel 用の両方が入っています(Intel の Mac ではまだ動かして確かめていません)。</p>
+<p>初めて起動すると、ローカルネットワークへのアクセスを許可するか聞かれます。ボードを見つけるのに必要なので、許可してください。あとから変えるときは、システム設定の「プライバシーとセキュリティ」→「ローカルネットワーク」で RetroCast X を入れます。</p>
 
 <h3 id="install-win">Windows</h3>
 <p>インストーラ(<code>RetroCastX_windows-setup-&lt;版&gt;.exe</code>)か zip(<code>RetroCastX_windows-&lt;版&gt;.zip</code>)のどちらかを使います。中身は同じです。</p>
@@ -250,34 +269,47 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <pre><code>Set-NetAdapterAdvancedProperty -Name 'イーサネット' -RegistryKeyword '*ReceiveBuffers' -RegistryValue 2048</code></pre>
 <p>足りないときは Viewer が起動時に知らせ、アダプタ名を入れたコマンドを出します。</p>
 <h4 id="win-firewall">ファイアウォール</h4>
-<p class="todo">初回起動時の許可ダイアログ。直結なら許可しなくても見つかるが、ルータ越しでは許可が要ること。</p>
+<p>Windows のファイアウォールが Viewer の受信を許可していないと、ボードがルータやハブの先にあるときに返事が遮られて見つかりません。PC とボードを LAN ケーブルで直結しているときは、許可が無くても見つかります。</p>
+<p>ボードがしばらく見つからないと、Viewer がファイアウォールの設定を調べ、許可されていなければ「ファイアウォールで許可する」ボタンを出します。押すと管理者の確認(UAC)が出て、プライベートとパブリックの両方のネットワークで許可します。Windows 自身の許可の確認ダイアログは出ないので、このボタンを使ってください。</p>
 
 <h3 id="install-linux">Linux</h3>
-<p class="todo">配布形式と入れ方。</p>
+<p>Linux 向けの配布物はまだありません。ソースからビルドする方法は <a href="https://github.com/kunichiko/RetroCastX/blob/main/client/README.md">client/README.md</a> にあります。</p>
 
 <!-- ============================================================ -->
 <h2 id="quickstart">つないで映す</h2>
 
 <h3 id="connect-network">LAN につなぐ</h3>
 <p>本体と PC / Mac を LAN ケーブルで直接つなぐか、同じハブ・ルータにつなぎます。</p>
-<p class="todo">直結とルータ経由のそれぞれの注意(IP アドレスは自動で決まる / 169.254 など)。Wi-Fi 経由は帯域が足りないこと。</p>
+<p>IP アドレスの設定は要りません。本体は出荷時、ほかと重ならない 169.254.x.x のアドレスを自分で名乗ります。Viewer は LAN 全体に呼びかけてボードを探し、ボードは呼びかけてきた PC に返事をするので、PC 側のアドレスを合わせる必要はありません。ただし Windows のファイアウォール(<a href="#win-firewall">ファイアウォール</a>)と VPN には気をつけてください。</p>
+<p>Wi-Fi では帯域が足りないことが多いので、PC / Mac は有線でつないでください。</p>
 <div class="warn">VPN につないでいると、Viewer がボードを見つけられないことがあります。見つからないときは VPN を切って試してください。</div>
 
 <h3 id="connect-source">機種をつなぐ</h3>
 <p>どの機種をどの入力につなぐかは<a href="#connection-table">接続早見表</a>を見てください。</p>
 
 <h3 id="open-board">Viewer でボードを開く</h3>
-<p class="todo">起動するとランチャーにボードが並ぶ → 選んで開く、の流れ。スクリーンショット。ボードが出てこないときは「困ったとき」へ。</p>
+<p>Viewer を起動すると、LAN 上のボードを探す画面(ランチャー)が出ます。見つかったボードが札になって並ぶので、札をクリックすると、そのボードの映像の窓が開きます。</p>
+<ul>
+  <li>札には、ボードの名前、前に選んでいた入力と IP アドレス、MAC アドレスとゲートウェアの版(fw)が出ます。</li>
+  <li>右端の表示は「開く ›」(開ける)、「表示中」(この PC で開いている)、「他の Viewer が使用中」(別の PC などが開いている)のどれかです。1枚のボードは、同時に1つの Viewer でしか見られません。</li>
+  <li>前回開いていたボードは、次に起動したとき自動で開き直します。</li>
+</ul>
+<p>ボードが見つからないあいだは「ボードの電源と LAN ケーブルを確かめてください。」と出ます。見つからないときは<a href="#trouble-no-board">困ったとき</a>を見てください。</p>
 <figure class="ph"><figcaption>ランチャーの画面</figcaption></figure>
 
 <h3 id="select-input">入力と機種を選ぶ</h3>
-<p>パネルの「入力」で、まず端子(入力1〜4)を選び、次にその端子につないだ機種を選びます。一覧に無い機種は「汎用」を選びます。</p>
+<p>パネルの「ホーム」で、まず「入力」の4つのボタン(入力1 ビデオ / 入力2 RGB 21ピン / 入力3 RGB 15ピン / 入力4 デジタルRGB)から端子を選び、次に「入力N の機種」でつないだ機種を選びます。一覧に無い機種は「汎用」を、アーケード基板は「アーケード」の一覧から選びます。実機で確かめていない機種を選ぶと「実機では未確認の機種です」と出ます。</p>
 <p>信号が来ると、Viewer が水平周波数から機種を推定して「〜のようです」と知らせます(勝手には切り替えません)。</p>
 <p>端子のボタンの点は信号の有無です。緑の丸 = あり、灰の丸 = なし、輪 = いまは測れない、です。</p>
 
 <h3 id="quick-scan">簡易スキャンで合わせる</h3>
-<p>機種を選んだら <kbd>S</kbd> を押して簡易スキャンします。ドットクロックと位相を自動で合わせます。画面モードが変わったときも、もう一度 <kbd>S</kbd> を押します。</p>
-<p class="todo">スキャン中の表示、終わったあと保存するかを聞かれること、うまくいかないときの次の手。</p>
+<p>機種を選んだら、<kbd>S</kbd> を押すか、ホームの「スキャン」を押します。ドットクロックと位相を自動で合わせます。画面モードが変わったときも、もう一度スキャンします。</p>
+<ul>
+  <li>スキャン中はボタンが「スキャン中… 中止」になり、進み具合が出ます。</li>
+  <li>終わると、合わせた値と結果が出ます。気に入らなければ、10秒以内にもう一度押すと「追加スキャン」になり、候補を全部測ります。</li>
+  <li>「この fH を説明できる候補がありません」と出たときは、「同期の調整」の「フルスキャン」を使います。文字など細かい模様が出ている画面で実行してください。入力4 のときは、「同期の調整」のドットクロックに水晶の周波数を入れて合わせます(<a href="#tuning-dotclock">ドットクロックを入れる</a>)。</li>
+  <li>数値の入力欄に文字を打っているあいだは、<kbd>S</kbd> は効きません。</li>
+</ul>
 
 <!-- ============================================================ -->
 <h2 id="connection-table">接続早見表</h2>
@@ -314,62 +346,139 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 </table></div>
 <ul>
   <li><b>※1</b> デジタルRGB の色の線(5V の TTL)を、入力2・入力3 の R/G/B に直接つながないでください。アナログRGB の信号レベルに変換してからつなぎます。</li>
-  <li><b>※2</b> 入力4 は、どの機種でもまだ実機で映したことがありません(シミュレーションで確かめた段階です)。5V の TTL のままつなげます。音声の線は無いので、音声は入力1 の RCA(白・赤)などに別につなぎます。</li>
+  <li><b>※2</b> 入力4 は、2枚目の RetroCast X を信号源にして映ることは確かめましたが、本物のパソコンやアーケード基板ではまだ確かめていません。5V の TTL のままつなげます。音声の線は無いので、音声は入力1 の RCA(白・赤)などに別につなぎます。</li>
 </ul>
 <div class="warn">入力3 のピン配置は X68000 に合わせています(1 = R、3 = G、5 = B、10 / 11 = 音声 L / R、14 = HSYNC、15 = VSYNC)。同じ15ピンでも並びの違う機種があるかもしれないので、つなぐ前に機種側のピン配置を確かめてください。</div>
 
 <h3 id="rgb2-vs-rgb3">入力2と入力3の使い分け</h3>
-<p>入力2 は複合同期(CSYNC)専用、入力3 は HSYNC / VSYNC が別々の機種と、TTL の複合同期を受けます。</p>
-<p class="todo">docs/rgb-input-guide.md の「パターン別のつなぎ方」「症状から探す」を利用者向けに要約して移す。</p>
+<p>映像(R/G/B)はどちらの端子でも同じように受けられます。違うのは同期の受け方だけです。</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>端子</th><th>つなぐもの</th><th>同期の受け方</th></tr></thead>
+  <tr><td>入力2(ミニDIN8)</td><td>RGB21ピンの機種</td><td>複合同期(CSYNC)を1本で受ける</td></tr>
+  <tr><td>入力3(D-SUB15)</td><td>RGB15ピンの機種(X68000・PC-98・VGA など)</td><td>HSYNC と VSYNC を別々に受ける</td></tr>
+</table></div>
+<p>多くの機種はこの表のとおりにつなげば映ります。ただ、アーケード基板やゲーム機をはじめ、同期の出し方は機種によってさまざまです。映らないときは、次のパターンを順に試してください。</p>
+
+<h4 id="sync-pattern-a">パターンA: RGB21ピンのケーブルで、複合同期が来る</h4>
+<p><b>入力2</b> につなぎます。機種は「汎用」か、一覧にあればその機種を選びます。MSX は 8ピン DIN → ミニDIN8 の自作ケーブルで入力2 につなぎ、機種「MSX」を選びます(実機で確認済み。インターレースも映ります)。</p>
+
+<h4 id="sync-pattern-b">パターンB: HSYNC と VSYNC が別々に出ている</h4>
+<p><b>入力3</b> につなぎます。X68000・PC-98・VGA 互換機など、RGB15ピンの機種の普通のつなぎ方です。入力2 には VSYNC の端子が無いので、この機種は入力2 にはつなげません。</p>
+
+<h4 id="sync-pattern-c">パターンC: TTL の複合同期が1本だけ出ている(アーケード基板など)</h4>
+<p>入力2 でも受けられるはずですが、アーケードに多い XOR 型の同期は入力2 ではまだ試していません。うまくいかないときは、<b>入力3 の HSYNC</b> に複合同期を入れ、<b>VSYNC は空けて</b>おきます。</p>
+<p>このとき Viewer では「汎用」ではなく、<b>複合同期の機種</b>(「アーケード (複合同期)」など)を選びます。「汎用」は HSYNC と VSYNC を別々に受ける設定なので、このつなぎ方では使えません。ゲートウェア gw-v1.9.0 以降が必要です。</p>
+
+<h4 id="sync-pattern-d">パターンD: 複合同期が正極性</h4>
+<p><b>入力3 の HSYNC</b> に入れます(パターンC と同じつなぎ方)。入力2 は負極性の同期しか受けられませんが、入力3 は正負どちらでも受けられます。</p>
+
+<h4 id="sync-pattern-e">パターンE: 0.3Vpp 前後の複合同期を D-SUB15 で受けたい</h4>
+<p>入力3 は同期を TTL として受けるので、0.3Vpp では電圧が足りず無信号になります。<b>入力2</b> を使ってください。</p>
+
+<h4 id="sync-symptoms">症状から探す</h4>
+<div class="table-wrap"><table>
+  <thead><tr><th>症状</th><th>考えられること</th><th>試すこと</th></tr></thead>
+  <tr><td>入力3 につないだが無信号のまま</td><td>同期が 0.3Vpp 前後で、電圧が足りない</td><td>パターンE: 入力2 につなぐ</td></tr>
+  <tr><td>入力2 につないだが同期が取れない</td><td>正極性、または入力2 で未確認の形式(XOR 型 / OR 型)</td><td>パターンC・D: 入力3 の HSYNC に入れる</td></tr>
+  <tr><td>入力3 の HSYNC に複合同期を入れたら、インターレースの絵が1ライン上下に揺れる</td><td>複合同期でない機種(「汎用」など)を選んでいる</td><td>複合同期の機種を選ぶ</td></tr>
+</table></div>
+<p>同期の種類としくみの詳しい説明は、<a href="https://github.com/kunichiko/RetroCastX/blob/main/docs/rgb-input-guide.md">入力2・入力3の使い分けについて</a>にあります。</p>
 
 <h3 id="digital-rgb-cable">入力4(デジタルRGB)のケーブル</h3>
 <figure><img class="diagram" src="../images/input4-digital-rgb-pinout.svg" alt="入力4 のピン配置図"><figcaption>入力4(10ピンヘッダ)のピン配置</figcaption></figure>
-<p class="todo">docs/digital-rgb-cable.md の「作るときの注意」を移す。</p>
+<p>コネクタは 2×5 のボックスヘッダ(2.54mm ピッチ)で、一般的な10芯のフラットケーブルと圧接ソケットが使えます。基板 v0.9.0 はコネクタもピン配置も違うので、この図は使えません。</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>ピン</th><th>信号</th><th>内容</th></tr></thead>
+  <tr><td>1</td><td>GND</td><td>グランド(フラットケーブルの赤い線)</td></tr>
+  <tr><td>2</td><td>R</td><td>赤</td></tr>
+  <tr><td>3</td><td>G</td><td>緑</td></tr>
+  <tr><td>4</td><td>GND</td><td>グランド</td></tr>
+  <tr><td>5</td><td>B</td><td>青</td></tr>
+  <tr><td>6</td><td>I</td><td>輝度。8色の機種では未接続でよい</td></tr>
+  <tr><td>7</td><td>GND</td><td>グランド</td></tr>
+  <tr><td>8</td><td>HS</td><td>水平同期</td></tr>
+  <tr><td>9</td><td>VS</td><td>垂直同期</td></tr>
+  <tr><td>10</td><td>GND</td><td>グランド</td></tr>
+</table></div>
+<ul>
+  <li>信号は TTL(0〜5V)のまま入れられます。5.5V を超える電圧は入れないでください。</li>
+  <li>パソコン側のピン配置は機種ごとに違います。機種の資料で確かめてください。+12V などの電源の端子は、どこにもつながないでください。</li>
+  <li>差し込む前に、1番ピンと GND の導通と、隣り合う線がショートしていないことをテスターで確かめてください。</li>
+  <li>音声の線はありません。音声は別の端子につないでください。</li>
+  <li>複合同期しか出ない機種は、複合同期を HS に入れ、VS は空けておきます(ゲートウェア gw-v1.13.0 より新しい版が必要です)。</li>
+</ul>
+<p>デジタルRGB の取り込みは、2枚目の RetroCast X を信号源にして映ることを確かめました。本物のパソコンやアーケード基板では、まだ確かめていません。</p>
 
 <!-- ============================================================ -->
 <h2 id="viewer">Viewer の使い方</h2>
 
 <h3 id="viewer-panel">パネル</h3>
-<p><kbd>Tab</kbd> でパネルを出したり隠したりします。パネルは次のページに分かれています。</p>
+<p><kbd>Tab</kbd> でパネルを出したり隠したりします。パネルは「ホーム」と、そこから開く次のページに分かれています。</p>
 <div class="table-wrap"><table>
-  <tr><th>ページ</th><th>内容</th></tr>
-  <tr><td>ホーム</td><td>—</td></tr>
-  <tr><td>映像</td><td>—</td></tr>
-  <tr><td>機種</td><td>—</td></tr>
-  <tr><td>音声</td><td>—</td></tr>
-  <tr><td>通信</td><td>伝送形式・間引き・ビットレート(ネットワークの負荷を見て下げる)</td></tr>
-  <tr><td>ボード</td><td>—</td></tr>
-  <tr><td>出力・連携</td><td>—</td></tr>
-  <tr><td>同期の調整(上級)</td><td>うまく映らないときにだけ触るページ</td></tr>
-  <tr><td>診断</td><td>—</td></tr>
+  <thead><tr><th>ページ</th><th>内容</th></tr></thead>
+  <tr><td>ホーム</td><td>入力の端子と機種、音量。「スキャン」「ベゼル」「低遅延全画面」のボタンと、ほかのページへの入口</td></tr>
+  <tr><td>機種</td><td>いまの画面モードと、機種の設定の保存・書き出し・複製(<a href="#tuning-profile">機種の設定をファイルに書き出す</a>)</td></tr>
+  <tr><td>映像</td><td>管面(H幅・H位置・V幅・V位置)、回転・縦横比・枠・補間、ゲイン調整、インターレースの見せ方</td></tr>
+  <tr><td>音声</td><td>入力ごとに鳴らす音声、音量、出力先(<a href="#audio">音声</a>)</td></tr>
+  <tr><td>通信</td><td>伝送形式・間引きなど、ネットワークに流す量の調整</td></tr>
+  <tr><td>ボード</td><td>接続の状態、ボードの名前と IP(個体設定)、LED の設定</td></tr>
+  <tr><td>出力・連携</td><td>窓の操作、低遅延全画面、配信(OBS 用)、MimicX へのキー転送(macOS)</td></tr>
+  <tr><td>同期の調整(上級)</td><td>映らない・ずれるときの調整。ドットクロック、位相、フルスキャン</td></tr>
+  <tr><td>診断</td><td>解像度・周波数などの数値、受信の統計、タイミングチャート、表示遅延の計測</td></tr>
 </table></div>
-<p class="todo">ページごとの中身を書き、スクリーンショットを1枚ずつ。</p>
+<p class="todo">ページごとのスクリーンショットを1枚ずつ。</p>
 
 <h3 id="viewer-fit">画面の大きさを合わせる</h3>
 <p><kbd>F</kbd> を押すたびに、映像を管面の 90% と 100% に交互に合わせます。「映像」の「90%」「100%」からも選べます。RGB は実測した映像の範囲を、コンポジット / S端子は規格の範囲を 100% とします。</p>
 <p>管面(H幅・H位置・V幅・V位置)と PLL・位相は、<b>機種 × 周波数帯</b>ごとに覚えます。31kHz の X68000 で合わせた値が、31kHz の別機種に使われることはありません。</p>
+<p>「映像」の「形と見せ方」では、管面の縦横比(そのまま / 4:3 / 1:1 / 16:9)と、拡大のしかた(ニアレスト / バイリニア / sharp-bilinear)も選べます。</p>
 
 <h3 id="viewer-bezel">筐体の枠</h3>
-<p><kbd>B</kbd> で筐体の枠(ベゼル)を出したり消したりします。</p>
+<p>モニタの枠(ベゼル)を映像のまわりに出せます。「映像」→「形と見せ方」の「枠」で選びます。いま選べるのは「SHARP CZ-612D」だけです。</p>
+<p>選んだあとは、<kbd>B</kbd> かホームの「ベゼル」で出したり消したりできます。</p>
 <figure><img src="img/fig09-cz612d-frame.jpg" alt="モニタ CZ-612D 風の枠の中に映像を表示した Viewer" loading="lazy"><figcaption>CZ-612D 風の枠を出した様子</figcaption></figure>
-<p class="todo">枠の選び方。</p>
 
 <h3 id="viewer-rotate">画面の回転</h3>
-<p>縦画面のアーケード基板などは、「映像」の「回転」で向きを変えます。変えた向きは基板ごとに保存します。</p>
+<p>縦画面のアーケード基板などは、「映像」→「形と見せ方」の「回転」で向きを変えます。変えた向きは基板ごとに保存します。</p>
 <figure><img src="img/fig09-draspi-length.jpg" alt="縦画面のゲームを270°回転して表示した Viewer" loading="lazy"><figcaption>X68000 版ドラゴンスピリットを縦画面モードにし、270°回転して表示</figcaption></figure>
 
 <h3 id="viewer-fullscreen">低遅延全画面</h3>
-<p><kbd>⌘</kbd>+<kbd>F</kbd>(Windows / Linux は <kbd>Ctrl</kbd>+<kbd>F</kbd>)で低遅延の全画面になります。もう一度 <kbd>⌘</kbd>+<kbd>F</kbd> か <kbd>Esc</kbd> で戻ります。ウィンドウが1枚のときだけ使えます。</p>
-<p class="todo">通常の全画面との違い。VRR モニタでの見え方は、実機で確かめてから書く。</p>
+<p><kbd>⌘</kbd>+<kbd>F</kbd>(Windows / Linux は <kbd>Ctrl</kbd>+<kbd>F</kbd>)か、ホームの「低遅延全画面」で、遅れの少ない全画面になります。<kbd>Esc</kbd> か <kbd>⌘</kbd>+<kbd>F</kbd> で窓に戻ります。</p>
+<ul>
+  <li>Viewer の窓が1枚のときだけ使えます(入るときに窓を全部閉じて起動し直すため)。</li>
+  <li>パネルは出ません。<kbd>S</kbd>(スキャン)、<kbd>F</kbd>(大きさを合わせる)、<kbd>⌘</kbd>+<kbd>L</kbd>(遅延の計測)は効きます。</li>
+  <li>macOS の窓の全画面(緑のボタン)は画面の合成を通るぶん遅れます。遅れを減らしたいときは低遅延全画面を使ってください。</li>
+</ul>
+<p>「出力・連携」の設定で、描き方を変えられます。</p>
+<ul>
+  <li><b>描き方</b>: 1フレームずつ、または 2 / 4 / 8 / 16 分割。分割すると、届いた帯から順に描くので遅れが減ります。</li>
+  <li><b>vsync</b>: 画面の書き換えに合わせて描くので、画面が横に裂ける(ティアリング)のが消えます。そのかわり 60Hz の画面で約 22ms 遅れます。</li>
+</ul>
+<p class="todo">VRR モニタでの見え方は、実機で確かめてから書く。</p>
 
 <h3 id="viewer-obs">配信(OBS)</h3>
-<p class="todo">「出力・連携」の「配信(OBS 用)」の窓を OBS で取り込む手順。</p>
+<p>「出力・連携」の「配信(OBS 用)」で「別窓」を入れると、映像だけを描く窓が開きます。パネルや枠は写りません。この窓を OBS で取り込みます。</p>
+<ol>
+  <li>OBS のソースに「ウィンドウキャプチャ」を追加し、この窓を選びます。</li>
+  <li>Windows では、キャプチャ方法を WGC(Windows Graphics Capture)の方式にします。「自動」のままだと古い方式(BitBlt)になり、絵が止まります。</li>
+</ol>
+<ul>
+  <li>「ゲームキャプチャ」では、この窓ではなく本体の窓が映ります。</li>
+  <li>「枠なし」でタイトルバーを消せます(最初から入っています)。</li>
+  <li>窓の大きさはプルダウンで選びます。映像の解像度が変わっても窓の大きさは変わりません。縦画面は「4:3 縦長」を選びます。</li>
+</ul>
 
 <h3 id="viewer-multi">複数のボードを使う</h3>
 <p>RetroCast X を何台もハブにつないでおけば、ケーブルを差し替えずに、PC の側で見たいボードを選んで映せます。</p>
 <figure><img class="diagram" src="img/fig01-lan-merit.svg" alt="3台の RetroCast X と PC・ノート PC をギガビットのハブでつないだ図" loading="lazy"><figcaption>ハブに複数の RetroCast X と複数の PC をつないでおけば、配線を入れ替える必要がない。図のスマホ(iOS / Android)版 Viewer はまだ試作で、配布していません</figcaption></figure>
-<p><kbd>⌘</kbd>+<kbd>N</kbd>(Windows / Linux は <kbd>Ctrl</kbd>+<kbd>N</kbd>)でランチャーを出し、別のボードを別のウィンドウで開きます。</p>
-<p class="todo">個体設定(名前 / IP)で見分ける方法。</p>
+<p><kbd>⌘</kbd>+<kbd>N</kbd>(Windows / Linux は <kbd>Ctrl</kbd>+<kbd>N</kbd>)か、窓の「ボード一覧」でランチャーを出し、別のボードを別の窓で開きます。</p>
+<h4 id="board-name">ボードに名前を付ける</h4>
+<p>台数が増えたら、ボードに名前を付けておくと見分けやすくなります。「ボード」→「接続」の「個体設定(名前 / IP)」で設定します。</p>
+<ul>
+  <li><b>名前</b>: 英数字と <code>-</code> <code>_</code> <code>.</code> で16文字まで。「適用」で反映します。</li>
+  <li><b>IP</b>: ふつうは「自動」のままで使えます。「固定」にすると、決めたアドレスを名乗らせられます。固定の値を間違えても、Viewer はボードを見つけられるので元に戻せます。</li>
+  <li>名前と IP はボードの側に保存されます。「適用」だけでは電源を切ると元に戻るので、残すときは「EEPROMへ焼く」を押します。</li>
+</ul>
 
 <h3 id="viewer-remote">MimicX でリモート操作する(macOS)</h3>
 <p>RetroCast X の画面を見ながら、MimicX(HID アダプタ)経由で実機にキーを打てます。</p>
@@ -385,59 +494,136 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <h3 id="tuning-dotclock">ドットクロックを入れる</h3>
 <p>一覧に無い機種は、「同期の調整」の「ドットクロック」に、水晶の周波数と分周(またはドットクロックそのもの)を入れて合わせられます。<kbd>Enter</kbd> か「この値で合わせる」を押すまで、ボードには送りません。</p>
-<p class="todo">1ラインのドット数の見かた、位相の合わせかた。</p>
+<ul>
+  <li>「水晶」に周波数(MHz)を入れて分周(÷1〜24)を選ぶか、「ドットクロック」に直接 MHz を入れます。</li>
+  <li>入れた値から計算した1ラインのドット数が「→ 1ライン X.XX ドット」と出ます。整数なら「整数に乗っています」と出て、正しい値の見込みが高いということです。「整数から X ドットずれています」と出たら、周波数か分周が違うかもしれません。</li>
+  <li>入力1(ビデオ)はクロックが規格で決まっているので、この調整はありません。</li>
+</ul>
+<p>位相は「位相」の欄(0〜31)と −/+ で動かせます。文字や細い線がいちばんくっきり見える位置に合わせます。迷ったら「スキャン」で自動で合わせ直せます。</p>
 
 <h3 id="tuning-profile">機種の設定をファイルに書き出す</h3>
-<p>「プロファイルのファイル」→「いまの調整を書き出す」で、いまの機種の管面と PLL をテキストファイルに書き出せます。置き場所は設定ファイル(<code>viewer.conf</code>)と同じフォルダの <code>profiles/</code> です。このフォルダのファイルは起動時と「読み直す」で読み込まれ、機種の一覧に ★ 付きで出ます。</p>
-<p class="todo">設定ファイルのフォルダが OS ごとにどこか。作ったファイルを送ってもらう窓口(Issue など)。</p>
+<p>一覧に無い機種を合わせたら、「機種」ページで自分用の機種として保存できます。「この機種を元に自分用の機種を作る」や「複製して新しい機種」で作り、「ファイルに書き出す…」でテキストファイルにできます。管面や同期を合わせたモードは「カスタム」と表示されます。</p>
+<p>自分用の機種は、設定ファイル(<code>viewer.conf</code>)と同じフォルダの <code>profiles/</code> に置かれ、機種の一覧に ★ 付きで出ます。「自分用の機種のフォルダを開く」でこのフォルダを開けます。</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>OS</th><th>設定ファイルの場所</th></tr></thead>
+  <tr><td>macOS</td><td><code>~/.config/retrocastx/viewer.conf</code></td></tr>
+  <tr><td>Windows</td><td><code>%APPDATA%\retrocastx\viewer.conf</code></td></tr>
+  <tr><td>Linux</td><td><code>~/.config/retrocastx/viewer.conf</code>(<code>$XDG_CONFIG_HOME</code> があればその下)</td></tr>
+</table></div>
+<p>2枚目以降の窓の設定は <code>viewer-1.conf</code> のように番号付きのファイルになります。</p>
+<p>うまく合った機種のファイルは、<a href="https://github.com/kunichiko/RetroCastX/issues">GitHub の Issues</a> に添付して送っていただけると、組み込みの機種に取り入れられます。</p>
 
 <!-- ============================================================ -->
 <h2 id="audio">音声</h2>
-<p class="todo">入力ごとの音声の入り方(入力1 の RCA、入力3 は同じケーブル、入力4 は別に入れる)、「音声」ページの設定、S/PDIF。</p>
-<div class="note">音にノイズが乗るときは、まず機種側と Viewer の音量を確かめてください。音量を上げると、元から乗っているノイズも大きく聞こえます。</div>
+<p>音声は、映像と同じく LAN で PC / Mac に送られ、Viewer が鳴らします。</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>音声の入り口</th><th>つなぎ方</th></tr></thead>
+  <tr><td>RCA(白・赤)</td><td>入力1 の基板。白 = L、赤 = R</td></tr>
+  <tr><td>21ピン</td><td>入力2 のミニDIN8(2番ピン = L、1番ピン = R)</td></tr>
+  <tr><td>15ピン</td><td>入力3 の D-SUB15(10番ピン = L、11番ピン = R)。X68000 は映像と同じケーブルで入ります</td></tr>
+  <tr><td>S/PDIF</td><td>光ケーブル(TOSLINK)。32 〜 176.4kHz。192kHz には対応しません</td></tr>
+</table></div>
+<p>入力4(デジタルRGB)には音声の線が無いので、音声は RCA などに別につなぎます。</p>
+
+<h3 id="audio-select">鳴らす音声を選ぶ</h3>
+<p>「音声」の「映像の入力ごとの音声」で、映像の入力ごとに、どの音声を鳴らすかを選びます。行が入力1〜4、列が RCA / 21ピン / 15ピン / S/PDIF の表です。</p>
+<ul>
+  <li>最初は、その映像の端子と組になっている音声が選ばれています。S/PDIF を使うときは、S/PDIF の列にチェックを入れます。</li>
+  <li>いくつもチェックすると、混ぜて鳴らします。</li>
+  <li>いま鳴っている音声が表の下に出ます。「既定に戻す」で最初の状態に戻せます。</li>
+</ul>
+
+<h3 id="audio-volume">音量と出力先</h3>
+<ul>
+  <li><b>音量</b>: 全体の音量(0〜150%)とミュート、音声ごとの音量(0〜200%)。届いていない音声には「来ていません」と出ます。</li>
+  <li><b>out</b>: 鳴らすデバイス。⟳ で一覧を読み直します。</li>
+  <li><b>buffer</b>: 10〜120ms。音が途切れて underruns の数が増えるときは、1段ずつ大きくします。</li>
+</ul>
+<div class="note">音にノイズが乗るときは、まず機種側と Viewer の音量を確かめてください。音量を上げると、元から乗っているノイズも大きく聞こえます。X68000 のアナログ音声は元からノイズがあるので、気になるときは S/PDIF を使います。</div>
 
 <!-- ============================================================ -->
 <h2 id="firmware">ゲートウェアを更新する</h2>
-<p>本体の FPGA のゲートウェアは、Chrome か Edge から書き換えられます。本体と PC を USB でつなぎ、次のページを開きます。</p>
-<p><a href="../flash/">ゲートウェア書き込みのページ</a>(<a class="url" href="https://kunichiko.github.io/RetroCastX/flash/">https://kunichiko.github.io/RetroCastX/flash/</a>)</p>
+<p>本体の FPGA のゲートウェアは、Chrome か Edge から書き換えられます。追加のソフトは要りません(Windows だけは下の準備が要ります)。Safari と Firefox では書き込めません。</p>
+<p>いま本体に入っている版は、Viewer のボード一覧に「fw 1.2.3」の形で出ます。</p>
+
+<h3 id="firmware-steps">書き込みの手順</h3>
+<ol>
+  <li>本体の USB-C と PC を USB ケーブルでつなぎます。充電専用のケーブル(データ線の無いもの)では書き込めません。</li>
+  <li>Chrome か Edge で<a href="../flash/">ゲートウェア書き込みのページ</a>を開きます。<br><a class="url" href="https://kunichiko.github.io/RetroCastX/flash/">https://kunichiko.github.io/RetroCastX/flash/</a></li>
+  <li>「1. 基板に接続」の「接続」を押し、出てきた一覧から本体を選びます。</li>
+  <li>「2. ビットストリームを選ぶ」で、配布済みの版を選びます(ふつうは最新の版)。版ごとの変更点もここで見られます。</li>
+  <li>「3. 書き込む」の「フラッシュに書き込む」を押します。終わると新しいゲートウェアが自動で起動します。</li>
+</ol>
+<div class="warn">書き込み中は USB を抜かないでください。書き込みのあいだは FPGA が止まるので、映像と音声も止まります。</div>
+<p>途中で失敗したときは、FPGA は起動しませんが、そのままもう一度書き込めば元に戻ります。</p>
+
+<h3 id="firmware-env">動作環境</h3>
 <ul>
-  <li>macOS では、そのまま書けます。Linux / ChromeOS / Android も追加の準備は要らないはずですが、まだ試していません。</li>
-  <li>Windows では、先に Zadig で WinUSB を入れる必要があります。</li>
+  <li>macOS(Chrome)と Windows(Chrome + Zadig)で書き込めることを確かめました。</li>
+  <li>Linux / ChromeOS / Android も追加の準備は要らないはずですが、まだ試していません。</li>
 </ul>
-<div class="warn">Windows で Zadig を使うときは、必ず <code>UART+SPI+I2C+JTAG (Interface 4)</code> を選んでください。ほかの Interface に入れると、シリアルが使えなくなります。</div>
-<p class="todo">Zadig の手順をスクリーンショット付きで。書き込み中に抜かないこと、失敗したときの戻し方。Viewer とゲートウェアの版の組み合わせ。</p>
+
+<h3 id="firmware-windows">Windows の準備(Zadig)</h3>
+<p>Windows では、最初に一度だけ Zadig で WinUSB ドライバを入れます。</p>
+<ol>
+  <li>Zadig を起動し、「Options」→「List All Devices」を選びます。</li>
+  <li>一覧から <code>UART+SPI+I2C+JTAG (Interface 4)</code> を選びます。</li>
+  <li>ドライバに WinUSB を選んでインストールします。</li>
+</ol>
+<div class="warn">必ず Interface 4 を選んでください。Interface 0〜3 はシリアル(UART)なので、そちらに入れるとシリアルが使えなくなります。WCH 純正の CH347 ドライバが入っていると競合します。</div>
+<p class="todo">Zadig の画面のスクリーンショット。Viewer とゲートウェアの版の組み合わせで気をつけること(あれば)。</p>
 
 <!-- ============================================================ -->
 <h2 id="trouble">困ったとき</h2>
 
 <h3 id="trouble-no-board">ボードが見つからない</h3>
 <ul>
+  <li>本体の状態 LED と、LAN 端子の緑の LED(リンク)が点いているか見てください。緑が消えていれば、ケーブルか相手の機器を確かめます。</li>
   <li>VPN を切ってみてください。</li>
-  <li>Windows では、ファイアウォールで Viewer を許可しているか確かめてください(<a href="#win-firewall">ファイアウォール</a>)。</li>
+  <li>Windows では、ファイアウォールで Viewer を許可しているか確かめてください(<a href="#win-firewall">ファイアウォール</a>)。直結で見つかってルータ経由で見つからないなら、まずこれです。</li>
+  <li>macOS では、ローカルネットワークの許可を確かめてください(<a href="#install-mac">macOS</a>)。</li>
+  <li>ランチャーに「他の Viewer が使用中」と出るときは、別の PC などがそのボードを開いています。そちらを閉じてください。</li>
 </ul>
-<p class="todo">LAN のリンク LED、直結とルータ経由の違い、IP 指定で開く方法。</p>
 
 <h3 id="trouble-no-picture">映像が出ない / 乱れる</h3>
 <ul>
-  <li>端子と機種の選択が合っているか確かめてください(<a href="#connection-table">接続早見表</a>)。</li>
-  <li><kbd>S</kbd> で簡易スキャンをやり直してください。</li>
+  <li>端子と機種の選び方が合っているか確かめてください(<a href="#connection-table">接続早見表</a>)。端子のボタンの点が灰色なら、信号が来ていません。</li>
+  <li><kbd>S</kbd> で簡易スキャンをやり直してください。だめなら「同期の調整」の「フルスキャン」を試します。</li>
+  <li>RGB の機種で同期が取れないときは、入力2 と入力3 を入れ替えるなど、同期のつなぎ方を変えてみてください(<a href="#rgb2-vs-rgb3">入力2と入力3の使い分け</a>の「症状から探す」)。</li>
+  <li>文字がにじむ、縦に細い縞が出るときは、位相かドットクロックがずれていることがあります(<a href="#tuning">うまく映らない機種を合わせる</a>)。</li>
 </ul>
-<p class="todo">同期の種類が合わないとき(入力2 ↔ 入力3)、縦縞・横に流れる・色がおかしい などの症状別。</p>
 
 <h3 id="trouble-dropout">映像に穴が開く / 音が途切れる</h3>
 <ul>
   <li>Windows なら、NIC の受信バッファーを広げてください(<a href="#win-nic-buffer">NIC の受信バッファーを広げる</a>)。</li>
   <li>Wi-Fi ではなく有線 LAN でつないでください。</li>
+  <li>「通信」の「いまの通信」で「ロスト」が増えて琥珀色になっているときは、送る量を減らします。通信量は「伝送形式 × 間引き × 1行おき」で決まります。
+    <ul>
+      <li><b>伝送形式</b>: RGB888(1ドット3バイト)を RGB555 か YC8(2バイト)にします。</li>
+      <li><b>間引き</b>: 0 が毎フレームです。1 以上にすると映像のフレームを飛ばして送ります(音声は飛ばしません)。</li>
+      <li><b>1行おきに送る(擬似インターレース)</b>: 一瞬に流れる量を半分にします。1280×1024 のような速い信号向けです。</li>
+    </ul>
+  </li>
+  <li>「ジャンボフレームで受ける」を使うと、パケットの数を減らせます。PC の NIC の MTU を 9000 にする必要があります(届かなければ自動で元に戻ります)。</li>
+  <li>音だけ途切れるときは、「音声」の buffer を大きくします。</li>
 </ul>
-<p class="todo">「通信」ページで間引き・伝送形式を下げる方法。「診断」での確かめ方。</p>
 
 <h3 id="trouble-audio">音が割れる</h3>
-<p class="todo">機種側の出力レベル、Viewer の音量。</p>
+<ul>
+  <li>機種側の音量を下げてみてください。本体のアナログ音声の入力は 3Vpp までで、それを超えると割れます。Viewer の音量を下げても直りません。</li>
+  <li>入力1 の基板 v1.0.1 では、PS2 などの RCA の音声が大きすぎて割れることがあります。基板の改修(抵抗の追加)で直せます(<a href="https://github.com/kunichiko/RetroCastX/blob/main/hardware/console-frontend/docs/rework-v1.0.1.md">改修手順</a>)。</li>
+</ul>
 
 <h3 id="trouble-report">報告するとき</h3>
 <p>動作報告や不具合は GitHub の Issues にお寄せください。</p>
 <p><a class="url" href="https://github.com/kunichiko/RetroCastX/issues">https://github.com/kunichiko/RetroCastX/issues</a></p>
-<p class="todo">「診断」ページの情報のコピーのしかた、書いてほしいこと(機種・入力・OS・Viewer の版)。</p>
+<p>次のことを書いていただけると、原因を探しやすくなります。</p>
+<ul>
+  <li>つないだ機種と画面モード、使った入力と、Viewer で選んだ機種</li>
+  <li>PC / Mac の OS、Viewer の版、ゲートウェアの版(ランチャーの札の「fw」)</li>
+  <li>「診断」の「映像」に出る数値(解像度、周波数など)。「タイミングチャートを開く」で出る図は PNG で保存して添付できます</li>
+  <li>うまく映らない様子のスクリーンショットや写真</li>
+</ul>
 
 <!-- ============================================================ -->
 <h2 id="shortcuts">キー操作の一覧</h2>
@@ -457,7 +643,19 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <!-- ============================================================ -->
 <h2 id="specs">仕様</h2>
-<p class="todo">入力端子の電気的な仕様(レベル・インピーダンス)、対応する水平周波数、伝送(ギガビット Ethernet、UDP)、電源、大きさ。</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>項目</th><th>仕様</th></tr></thead>
+  <tr><td>映像の取り込み</td><td>TVP7002(R/G/B 各 8bit)。各色 75Ω で終端</td></tr>
+  <tr><td>入力2 の同期</td><td>複合同期(CSYNC)。75Ω 終端。0.3Vpp 〜 TTL まで、負極性のみ</td></tr>
+  <tr><td>入力3 の同期</td><td>HSYNC / VSYNC(TTL、5V まで、終端なし)。極性はどちらでも。複合同期は HSYNC に</td></tr>
+  <tr><td>入力4</td><td>TTL の R / G / B / I と HSYNC / VSYNC(5V まで)</td></tr>
+  <tr><td>水平周波数</td><td>X68000 の 15 / 24 / 31kHz で実測。いまのところ最も速いのは X68000 の 31kHz・768ドット(ドットクロック 34.78MHz)</td></tr>
+  <tr><td>アナログ音声</td><td>3系統(入力1 の RCA、入力2 のミニDIN8、入力3 の D-SUB15)。16bit・48kHz。入力は 3Vpp まで</td></tr>
+  <tr><td>デジタル音声</td><td>S/PDIF(光)。32 〜 176.4kHz。192kHz には対応しません</td></tr>
+  <tr><td>伝送</td><td>ギガビット Ethernet ×2(UDP)</td></tr>
+  <tr><td>電源</td><td>USB-C、5V(PD 充電器から 3A を受けられる設計)。消費はおよそ 1.2A の見積もり</td></tr>
+  <tr><td>大きさ</td><td>基板・パネルとも 100 × 100mm</td></tr>
+</table></div>
 
 <h2 id="license">ライセンスと商標</h2>
 <p>ソフトウェア(Viewer・ゲートウェア)は Apache License 2.0、基板の設計は CERN-OHL-S-2.0、このマニュアルを含むドキュメントは CC BY-SA 4.0 です。</p>
