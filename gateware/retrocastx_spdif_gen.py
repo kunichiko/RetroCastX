@@ -19,18 +19,25 @@
 
 ## 配線(PLT133/T10W。v0.9.0 / v1.0.x の J7 は同じ並び)
 
-    PLT133/T10W        J7
-    1 Vin   ←────────  26  (dbg20 = F18)
-    2 Vcc   ←────────  30  (3.3V)
-    3 GND   ←────────  28  (GND)
+    PLT133/T10W        J7(下の列 = 基板の縁側)
+    1 Vin   ←────────  23  (dbg17 = H17)  S/PDIF の信号
+    2 Vcc   ←────────  25  (dbg19 = H16)  常に High にして電源にする
+    3 GND   ←────────  27  (GND)
     4,5 NC(取付足)
 
-- Vcc と GND の間に 0.1µF を、モジュールの足の近くに付ける(データシートの推奨)
+★**モジュールを J7 の 23・25・27 に直接挿せる。** PLT133 の足は 1 Vin・2 Vcc・3 GND の
+  順に 2.54mm 間隔で、J7 の下の列の 23・25・27 と同じ並びになる。J7 の 3.3V は上の列の
+  30 にしか無いので、Vcc は FPGA の出力ピンから取る。
+
+- PLT133 の消費は typ 5.5mA・最大 10mA。Vcc のピンは 16mA 駆動(LVCMOS33)にしてあり、
+  ECP5 のデータシートでは 16mA 流しても VOH は VCCIO − 0.4V(2.9V)以上。PLT133 の
+  下限 2.7V を割らない
+- 0.1µF をモジュールの Vcc と GND の足(2番と3番)の間に直接付ける(データシートの推奨)
 - 電源は 2.7〜5.5V(typ 3.0V)、Vih 2V なので 3.3V の CMOS でそのまま駆動できる
 - ★**Vin を浮かせると LED は点きっぱなし。** 電源を切るときは Vin と Vcc を一緒に
-  切る(データシート)。基板の電源を落とせば両方落ちる
+  切る(データシート)。どちらも FPGA から出しているので一緒に落ちる
 - デジタルRGB の信号源(retrocastx_drgb_gen.py)のケーブルは J7 11〜18 / 21・22 を
-  使うので、26 / 28 / 30 とはぶつからない(同時には書き込めない。別のゲートウェア)
+  使うので、23 / 25 / 27 とはぶつからない(同時には書き込めない。別のゲートウェア)
 
 ## 192kHz は PLT133 の仕様外
 
@@ -312,9 +319,12 @@ def build_top(modes, dwell_s=5.0):
 
     platform = colorlight_i5.Platform(board="i5", revision="7.0", toolchain="trellis")
     platform.add_extension([
-        # J7-26 dbg20。PLT133 の入力は CMOS で軽いので、速い立ち上がりを優先する
-        ("spdif_out", 0, Pins("F18"), IOStandard("LVCMOS33"),
+        # J7-23 dbg17。PLT133 の入力は CMOS で軽いので、速い立ち上がりを優先する
+        ("spdif_out", 0, Pins("H17"), IOStandard("LVCMOS33"),
          Misc("SLEWRATE=FAST"), Misc("DRIVE=8")),
+        # J7-25 dbg19。PLT133 の Vcc(最大 10mA)。一番強い 16mA で常に High
+        ("spdif_vcc", 0, Pins("H16"), IOStandard("LVCMOS33"),
+         Misc("SLEWRATE=SLOW"), Misc("DRIVE=16")),
         ("lan0_green", 0, Pins("R1"), IOStandard("LVCMOS33")),
     ])
 
@@ -359,6 +369,7 @@ def build_top(modes, dwell_s=5.0):
             # 選んでいない側は active=0 で 0 を出している。OR で足せばよい
             # (切り替えの境目でだけ一瞬重なりうる)
             self.comb += platform.request("spdif_out").eq(tx48.out | tx44.out)
+            self.comb += platform.request("spdif_vcc").eq(1)
 
             beat = Signal(25)
             self.sync += beat.eq(beat + 1)
