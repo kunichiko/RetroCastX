@@ -238,16 +238,29 @@ class _SpdifCore(LiteXModule):
                 ),
             ),
         )
+        # ★**ビットの確定は1サイクル遅らせて、スロットの比較もレジスタに置く。**
+        #   ev → is_d → (slot >= 12) & (slot <= 27) → 16bit シフトの許可、と組合せで
+        #   つなぐと 135MHz で配置次第に落ちた(seed 7 で 127.7MHz、配線 5.9ns)。
+        #   エッジは 192kHz でも 5 サイクル以上離れているので、1サイクル遅れて
+        #   シフトしても次のエッジや FSM の slot=4 の設定とはぶつからない。
         bit_done = Signal()
-        self.comb += bit_done.eq(ev & fsm.ongoing("DATA") &
-                                 ((cell_open & is_s) | (~cell_open & is_d)))
+        bit_val = Signal()
+        in_audio = Signal()                      # slot が 12..27
+        at_end = Signal()                        # slot が 31
+        self.sync += [
+            bit_done.eq(ev & fsm.ongoing("DATA") &
+                        ((cell_open & is_s) | (~cell_open & is_d))),
+            bit_val.eq(cell_open & is_s),
+            in_audio.eq((slot >= 12) & (slot <= 27)),
+            at_end.eq(slot == 31),
+        ]
         self.sync += [
             self.source.valid.eq(0),
             If(bit_done,
-                If((slot >= 12) & (slot <= 27),
-                    audio.eq(Cat(audio[1:], (cell_open & is_s))),  # LSBファースト
+                If(in_audio,
+                    audio.eq(Cat(audio[1:], bit_val)),             # LSBファースト
                 ),
-                If(slot == 31,
+                If(at_end,
                     If(~pre_ch_right,
                         left.eq(audio),
                         have_left.eq(1),
