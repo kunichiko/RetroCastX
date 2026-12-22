@@ -25,7 +25,7 @@ pub struct Bezel {
 
 pub const BEZELS: &[Bezel] = &[Bezel {
     key: "cz612d",
-    label: "SHARP CZ-612D",
+    label: "CZ-612D 風",
     svg: include_str!("../assets/cz612d.svg"),
     view: (1013.0, 1057.0),
     // assets/cz612d.svg の <desc> と一致させること
