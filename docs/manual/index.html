@@ -235,16 +235,25 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h3 id="parts-front">端子</h3>
 <figure><img src="img/fig01-retrocastx.jpg" alt="RetroCast X 本体。左側に映像入力と USB-C、右側に LAN 端子" width="1280" height="811" loading="lazy"><figcaption>RetroCast X 本体。左側に映像入力と USB-C・S/PDIF、右側に LAN0 / LAN1</figcaption></figure>
 <figure><img src="img/fig01-retrocastx-board.jpg" alt="RetroCast X の基板2枚" width="1280" height="555" loading="lazy"><figcaption>中の基板。左の基板の手前に LAN 端子2つ、奥に入力2・入力3。右の基板に入力1 の RCA 端子が並ぶ</figcaption></figure>
-<p class="todo">端子名を書き込んだ図を作る(写真に番号を振るなど)。</p>
+<figure><img src="img/parts-input-side.jpg" alt="映像入力側の端子に番号を振った写真。上の段は左から 1 RCA 赤、2 RCA 白、3 RCA 黄、4 RCA 青、5 RCA 赤、6 ミニDIN4。下の段は左から 7 D-SUB15、8 ミニDIN8、9 S/PDIF、10 USB-C" width="1280" height="500" loading="lazy"><figcaption>映像入力側の端子(イラストの面を下にして置いたところ)。番号は下の表と対応</figcaption></figure>
 <div class="table-wrap"><table>
-  <tr><th>端子</th><th>つなぐもの</th></tr>
-  <tr><td>入力1 ビデオ(RCA 黄・白・赤 / ミニDIN4)</td><td>コンポジット、S端子、コンポーネント、アナログ音声</td></tr>
-  <tr><td>入力2 RGB 21ピン(ミニDIN8、本体の表記は「MSX」)</td><td>複合同期(CSYNC)のアナログRGB</td></tr>
-  <tr><td>入力3 RGB 15ピン(D-SUB15、本体の表記は「X68000 / PC-9801」)</td><td>HSYNC / VSYNC が別々のアナログRGB、TTL の複合同期。音声も同じケーブルで</td></tr>
-  <tr><td>入力4 デジタルRGB(10ピンヘッダ)</td><td>TTL のデジタルRGB(自作ケーブル)</td></tr>
-  <tr><td>S/PDIF(光)</td><td>デジタル音声の入力(光ケーブル、TOSLINK)</td></tr>
+  <thead><tr><th class="num">番号</th><th>端子</th><th>つなぐもの</th></tr></thead>
+  <tr><td class="num">1</td><td>入力1 RCA 赤(音声 R)</td><td>アナログ音声の右</td></tr>
+  <tr><td class="num">2</td><td>入力1 RCA 白(音声 L)</td><td>アナログ音声の左</td></tr>
+  <tr><td class="num">3</td><td>入力1 RCA 黄</td><td>コンポジット、またはコンポーネントの緑(Y)</td></tr>
+  <tr><td class="num">4</td><td>入力1 RCA 青</td><td>コンポーネントの青(Pb)</td></tr>
+  <tr><td class="num">5</td><td>入力1 RCA 赤</td><td>コンポーネントの赤(Pr)。音声の赤(1)と間違えないようにしてください</td></tr>
+  <tr><td class="num">6</td><td>入力1 ミニDIN4</td><td>S端子</td></tr>
+  <tr><td class="num">7</td><td>入力3 RGB 15ピン(D-SUB15、本体の表記は「X68000 / PC-9801」)</td><td>HSYNC / VSYNC が別々のアナログRGB、TTL の複合同期。音声も同じケーブルで</td></tr>
+  <tr><td class="num">8</td><td>入力2 RGB 21ピン(ミニDIN8、本体の表記は「MSX」)</td><td>複合同期(CSYNC)のアナログRGB</td></tr>
+  <tr><td class="num">9</td><td>S/PDIF(光)</td><td>デジタル音声の入力(光ケーブル、TOSLINK)</td></tr>
+  <tr><td class="num">10</td><td>USB-C</td><td>電源の入力。ゲートウェアの書き換え(<a href="#firmware">ゲートウェアを更新する</a>)にも使います</td></tr>
+</table></div>
+<p>このほか、写真に写っていない端子が2種類あります。</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>端子</th><th>つなぐもの</th></tr></thead>
   <tr><td>LAN0 / LAN1</td><td>PC / Mac、またはハブ。どちらに挿してもかまいません</td></tr>
-  <tr><td>USB-C</td><td>電源の入力。ゲートウェアの書き換え(<a href="#firmware">ゲートウェアを更新する</a>)にも使います</td></tr>
+  <tr><td>入力4 デジタルRGB(10ピンヘッダ)</td><td>TTL のデジタルRGB(自作ケーブル)</td></tr>
 </table></div>
 <p>LAN 端子は2つとも常に動いていて、本体は Viewer からの通信を受けた側の端子から応答します。ふつうはどちらか一方を使えば十分です。</p>
 
