@@ -4,6 +4,8 @@
 
 レトロPC(X68000 / PC-98 など)のアナログRGB信号を、フレームバッファレスで PC/Mac に伝送・表示するプロジェクト。
 
+📖 **[ユーザーマニュアル](https://kunichiko.github.io/RetroCastX/manual/)** — つなぎ方、Viewer の使い方、困ったとき
+
 ```
 Retro PC ──アナログRGB──▶ ADC(TVP7002) ──24bit+PCLK──▶ FPGA(ECP5) ──UDP/GbE──▶ PC/Mac(再構成・表示)
 ```
