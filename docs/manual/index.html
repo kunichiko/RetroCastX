@@ -250,17 +250,19 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td class="num">9</td><td>S/PDIF(光)</td><td>デジタル音声の入力(光ケーブル、TOSLINK)</td></tr>
   <tr><td class="num">10</td><td>USB-C</td><td>電源の入力。ゲートウェアの書き換え(<a href="#firmware">ゲートウェアを更新する</a>)にも使います</td></tr>
 </table></div>
-<p>このほか、写真に写っていない端子が2種類あります。</p>
+<figure><img src="img/parts-lan-side.jpg" alt="LAN 端子側に番号を振った写真。右寄りに LAN 端子が2つ並び、左が 11 LAN1、右が 12 LAN0。左下の角に 13 状態 LED" width="1280" height="616" loading="lazy"><figcaption>LAN 端子側(RCA 端子が上になるように置いたところ)。番号は下の表と対応</figcaption></figure>
 <div class="table-wrap"><table>
-  <thead><tr><th>端子</th><th>つなぐもの</th></tr></thead>
-  <tr><td>LAN0 / LAN1</td><td>PC / Mac、またはハブ。どちらに挿してもかまいません</td></tr>
-  <tr><td>入力4 デジタルRGB(10ピンヘッダ)</td><td>TTL のデジタルRGB。ケーブルは付属しないので、自作します(<a href="#digital-rgb-cable">入力4 のケーブル</a>)</td></tr>
+  <thead><tr><th class="num">番号</th><th>端子・部品</th><th>つなぐもの・内容</th></tr></thead>
+  <tr><td class="num">11</td><td>LAN1</td><td rowspan="2">PC / Mac、またはハブ。どちらに挿してもかまいません</td></tr>
+  <tr><td class="num">12</td><td>LAN0</td></tr>
+  <tr><td class="num">13</td><td>状態 LED</td><td>Viewer との接続状態を色で表示(<a href="#parts-leds">LED の見かた</a>)</td></tr>
 </table></div>
-<figure><img src="img/parts-input4.jpg" alt="入力4 の10ピンヘッダにフラットケーブルを挿したところ。赤い線が左、USB-C 端子の側にある" width="1280" height="792" loading="lazy"><figcaption>入力4(デジタルRGB)。USB-C 端子に近い側面の、黒い箱形のコネクタ。写真のフラットケーブルは付属しません</figcaption></figure>
 <p>LAN 端子は2つとも常に動いていて、本体は Viewer からの通信を受けた側の端子から応答します。ふつうはどちらか一方を使えば十分です。</p>
+<p>このほか、側面に入力4(デジタルRGB)の10ピンヘッダがあります。TTL のデジタルRGB をつなぐ端子です。ケーブルは付属しないので、自作します(<a href="#digital-rgb-cable">入力4 のケーブル</a>)。</p>
+<figure><img src="img/parts-input4.jpg" alt="入力4 の10ピンヘッダにフラットケーブルを挿したところ。赤い線が左、USB-C 端子の側にある" width="1280" height="792" loading="lazy"><figcaption>入力4(デジタルRGB)。USB-C 端子に近い側面の、黒い箱形のコネクタ。写真のフラットケーブルは付属しません</figcaption></figure>
 
 <h3 id="parts-leds">LED の見かた</h3>
-<p>メイン基板の状態 LED は、Viewer との接続状態を色で表示します。</p>
+<p>メイン基板の状態 LED(<a href="#parts-front">端子</a>の写真の 13)は、Viewer との接続状態を色で表示します。</p>
 <div class="table-wrap"><table>
   <thead><tr><th>色</th><th>意味</th></tr></thead>
   <tr><td>赤</td><td>Viewer から何も届いていない</td></tr>
