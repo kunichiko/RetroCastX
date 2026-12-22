@@ -580,9 +580,10 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td>RCA(白・赤)</td><td>入力1 の基板。白 = L、赤 = R</td></tr>
   <tr><td>21ピン</td><td>入力2 のミニDIN8(2番ピン = L、1番ピン = R)</td></tr>
   <tr><td>15ピン</td><td>入力3 の D-SUB15(10番ピン = L、11番ピン = R)。X68000 は映像と同じケーブルで入ります</td></tr>
-  <tr><td>S/PDIF</td><td>光ケーブル(TOSLINK)。サンプリングレートは 32 〜 176.4kHz(<a href="#audio-spdif-rate">下の注意</a>)</td></tr>
+  <tr><td>S/PDIF</td><td>光ケーブル(TOSLINK)。サンプリングレートは自動判別で、32 〜 176.4kHz(<a href="#audio-spdif-rate">下の注意</a>)</td></tr>
 </table></div>
 <p>入力4(デジタルRGB)には音声の線が無いので、音声は RCA などに別につなぎます。</p>
+<p>S/PDIF のサンプリングレートは、受信した信号から自動で判別します。Viewer や本体での設定は要りません。</p>
 <div class="warn" id="audio-spdif-rate">S/PDIF で受けられるサンプリングレートは 32 〜 176.4kHz です。192kHz は、受信できることもありますが、光の受信部品の速度が足りないため、おそらく正しく動きません。機器側で選べるときは、176.4kHz 以下(ふつうは 48kHz か 44.1kHz)にしてください。</div>
 
 <h3 id="audio-select">再生する音声を選ぶ</h3>
@@ -716,7 +717,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td>入力4</td><td>TTL の R / G / B / I と HSYNC / VSYNC(5V まで)</td></tr>
   <tr><td>水平周波数</td><td>X68000 の 15 / 24 / 31kHz で実測。いまのところ最も速いのは X68000 の 31kHz・768ドット(ドットクロック 34.78MHz)</td></tr>
   <tr><td>アナログ音声</td><td>3系統(入力1 の RCA、入力2 のミニDIN8、入力3 の D-SUB15)。16bit・48kHz。入力は 3Vpp まで</td></tr>
-  <tr><td>デジタル音声</td><td>S/PDIF(光)。32 〜 176.4kHz。192kHz は受信できることもありますが、おそらく正しく動きません</td></tr>
+  <tr><td>デジタル音声</td><td>S/PDIF(光)。32 〜 176.4kHz(自動判別)。192kHz は受信できることもありますが、おそらく正しく動きません</td></tr>
   <tr><td>伝送</td><td>ギガビット Ethernet ×2(UDP)</td></tr>
   <tr><td>電源</td><td>USB-C、5V。消費電流の実測は、LED を消した状態で約 0.6A、つけた状態で約 0.7A</td></tr>
   <tr><td>大きさ</td><td>基板・パネルとも 100 × 100mm</td></tr>
