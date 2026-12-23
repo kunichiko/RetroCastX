@@ -1352,6 +1352,48 @@ enum FileJob {
     ImportProfile,
 }
 
+/// タイミングチャートの変換と書き込み。フォントの読み込みや保存先の速さしだいで
+/// 時間がかかるので、画面を止めないよう別スレッドでする
+struct TimingSave {
+    path: std::path::PathBuf,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl TimingSave {
+    fn start(ctx: &egui::Context, path: std::path::PathBuf, svg: String, png: bool, size: egui::Vec2) -> Self {
+        let (ctx, to) = (ctx.clone(), path.clone());
+        let thread = std::thread::spawn(move || {
+            let t0 = std::time::Instant::now();
+            let bytes = if png { timing::svg_to_png(&svg, size.x, size.y, 2.0) } else { Some(svg.into_bytes()) };
+            let t1 = std::time::Instant::now();
+            let res = match bytes {
+                Some(b) => std::fs::write(&to, b).map_err(|e| e.to_string()),
+                None => Err("PNG に変換できませんでした".to_string()),
+            };
+            eprintln!("タイミングチャートの保存: 変換 {:.0}ms / 書き込み {:.0}ms",
+                      (t1 - t0).as_secs_f64() * 1000.0, t1.elapsed().as_secs_f64() * 1000.0);
+            ctx.request_repaint();
+            res
+        });
+        Self { path, thread: Some(thread) }
+    }
+
+    /// 終わっていたら結果を返す
+    fn poll(&mut self) -> Option<Result<(), String>> {
+        let t = self.thread.take_if(|t| t.is_finished())?;
+        Some(t.join().unwrap_or_else(|_| Err("保存の処理が途中で止まりました".into())))
+    }
+}
+
+/// 保存の途中で窓を閉じても、書きかけのファイルを残さない
+impl Drop for TimingSave {
+    fn drop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// 自分用の機種の欄(`profile_files_ui`)の状態
 #[derive(Default)]
 struct ProfUi {
@@ -1690,6 +1732,8 @@ struct Session {
     toasts: toast::Toasts,
     /// 開いている保存・読み込みのダイアログ(`poll_file_dialog`)。一度に1つだけ
     file_dialog: Option<(userprof::PathPick, FileJob)>,
+    /// 別スレッドで書いているタイミングチャート
+    timing_saves: Vec<TimingSave>,
     /// 入力設定を送り済みのボード(MAC)。ボードが消えたら None に戻すので、
     /// 掴み直すたび・電源を入れ直すたびに1回送る(`apply_input_regs_on_connect`)
     input_regs_applied: Option<[u8; 6]>,
@@ -2093,6 +2137,7 @@ impl Session {
             vtotal_mode_id: std::cell::Cell::new(u16::MAX),
             toasts: toast::Toasts::default(),
             file_dialog: None,
+            timing_saves: Vec::new(),
             input_regs_applied: None,
             reg_overrides: cfg.reg_overrides.clone(),
             loupe: Default::default(),
@@ -2637,29 +2682,30 @@ impl Session {
     }
 
     /// ダイアログで場所が決まっていたら、続きをする。毎フレーム呼ぶ
-    fn poll_file_dialog(&mut self) {
+    fn poll_file_dialog(&mut self, ctx: &egui::Context) {
+        let toasts = &mut self.toasts;
+        self.timing_saves.retain_mut(|save| match save.poll() {
+            None => true,
+            Some(Ok(())) => {
+                toasts.info(format!("保存しました: {}", save.path.display()));
+                false
+            }
+            Some(Err(e)) => {
+                toasts.notice(format!("保存できませんでした: {e}"));
+                false
+            }
+        });
         let Some(answer) = self.file_dialog.as_ref().and_then(|(pick, _)| pick.poll()) else { return };
         let Some((_, job)) = self.file_dialog.take() else { return };
         let Some(path) = answer else { return }; // 取り消し
         match job {
-            FileJob::SaveTiming { svg, png, size } => self.write_timing(&path, svg, png, size),
+            FileJob::SaveTiming { svg, png, size } =>
+                self.timing_saves.push(TimingSave::start(ctx, path, svg, png, size)),
             FileJob::ExportProfile(u) => match userprof::write_file(&u, &path) {
                 Ok(()) => self.toasts.info(format!("書き出しました: {}", path.display())),
                 Err(e) => self.toasts.notice(format!("書き出せませんでした: {e}")),
             },
             FileJob::ImportProfile => self.import_profile_from(&path),
-        }
-    }
-
-    fn write_timing(&mut self, path: &std::path::Path, svg: String, png: bool, size: egui::Vec2) {
-        let bytes = if png { timing::svg_to_png(&svg, size.x, size.y, 2.0) } else { Some(svg.into_bytes()) };
-        let res = match bytes {
-            Some(b) => std::fs::write(path, b),
-            None => Err(std::io::Error::other("PNG に変換できませんでした")),
-        };
-        match res {
-            Ok(()) => self.toasts.info(format!("保存しました: {}", path.display())),
-            Err(e) => self.toasts.notice(format!("保存できませんでした: {e}")),
         }
     }
 
@@ -8764,7 +8810,7 @@ impl Session {
         let t_ui = std::time::Instant::now();
         let ctx = root.ctx().clone();
         self.tick(&ctx);
-        self.poll_file_dialog();
+        self.poll_file_dialog(&ctx);
         // ウィンドウ内寸を覚えておき、次回起動時に復元する
         let (inner, outer) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
         // モバイルの窓は画面そのものなので覚えない(上の run_gui のコメント)
