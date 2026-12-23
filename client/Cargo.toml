@@ -115,7 +115,9 @@ cpal = "0.18.1"
 # 各パッケージで選ぶ
 eframe = { version = "0.35.0", default-features = false }
 pollster = "1.0.1"
-resvg = { version = "0.48.1", default-features = false, features = ["text", "system-fonts"] }
+# memmap-fonts が無いと、文字を引くたびにフォントのファイルを丸ごと読み直す
+# (Windows の実機でタイミングチャートの PNG 変換に11秒かかった。有れば0.2秒)
+resvg = { version = "0.48.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 socket2 = "0.6.5"
 libc = "0.2"
 winit = "0.30.13"
