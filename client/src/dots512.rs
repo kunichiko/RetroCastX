@@ -116,12 +116,7 @@ impl Grid {
 
 /// 1行のなまりを取る。渡すのは**補正前の**絵(assembler の `defer_native`)
 fn correct_row(src: &[u8], out: &mut [u8]) {
-    out.copy_from_slice(src);
-    for i in 4..src.len() {
-        if i % 4 != 3 {
-            out[i] = crate::tail::inverse(src[i - 4] as i32, src[i] as i32, A_MILLI).clamp(0, 255) as u8;
-        }
-    }
+    crate::tail::inverse_row(src, out, A_MILLI);
 }
 
 /// 絵の外接矩形の幅[サンプル]を 512 ドットのモードのドット数に直す。
@@ -154,12 +149,12 @@ impl Verdict {
     }
 }
 
+/// 1フレームを測る。組み立てスレッドで毎フレーム走るので、S の8通りをまとめて計算する
 pub fn measure(rgba: &[u8], width: usize) -> Verdict {
-    let w: Vec<(f32, f32)> = (0..S_STEPS)
-        .map(|s| s as f32 / 16.0)
-        .map(|s| (weight(s), weight(s + 0.5)))
-        .collect();
-    let (mut err, mut energy) = ([0f64; HYPS], [0f64; HYPS]);
+    let w0: [f32; S_STEPS] = std::array::from_fn(|s| weight(s as f32 / 16.0));
+    let w1: [f32; S_STEPS] = std::array::from_fn(|s| weight(s as f32 / 16.0 + 0.5));
+    let k1 = w1.map(|w| 1.0 / (1.0 - w));
+    let (mut err, mut energy) = ([[0f64; S_STEPS]; 3], [0f64; 3]);
     let mut active = vec![false; width / 3 + 1];
     let (mut pre, mut y) = (vec![0u8; width * 4], vec![0i32; width]);
     // 行は間引いてよいが、列は間引かない(位相が偏る)。3ラインに1つ
@@ -168,26 +163,38 @@ pub fn measure(rgba: &[u8], width: usize) -> Verdict {
         for (o, p) in y.iter_mut().zip(pre.chunks_exact(4)) {
             *o = (p[0] as i32 + 2 * p[1] as i32 + p[2] as i32) >> 2;
         }
+        // 1行ぶんは f32 で足し、桁落ちしないよう行ごとに f64 へ移す
+        let (mut row_err, mut row_energy) = ([[0f32; S_STEPS]; 3], [0f32; 3]);
         // x から4つ = [前の A, 前の B, A の1つ目, A の2つ目]。前の A が x なので j = x+2
         for (x, v) in y.windows(4).enumerate() {
-            let (lo, hi) = (v.iter().min().unwrap(), v.iter().max().unwrap());
+            let lo = v[0].min(v[1]).min(v[2].min(v[3]));
+            let hi = v[0].max(v[1]).max(v[2].max(v[3]));
             if hi - lo < EDGE {
                 continue;
             }
             active[x / 3] = true;
             let [p, b, a0, a1] = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32];
-            let e = ((a0 - b).powi(2) + (a1 - a0).powi(2)) / 2.0;
             let j = (x + 2) % 3;
-            for (s, &(w0, w1)) in w.iter().enumerate() {
-                let b = ((b - w1 * p) / (1.0 - w1)).clamp(0.0, 255.0);
-                let r = a0 - (w0 * b + (1.0 - w0) * a1);
-                err[j * S_STEPS + s] += (r * r) as f64;
-                energy[j * S_STEPS + s] += e as f64;
+            row_energy[j] += ((a0 - b).powi(2) + (a1 - a0).powi(2)) / 2.0;
+            let e = &mut row_err[j];
+            for s in 0..S_STEPS {
+                let b = ((b - w1[s] * p) * k1[s]).max(0.0).min(255.0);
+                let r = a0 - (w0[s] * b + (1.0 - w0[s]) * a1);
+                e[s] += r * r;
+            }
+        }
+        for j in 0..3 {
+            energy[j] += row_energy[j] as f64;
+            for s in 0..S_STEPS {
+                err[j][s] += row_err[j][s] as f64;
             }
         }
     }
-    let scores = std::array::from_fn(|i| (err[i] / energy[i].max(1.0)) as f32);
-    let best = (0..HYPS).filter(|&i| energy[i] > 0.0)
+    let scores = std::array::from_fn(|i| {
+        let g = Grid::hyp(i);
+        (err[g.j as usize][g.s as usize] / energy[g.j as usize].max(1.0)) as f32
+    });
+    let best = (0..HYPS).filter(|&i| energy[i / S_STEPS] > 0.0)
         .min_by(|&a, &b| f32::total_cmp(&scores[a], &scores[b])).unwrap_or(0);
     Verdict { scores, best, cols: active.iter().filter(|v| **v).count() }
 }

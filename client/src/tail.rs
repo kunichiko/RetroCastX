@@ -122,6 +122,76 @@ impl Native {
         }
         (prev, left)
     }
+
+    /// 組み立て終わった絵の全部の行に掛ける。1行ぶんの `restore_fragment(row, [0; 3])` と
+    /// 同じ結果になる。
+    ///
+    /// ★**受信の組み立てスレッドで毎フレーム走るので、速さが要る。** プログレッシブは
+    ///   同じ行が2つ並ぶので、2つ目は写すだけにする。整数の割り算も1画素ごとに
+    ///   すると Windows の実機で組み立てが追いつかず、取りこぼしになった
+    pub fn restore_rows(self, img: &mut [u8], width: usize) {
+        let w4 = width * 4;
+        if w4 == 0 {
+            return;
+        }
+        let (mut src, mut done) = (vec![0u8; w4], vec![0u8; w4]);
+        for (i, row) in img.chunks_exact_mut(w4).enumerate() {
+            if i == 0 || *row != src[..] {
+                src.copy_from_slice(row);
+                self.restore_row(&src, &mut done);
+            }
+            row.copy_from_slice(&done);
+        }
+    }
+
+    fn restore_row(self, src: &[u8], out: &mut [u8]) {
+        let n = src.len();
+        let edge = |i: usize, l: u8, r: u8| self.apply(l, src[i], r).clamp(0, 255) as u8;
+        if n < 8 {
+            for i in 0..n {
+                out[i] = edge(i, 0, src[i]);
+            }
+        } else {
+            for i in 0..4 {
+                out[i] = edge(i, 0, src[i + 4]);
+                out[n - 4 + i] = edge(n - 4 + i, src[n - 8 + i], src[n - 4 + i]);
+            }
+            let (a, b) = (self.0.min(900) as f32, self.1.min(450) as f32);
+            let mid = out[4..n - 4].iter_mut().zip(&src[..n - 8]).zip(&src[4..n - 4]).zip(&src[8..]);
+            for (((o, &l), &c), &r) in mid {
+                let (l, c, r) = (l as f32, c as f32, r as f32);
+                let d = (c - r) * b;
+                *o = (div(c * 1000.0 - a * l, 1000.0 - a) + div(d + 500f32.copysign(d), 1000.0))
+                    .clamp(0, 255) as u8;
+            }
+        }
+        // アルファはそのまま
+        for (o, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            o[3] = s[3];
+        }
+    }
+}
+
+/// 整数どうしの割り算(0 の方へ切り捨て)を f32 でする。まとめて計算できて速い。
+///
+/// 分子は 2^24 未満で f32 に正確に入り、分母は 1000 以下。割り切れないときの商は次の
+/// 整数から 1/1000 以上離れていて、f32 の丸め(商が 4096 未満なら 0.00025 以下)では
+/// 届かないので、整数の割り算と同じ値になる
+fn div(n: f32, d: f32) -> i32 {
+    (n / d) as i32
+}
+
+/// 1行に `inverse` を掛ける(左端の画素は写すだけ)。アルファもそのまま
+pub fn inverse_row(src: &[u8], out: &mut [u8], a: i32) {
+    out.copy_from_slice(src);
+    let a = a as f32;
+    let left = src.iter();
+    for ((o, &l), &c) in out.iter_mut().skip(4).zip(left).zip(src.iter().skip(4)) {
+        *o = div(c as f32 * 1000.0 - a * l as f32, 1000.0 - a).clamp(0, 255) as u8;
+    }
+    for (o, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        o[3] = s[3];
+    }
 }
 impl Kernel for Native {
     fn apply(self, l: u8, c: u8, r: u8) -> i32 {
@@ -562,6 +632,45 @@ mod tests {
     use super::*;
     fn estimate(grid: Grid, width: usize, bytes: &[u8], valid: &[bool]) -> Result<Fit, String> {
         Samples::read(grid, width, bytes, valid).estimate([Coeff(0, 0); 3])
+    }
+
+    /// まとめて計算する版が、1画素ずつの整数の式と全部の値で一致する
+    #[test]
+    fn row_filters_match_the_integer_formula() {
+        let mut src: Vec<u8> = Vec::new();
+        for l in 0..=255u8 {
+            for c in 0..=255u8 {
+                src.extend([l, c, l ^ c, 7, c, l, c.wrapping_mul(31), 200]);
+            }
+        }
+        for a in [0u32, 1, 200, 340, 342, 500, 777, 900, 1000] {
+            for b in [0u32, 1, 150, 333, 450, 600] {
+                let k = Native(a, b);
+                let mut want = src.clone();
+                k.restore_fragment(&mut want, [0; 3]);
+                let mut got = [src.clone(), src.clone(), vec![0; src.len()], src.clone()].concat();
+                k.restore_rows(&mut got, src.len() / 4);
+                let row = |i: usize| &got[i * src.len()..(i + 1) * src.len()];
+                assert!(row(0) == want && row(1) == want && row(3) == want, "{a} {b}");
+                assert!(row(2).iter().all(|v| *v == 0));
+            }
+            let a = a.min(900) as i32;
+            let mut out = vec![0; src.len()];
+            inverse_row(&src, &mut out, a);
+            for i in 0..src.len() {
+                let want = if i < 4 || i % 4 == 3 { src[i] } else {
+                    inverse(src[i - 4].into(), src[i].into(), a).clamp(0, 255) as u8
+                };
+                assert_eq!(out[i], want, "{a} {i}");
+            }
+        }
+        for px in 1..4 {
+            let mut want = src[..px * 4].to_vec();
+            let mut got = want.clone();
+            Native(340, 150).restore_fragment(&mut want, [0; 3]);
+            Native(340, 150).restore_rows(&mut got, px);
+            assert_eq!(got, want);
+        }
     }
 
     #[test]
