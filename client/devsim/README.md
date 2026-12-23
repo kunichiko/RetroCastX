@@ -9,6 +9,8 @@ cargo run --release -p retrocastx-devsim                      # GUI
 cargo run --release -p retrocastx-devsim -- --list            # 機種とモードの一覧
 cargo run --release -p retrocastx-devsim -- --headless \
     --input rgb15=x68000:0 --input video=composite:0 --cycle 8  # GUI なし(試験用)
+cargo run --release -p retrocastx-devsim -- --headless \
+    --input rgb15=x68000:0 --cycle 6 --cycle-modes 0,1  # 768x512 ⇔ 512x512 を往復
 ```
 
 Mac / Windows / Linux でビルドできる(Viewer と同じ eframe)。
@@ -20,6 +22,7 @@ Mac / Windows / Linux でビルドできる(Viewer と同じ eframe)。
 - **信号**(`src/machines.rs` `src/signal.rs`): 機種ごとのドットクロック・htotal・
   同期幅・有効映像の位置で1ラインを描く。コンポジット/S端子は 8fsc の CVBS 波形
   (同期チップ・カラーバースト・副搬送波)、コンポーネントは Y/Pb/Pr で出す
+  X68000 には映像出力の一次のなまり(時定数 28ns、孤立1ドットが白の 64%)を付ける
 - **TVP**: Viewer が CONFIG で書いた `pll_divide` と位相でサンプルする。pll_divide が
   合っていなければ絵が伸び縮みし、位相がドットの境目に掛かれば隣と混ざる。
   **Viewer の PLL・位相の自動調整が実機と同じ理屈で効く**

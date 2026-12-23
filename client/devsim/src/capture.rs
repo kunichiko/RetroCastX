@@ -73,13 +73,6 @@ pub struct Period {
     pub rows: Vec<CapLine>,
 }
 
-/// 機種ごとの「生の位相の符号」。X68000 は実機で field_invert=1 が正しかった
-/// (client/src/protocol.rs の CFG_KEY_FIELD_INVERT)ので、ダミーも同じにする。
-/// Viewer の設定が機種と合っていなければ織り込みが逆になる
-pub fn native_invert(machine_key: &str) -> bool {
-    machine_key == "x68000"
-}
-
 /// サンプルの作り置き。絵と設定が同じなら作り直さない
 #[derive(Default)]
 struct Cache {
@@ -115,7 +108,7 @@ impl Capture {
     /// 次の VSYNC 周期を作る。`pic_gen` は絵が変わるたびに変わる値(作り置きの鍵)
     #[allow(clippy::too_many_arguments)]
     pub fn next_period(
-        &mut self, src: &Source, native_inv: bool, pic: &Picture, pic_gen: u64, cfg: &CapCfg,
+        &mut self, src: &Source, pic: &Picture, pic_gen: u64, cfg: &CapCfg,
         noise: u8,
     ) -> Period {
         let t = &src.timing;
@@ -140,7 +133,9 @@ impl Capture {
         self.unit = self.unit.wrapping_add(1);
         let send = unit % (skip + 1) == 0;
 
-        let flip = native_inv ^ cfg.field_invert;
+        // 上下はゲートウェアが測って決めるので、機種によらず field_invert=0 で正しく組める
+        // (2026-12-05 から。それより前は X68000 だけ 1 が要った)
+        let flip = cfg.field_invert;
         let n = lines.saturating_sub(cfg.vbp).min(1024);
         let half = t.vtotal / 2;
         let mut rows = Vec::new();
@@ -359,7 +354,7 @@ mod tests {
         let ms = machines();
         let mc = ms.iter().find(|m| m.key == key).unwrap();
         let md = mc.modes.iter().find(|m| m.name == name).unwrap();
-        Source { kind: mc.kind, timing: md.timing.clone(), color_bits: md.color_bits, palette: md.palette }
+        Source { kind: mc.kind, timing: md.timing.clone(), color_bits: md.color_bits, palette: md.palette, lag_s: 0.0 }
     }
 
     fn pic(s: &Source, p: Pattern) -> Picture {
@@ -374,7 +369,7 @@ mod tests {
         let p = pic(&s, Pattern::White);
         let mut cap = Capture::default();
         let c = cfg(1104);
-        let per = cap.next_period(&s, false, &p, 1, &c, 0);
+        let per = cap.next_period(&s, &p, 1, &c, 0);
         assert_eq!(per.rows.len(), 568);
         assert!(per.rows.iter().all(|r| r.slot % 2 == 0));
         assert_eq!(per.rows[1].ts - per.rows[0].ts, 1104);
@@ -394,7 +389,7 @@ mod tests {
         }).collect();
         assert_eq!(lines, vec![(264, 724, 0), (988, 44, 1)]);
         // FIELD_ODD はプログレッシブで毎フレーム反転する
-        let per2 = cap.next_period(&s, false, &p, 1, &c, 0);
+        let per2 = cap.next_period(&s, &p, 1, &c, 0);
         assert_ne!(per.rows[0].field_odd, per2.rows[0].field_odd);
         assert_eq!(per2.rows[0].frame, per.rows[0].frame.wrapping_add(1));
     }
@@ -407,8 +402,8 @@ mod tests {
         let mut cap = Capture::default();
         let mut c = cfg(1820);
         c.pixfmt = proto::PIXFMT_YC8;
-        let a = cap.next_period(&s, false, &p, 1, &c, 0);
-        let b = cap.next_period(&s, false, &p, 1, &c, 0);
+        let a = cap.next_period(&s, &p, 1, &c, 0);
+        let b = cap.next_period(&s, &p, 1, &c, 0);
         assert_eq!((a.lines, b.lines, a.vtotal), (263, 262, 263));
         assert!(a.rows.iter().all(|r| r.slot % 2 == 0 && !r.field_odd));
         assert!(b.rows.iter().all(|r| r.slot % 2 == 1 && r.field_odd));
@@ -423,6 +418,34 @@ mod tests {
         assert_eq!(counts, vec![724, 724, 372]);
     }
 
+    /// X68000 のインターレースを、Viewer が書く設定(field_invert=0)のまま織り込むと
+    /// 元の絵の行の順になる。反転すると上下が入れ替わる
+    #[test]
+    fn x68000_interlace_weaves_in_order() {
+        let s = src("x68000", "512x512 15kHz インターレース");
+        let (w, h) = s.timing.picture_size();
+        let mut p = pic(&s, Pattern::Black);
+        for y in 0..h {
+            for x in 0..w {
+                p.rgb[(y * w + x) as usize] = [(y % 32 * 8) as u8; 3];
+            }
+        }
+        for invert in [false, true] {
+            let mut c = cfg(1216);
+            c.field_invert = invert;
+            let mut cap = Capture::default();
+            let mut woven = std::collections::BTreeMap::new();
+            for _ in 0..2 {
+                for r in cap.next_period(&s, &p, 1, &c, 0).rows {
+                    woven.insert(r.slot as u32, r.samples[600][1]);
+                }
+            }
+            let top = s.timing.vstart * 2;
+            let ordered = (0..h).all(|y| woven[&(top + y)] == (y % 32 * 8) as u8);
+            assert_eq!(ordered, !invert, "invert={invert}");
+        }
+    }
+
     /// VSYNC 1回にフィールド2枚: 後半は折り返して奇数スロット
     #[test]
     fn x68000_24k_field_pair_folds() {
@@ -432,7 +455,7 @@ mod tests {
         s.timing.vstart = 30;
         let p = pic(&s, Pattern::White);
         let mut cap = Capture::default();
-        let per = cap.next_period(&s, false, &p, 1, &cfg(1408), 0);
+        let per = cap.next_period(&s, &p, 1, &cfg(1408), 0);
         assert!(per.il_frame);
         assert_eq!(per.rows.len(), 931);
         assert_eq!(per.rows[465].slot, 1);
@@ -446,7 +469,7 @@ mod tests {
         let mut cap = Capture::default();
         let mut c = cfg(1216);
         c.frame_skip = 1;
-        let sent: Vec<bool> = (0..4).map(|_| !cap.next_period(&s, false, &p, 1, &c, 0).rows.is_empty()).collect();
+        let sent: Vec<bool> = (0..4).map(|_| !cap.next_period(&s, &p, 1, &c, 0).rows.is_empty()).collect();
         assert_eq!(sent, vec![true, false, true, false]);
     }
 
@@ -483,7 +506,7 @@ mod tests {
         let mut c = cfg(910);
         c.pixfmt = proto::PIXFMT_RGBI4;
         c.palette = crate::palette::Palette::Pc6001;
-        let per = cap.next_period(&s, false, &p, 1, &c, 0);
+        let per = cap.next_period(&s, &p, 1, &c, 0);
         let row = per.rows.iter().find(|r| r.samples.iter().any(|v| v[0] > 0)).unwrap();
         let mut seq = 0;
         let mut pk = Vec::new();

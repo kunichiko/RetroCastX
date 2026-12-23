@@ -36,7 +36,8 @@ pub struct Input {
 impl Input {
     pub fn source(&self) -> Source {
         Source { kind: self.kind, timing: self.mode.timing.clone(), color_bits: self.mode.color_bits,
-                 palette: self.mode.palette }
+                 palette: self.mode.palette,
+                 lag_s: crate::signal::lag_of(&self.machine_key) }
     }
 
     /// HSYNC/VSYNC が別線で来るか(D-SUB15 の RGB 機)。来ればボードが生のまま数える
