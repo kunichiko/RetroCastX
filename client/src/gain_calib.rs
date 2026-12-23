@@ -9,7 +9,6 @@ use std::{
 pub enum Method {
     #[default]
     Ramp,
-    Palette,
     Highlight,
     Coarse,
 }
@@ -45,7 +44,6 @@ impl Gains {
 #[derive(Clone, Copy)]
 pub struct Options {
     pub method: Method,
-    pub bits: u8,
     pub row: u8,
 }
 
@@ -53,7 +51,6 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             method: Method::Ramp,
-            bits: 4,
             row: 50,
         }
     }
@@ -220,11 +217,7 @@ impl Capture {
             return samples.ready();
         }
         self.frames
-            >= if self.options.method == Method::Palette {
-                60
-            } else {
-                9
-            }
+            >= 9
     }
 
     pub fn measure(&self) -> Result<[f64; 3], &'static str> {
@@ -233,13 +226,6 @@ impl Capture {
         }
         if self.options.method == Method::Ramp {
             return self.ramp_white();
-        }
-        if self.options.method == Method::Palette {
-            let mut top = [0.; 3];
-            for (c, h) in self.hist.iter().enumerate() {
-                top[c] = ladder_top(h, self.options.bits, self.mode.1 == p::PIXFMT_RGB555)?;
-            }
-            return Ok(top);
         }
         let peaks = self.hist.map(|h| percentile(&h, 0.999));
         if self.neutral < (self.samples / 1000).max(12) {
@@ -365,88 +351,6 @@ fn percentile(hist: &[u32; 256], q: f64) -> f64 {
     255.
 }
 
-// 等間隔のコードに乗るピークを探す。段数が足りず複数の白レベルが
-// 同程度に説明できる場合、暗い場面をフルスケールに引き伸ばさない。
-fn ladder_top(hist: &[u32; 256], bits: u8, quantized: bool) -> Result<f64, &'static str> {
-    let levels = 1usize << bits;
-    let total: u32 = hist.iter().sum();
-    let mut peaks = Vec::new();
-    for i in 0usize..256 {
-        let lo = i.saturating_sub(2usize);
-        let hi = (i + 2).min(255);
-        if hist[i] >= (total / 1000).max(4)
-            && (lo..=hi).all(|j| j == i || hist[j] < hist[i] || (j > i && hist[j] == hist[i]))
-        {
-            peaks.push(i as f64);
-        }
-    }
-    let fail = "指定した深度の階調を特定できません。色数の多い場面で再実行してください";
-    if peaks.len() < (levels * 3 / 4).max(5) || peaks.len() > levels + 2 {
-        return Err(fail);
-    }
-    // 5bit伝送で5bitの格子を当てはめると、ADCの量子化そのものが
-    // 全ピークを説明できる。未観測の白を外挿せず、上端付近まで観測できた場合に限る。
-    if quantized && bits == 5 {
-        let last = *peaks.last().unwrap();
-        return if peaks.len() >= 28 && last >= 230. && peaks[0] <= 16. {
-            Ok(last)
-        } else {
-            Err("RGB555では5bit階調と伝送の量子化を区別できません。RGB888で再実行してください")
-        };
-    }
-    let mut best = (f64::INFINITY, 0.);
-    let mut fits = Vec::new();
-    for top in 64..=255 {
-        let step = top as f64 / (levels - 1) as f64;
-        let mut codes = vec![false; levels];
-        let mut error = 0.;
-        for &peak in &peaks {
-            let code = (peak / step).round().clamp(0., (levels - 1) as f64) as usize;
-            let ideal = step * code as f64;
-            let predicted = if quantized {
-                let n = (ideal as u8) >> 3;
-                (n << 3 | n >> 2) as f64
-            } else {
-                ideal
-            };
-            error += (peak - predicted).powi(2);
-            codes[code] = true;
-        }
-        if codes.iter().filter(|x| **x).count() < levels * 3 / 4 {
-            continue;
-        }
-        let rms = (error / peaks.len() as f64).sqrt();
-        fits.push((rms, top));
-        if rms < best.0 {
-            best = (rms, top as f64);
-        }
-    }
-    let tolerance = (best.1 / (levels - 1) as f64 * 0.22).clamp(1.5, 5.);
-    if best.0 > tolerance
-        || fits
-            .iter()
-            .any(|&(err, top)| err <= best.0 + 0.6 && (top as f64 - best.1).abs() > 10.)
-    {
-        return Err(fail);
-    }
-    // ノイズの凸凹だけが格子状でも採用しない。画素自体がピークに集中すること。
-    let radius = if quantized {
-        1.
-    } else {
-        (best.1 / (levels - 1) as f64 * 0.18).clamp(1., 4.)
-    };
-    let supported: u64 = hist
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| peaks.iter().any(|v| (*i as f64 - *v).abs() <= radius))
-        .map(|(_, n)| u64::from(*n))
-        .sum();
-    if supported * 5 < u64::from(total) * 4 {
-        return Err(fail);
-    }
-    Ok(best.1.max(*peaks.last().unwrap()))
-}
-
 pub fn next(
     current: Gains,
     white: [f64; 3],
@@ -512,7 +416,8 @@ enum Action {
     Calibration,
     Sweep,
     Auto(Option<[usize; 2]>),
-    Motion,
+    /// 動く画面。true は白飛びを防ぐ、false は階調に合わせる
+    Motion(bool),
     White(Option<[usize; 2]>, bool),
     Estimate,
     Trial(Gains),
@@ -654,12 +559,12 @@ impl crate::Session {
             ui.radio_value(&mut sweep.protect, false, "階調に合わせる");
             ui.radio_value(&mut sweep.protect, true, "白飛びを防ぐ");
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("測り方");
+            ui.radio_value(&mut sweep.still, false, "動く画面");
+            ui.radio_value(&mut sweep.still, true, "静止画で精密に");
+        });
         if !sweep.protect {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("測り方");
-                ui.radio_value(&mut sweep.still, false, "動く画面");
-                ui.radio_value(&mut sweep.still, true, "静止画で精密に");
-            });
             if let Some(depth) = sweep.live.depth {
                 if sweep.still {
                     ui.label(format!("白と多くの色を含む静止画で、各色{}階調の山を黄色の点線に近づけます。", depth.max_code() + 1));
@@ -677,13 +582,16 @@ impl crate::Session {
             } else {
                 ui.label("ヒストグラムの上で階調深度を選んでください。不明な場合は「白飛びを防ぐ」を使えます。");
             }
+        } else if !sweep.still {
+            ui.label("ゲームのデモなどを流したまま観測し、最も明るかった白を基準にします。フルカラーなど、階調数を問わず使えます。");
+            ui.small("白い部分が映る場面を含めてください。白が一度も映らないと合わせられません。");
         } else {
             ui.label("フルカラーなど、階調数を問わず使えます。白い面を含む静止画で明部の色の差を確認します。");
         }
         if profile == Some("msx") && !sweep.protect {
             ui.small("MSX1など、等間隔の階調を持たない映像では「白飛びを防ぐ」を選んでください。");
         }
-        let motion = !sweep.protect && !sweep.still;
+        let motion = !sweep.still;
         // 動く画面では同じ位置に白が留まらないので、ルーペのAは使わない
         let marker = self.loupe.white_point().ok().filter(|_| !motion);
         if marker.is_none() {
@@ -715,10 +623,10 @@ impl crate::Session {
             ui.small("白の目標は250～253です。明部の差を残すため、さらに抑えることがあります。");
         }
         let ready = sweep.protect || sweep.live.depth.is_some();
-        let action = if sweep.protect {
+        let action = if motion {
+            Action::Motion(sweep.protect)
+        } else if sweep.protect {
             Action::White(point, !full)
-        } else if motion {
-            Action::Motion
         } else {
             Action::Auto(point)
         };
@@ -730,7 +638,7 @@ impl crate::Session {
         }
         ui.small("調整後はスライダーで微調整し、「採用して保存」で確定できます。");
         ui.collapsing(
-            "その他の調整方法（テストパターン・動画など）",
+            "その他の調整方法（テストパターンなど）",
             |ui| self.calibration_ui(ui),
         );
     }
@@ -1044,7 +952,7 @@ impl crate::Session {
         ui.add_enabled_ui(self.gain_run.is_none(), |ui| {
             let options = &mut self.gain_options;
             ui.horizontal_wrapped(|ui| {
-                for (method, label) in [(Method::Ramp,"グレー階段"), (Method::Palette,"動画から推定"),
+                for (method, label) in [(Method::Ramp,"グレー階段"),
                     (Method::Highlight,"白のピークを約247に調整"), (Method::Coarse,"白画面・粗ゲイン")] {
                     ui.selectable_value(&mut options.method, method, label);
                 }
@@ -1053,12 +961,6 @@ impl crate::Session {
                 Method::Ramp => {
                     ui.label("横に黒から白まで等間隔で並ぶグレー階段を表示し、その帯を通る測定行を指定してください。");
                     ui.add(egui::Slider::new(&mut options.row, 0..=100).text("受信ライン位置 (%)"));
-                }
-                Method::Palette => {
-                    ui.label("各色の階調が多く出る場面を流してください。約60フレームずつ観測します。5bit推定はRGB888を推奨。");
-                    ui.horizontal(|ui| {
-                        for bits in [3,4,5] { ui.selectable_value(&mut options.bits, bits, format!("{bits} bit/色")); }
-                    });
                 }
                 Method::Highlight => { ui.label("白のある画面を維持してください。各色の白に余裕を残します。RGB888伝送を推奨。"); }
                 Method::Coarse => { ui.label("白一色を表示してください。プロファイル既定の粗ゲインから開始し、細ゲインは現在値を使います。"); }
@@ -1077,7 +979,7 @@ impl crate::Session {
             .motion
             .as_ref()
             .filter(|_| run.restoring.is_none())
-            .map(|s| crate::gain_hist::motion::Stats::new(s.depth));
+            .map(|s| s.stats());
         capture.histogram = (run.uses_histogram() && capture.motion.is_none()).then(|| {
             let mut m = crate::gain_hist::Measurement::default();
             m.calibration = run.auto.is_some() || run.white.is_some();
@@ -1126,9 +1028,10 @@ impl crate::Session {
             _ => None,
         };
         let motion = match action {
-            Action::Motion => {
+            Action::Motion(true) => Some(crate::gain_hist::motion::Search::highlight()),
+            Action::Motion(false) => {
                 let depth = self.gain_sweep.live.depth.ok_or("階調ガイドで階調深度を選択してください")?;
-                Some(crate::gain_hist::motion::Search::new(depth))
+                Some(crate::gain_hist::motion::Search::ladder(depth))
             }
             _ => None,
         };
@@ -1632,7 +1535,7 @@ impl crate::Session {
 mod tests {
     use super::*;
 
-    fn sample(method: Method, bits: u8, format: u8, pixels: &[[u8; 3]]) -> Capture {
+    fn sample(method: Method, format: u8, pixels: &[[u8; 3]]) -> Capture {
         let now = Instant::now();
         let mode = p::Mode {
             mode_id: 1,
@@ -1660,7 +1563,6 @@ mod tests {
             &mode,
             Options {
                 method,
-                bits,
                 row: 50,
             },
             gains,
@@ -1705,27 +1607,6 @@ mod tests {
     }
 
     #[test]
-    fn all_palette_depths_fit_and_sparse_scenes_fail() {
-        for bits in [3, 4, 5] {
-            for fmt in [p::PIXFMT_RGB888, p::PIXFMT_RGB555] {
-                let n = 1usize << bits;
-                let pixels: Vec<_> = (0..n * 16)
-                    .map(|x| [((x / 16) * 240 / (n - 1)) as u8; 3])
-                    .collect();
-                let top = sample(Method::Palette, bits, fmt, &pixels)
-                    .measure()
-                    .unwrap();
-                assert!((top[0] - 240.).abs() < 12., "{bits} {fmt} {top:?}");
-            }
-        }
-        assert!(
-            sample(Method::Palette, 5, p::PIXFMT_RGB888, &[[245; 3]; 256])
-                .measure()
-                .is_err()
-        );
-    }
-
-    #[test]
     fn ramp_uses_inner_steps_and_handles_black_margins() {
         for reverse in [false, true] {
             let mut pixels = Vec::new();
@@ -1735,13 +1616,13 @@ mod tests {
             if reverse {
                 pixels.reverse();
             }
-            let measured = sample(Method::Ramp, 4, p::PIXFMT_RGB888, &pixels)
+            let measured = sample(Method::Ramp, p::PIXFMT_RGB888, &pixels)
                 .measure()
                 .unwrap();
             assert!((224. - measured[0]).abs() < 1.);
         }
         assert!(
-            sample(Method::Ramp, 4, p::PIXFMT_RGB555, &[[255; 3]; 256])
+            sample(Method::Ramp, p::PIXFMT_RGB555, &[[255; 3]; 256])
                 .measure()
                 .is_err()
         );
@@ -1751,19 +1632,19 @@ mod tests {
     fn white_modes_require_reference_and_coarse_keeps_fine() {
         let mut scene = vec![[32, 0, 80]; 240];
         scene.extend([[248; 3]; 16]);
-        let h = sample(Method::Highlight, 0, p::PIXFMT_RGB888, &scene);
+        let h = sample(Method::Highlight, p::PIXFMT_RGB888, &scene);
         assert_eq!(h.measure().unwrap(), [248.; 3]);
         assert!(
-            sample(Method::Coarse, 0, p::PIXFMT_RGB888, &scene)
+            sample(Method::Coarse, p::PIXFMT_RGB888, &scene)
                 .measure()
                 .is_err()
         );
         assert!(
-            sample(Method::Highlight, 0, p::PIXFMT_RGB888, &[[250, 0, 0]; 256])
+            sample(Method::Highlight, p::PIXFMT_RGB888, &[[250, 0, 0]; 256])
                 .measure()
                 .is_err()
         );
-        let white = sample(Method::Coarse, 0, p::PIXFMT_RGB888, &[[255; 3]; 256])
+        let white = sample(Method::Coarse, p::PIXFMT_RGB888, &[[255; 3]; 256])
             .measure()
             .unwrap();
         let gains = Gains {
@@ -2014,7 +1895,6 @@ mod tests {
         let present = |session: &mut crate::Session, v| {
             *session.shared.gain_capture.lock().unwrap() = Some(sample(
                 Method::Highlight,
-                0,
                 p::PIXFMT_RGB888,
                 &[[v; 3]; 256],
             ));
@@ -2055,7 +1935,6 @@ mod tests {
     fn bright_and_dim_inputs_converge_in_both_transports() {
         for method in [
             Method::Ramp,
-            Method::Palette,
             Method::Highlight,
             Method::Coarse,
         ] {
@@ -2097,7 +1976,7 @@ mod tests {
         let play = |colors: usize| {
             let (mut session, ctx) = live_session();
             session.gain_sweep.live.depth = Some(crate::gain_hist::Depth::Four);
-            session.begin_gain(Action::Motion).unwrap();
+            session.begin_gain(Action::Motion(false)).unwrap();
             let mut now = Instant::now();
             for frame in 0..60 * 200u32 {
                 let Some(run) = session.gain_run.as_ref() else { break };

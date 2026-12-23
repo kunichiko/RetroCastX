@@ -8,6 +8,9 @@ use super::{Bins, Depth, Gains};
 use crate::protocol as p;
 use std::time::{Duration, Instant};
 
+mod highlight;
+use highlight::{Highlight, Joint};
+
 /// 1つのゲインで観測を続ける上限
 pub const LIMIT: Duration = Duration::from_secs(45);
 /// 確定までに最低限観測する時間
@@ -26,17 +29,19 @@ const NAMES: [&str; 3] = ["R", "G", "B"];
 pub struct Stats {
     tolerance: u8,
     pub bins: Bins,
+    joint: Option<Joint>,
     first: Option<Instant>,
     latest: Option<Instant>,
     evaluated: Duration,
 }
 
 impl Stats {
-    pub fn new(depth: Depth) -> Self {
+    fn new(depth: Option<Depth>) -> Self {
         Self {
             // 隣り合う段を平坦とみなすと、平均が段の中間に落ちる
-            tolerance: if depth == Depth::Six { 2 } else { 3 },
+            tolerance: if depth == Some(Depth::Six) { 2 } else { 3 },
             bins: [[0; 256]; 3],
+            joint: depth.is_none().then(Joint::default),
             first: None,
             latest: None,
             evaluated: Duration::ZERO,
@@ -61,10 +66,15 @@ impl Stats {
             if !flat {
                 continue;
             }
-            for (c, h) in self.bins.iter_mut().enumerate() {
+            let mean: [usize; 3] = std::array::from_fn(|c| {
                 let sum = u16::from(px[c]) + u16::from(px[c + 3]) + u16::from(px[c + 6]);
-                let bin = &mut h[usize::from((sum + 1) / 3)];
-                *bin = bin.saturating_add(1);
+                usize::from((sum + 1) / 3)
+            });
+            for (h, v) in self.bins.iter_mut().zip(mean) {
+                h[v] = h[v].saturating_add(1);
+            }
+            if let Some(joint) = &mut self.joint {
+                joint.add(mean);
             }
         }
     }
@@ -80,12 +90,13 @@ impl Stats {
             return None;
         }
         self.evaluated = elapsed;
-        Some(Snapshot { bins: self.bins, elapsed })
+        Some(Snapshot { bins: self.bins, joint: self.joint.clone(), elapsed })
     }
 }
 
 pub struct Snapshot {
     pub bins: Bins,
+    joint: Option<Joint>,
     pub elapsed: Duration,
 }
 
@@ -93,8 +104,8 @@ fn floor(h: &[u32; 256]) -> u64 {
     (h.iter().map(|&n| u64::from(n)).sum::<u64>() / 10_000).max(60)
 }
 
-fn clipped(h: &[u32; 256]) -> bool {
-    h[CLIPPED..].iter().map(|&n| u64::from(n)).sum::<u64>() >= floor(h)
+fn clipped(h: &[u32; 256], ceiling: usize) -> bool {
+    h[ceiling..].iter().map(|&n| u64::from(n)).sum::<u64>() >= floor(h)
 }
 
 /// 分布の山の中心。面積の大小によらず1山を1つに数える。
@@ -223,14 +234,14 @@ fn nominal(g: Gains, c: usize) -> f64 {
     f64::from(super::product(g, c)) / 2560.
 }
 
-/// 総合ゲインを `target` 倍にする。粗ゲインは届く範囲で最大にし、残りを細で埋める。
+/// 総合ゲインを `target` 倍にする。粗ゲインは `limit` 以下の届く範囲で最大にし、残りを細で埋める。
 /// `keep` のときは粗を動かさず、公称値と実際の倍率の差を細だけで詰める。
-fn aim(g: &mut Gains, c: usize, target: f64, keep: bool) -> bool {
+fn aim(g: &mut Gains, c: usize, target: f64, keep: bool, limit: u8) -> bool {
     let fine = |n: u8| ((target / (0.5 + f64::from(n) / 10.) - 1.) * 256.).round();
     let n = if keep && (0. ..=255.).contains(&fine(g.coarse[c])) {
         g.coarse[c]
     } else {
-        match (0..=15).rev().find(|&n| (0. ..=255.).contains(&fine(n))) {
+        match (0..=limit).rev().find(|&n| (0. ..=255.).contains(&fine(n))) {
             Some(n) => n,
             None => return false,
         }
@@ -258,8 +269,43 @@ pub enum Step {
     Fail(String),
 }
 
-pub struct Search {
-    pub depth: Depth,
+/// 何を手がかりに合わせるか
+pub enum Search {
+    /// 等間隔の階調の並び
+    Ladder(Ladder),
+    /// 最も明るい白
+    Highlight(Box<Highlight>),
+}
+
+impl Search {
+    pub fn ladder(depth: Depth) -> Self {
+        Self::Ladder(Ladder::new(depth))
+    }
+    pub fn highlight() -> Self {
+        Self::Highlight(Box::new(Highlight::new()))
+    }
+    pub fn stats(&self) -> Stats {
+        Stats::new(match self {
+            Self::Ladder(s) => Some(s.depth),
+            Self::Highlight(_) => None,
+        })
+    }
+    pub fn preview(&self) -> bool {
+        match self {
+            Self::Ladder(s) => s.preview(),
+            Self::Highlight(s) => s.preview(),
+        }
+    }
+    pub fn step(&mut self, g: &mut Gains, s: &Snapshot) -> Step {
+        match self {
+            Self::Ladder(l) => l.step(g, s),
+            Self::Highlight(h) => h.step(g, s),
+        }
+    }
+}
+
+pub struct Ladder {
+    depth: Depth,
     phase: Phase,
     last: [usize; 3],
     /// 推定値と、それが続き始めた時刻
@@ -269,8 +315,8 @@ pub struct Search {
     corrections: u8,
 }
 
-impl Search {
-    pub fn new(depth: Depth) -> Self {
+impl Ladder {
+    fn new(depth: Depth) -> Self {
         Self {
             depth,
             phase: Phase::Observe,
@@ -282,7 +328,7 @@ impl Search {
         }
     }
 
-    pub fn preview(&self) -> bool {
+    fn preview(&self) -> bool {
         self.phase == Phase::Preview
     }
 
@@ -312,10 +358,10 @@ impl Search {
         r
     }
 
-    pub fn step(&mut self, g: &mut Gains, s: &Snapshot) -> Step {
+    fn step(&mut self, g: &mut Gains, s: &Snapshot) -> Step {
         // 飽和した段は数えられない。観測中は白が収まるまで先に下げる。
         if self.phase == Phase::Observe {
-            let over: Vec<_> = (0..3).filter(|&c| clipped(&s.bins[c])).collect();
+            let over: Vec<_> = (0..3).filter(|&c| clipped(&s.bins[c], CLIPPED)).collect();
             if !over.is_empty() {
                 if self.changes >= 10 {
                     return Step::Fail("明るさの変化が大きく、観測するゲインを決められません".into());
@@ -324,7 +370,7 @@ impl Search {
                 let factor = if self.depth == Depth::Six { 0.87 } else { 0.78 };
                 for c in over {
                     let target = (nominal(*g, c) * factor).max(0.5);
-                    if !aim(g, c, target, false) {
+                    if !aim(g, c, target, false, 15) {
                         return Step::Fail(format!("{}が最小のゲインでも飽和しています", NAMES[c]));
                     }
                 }
@@ -376,7 +422,7 @@ impl Search {
                     if estimate[c].is_err() && !self.raised[c] && (12. ..150.).contains(&top) {
                         self.raised[c] = true;
                         let target = (nominal(*g, c) * 200. / top).min(2.5);
-                        changed |= aim(g, c, target, false);
+                        changed |= aim(g, c, target, false, 15);
                     }
                 }
                 if changed {
@@ -419,7 +465,7 @@ impl Search {
                 continue;
             }
             let target = nominal(*g, c) * (white - s.black) / (s.white - s.black);
-            if !aim(g, c, target, verify) && !(0.5..=4.).contains(&target) {
+            if !aim(g, c, target, verify, 15) && !(0.5..=4.).contains(&target) {
                 return Step::Fail(format!("{}がゲインの調整範囲で目標に届きません", NAMES[c]));
             }
         }
@@ -441,22 +487,31 @@ mod tests {
     use super::*;
 
     /// 毎フレーム位置が動き、30フレームごとに配色も変わる映像
-    pub(super) struct Game {
+    pub struct Game {
         seed: u64,
         levels: usize,
-        limit: usize,
+        pub limit: usize,
         /// 粗ゲイン0・細ゲイン0から見た、白の入力振幅(総合1倍での受信値)
-        amplitude: [f64; 3],
+        pub amplitude: [f64; 3],
         black: f64,
-        noise: f64,
-        colors: usize,
+        pub noise: f64,
+        pub colors: usize,
         mixed: f64,
+        /// この数の場面ごとに白を出す
+        pub white_every: Option<usize>,
+        /// このフレームから後は白を出さない
+        pub white_until: Option<u16>,
+        /// 白の代わりに赤・緑・青を別々に最大にする
+        pub primaries: bool,
+        pub gamma: f64,
+        /// 粗ゲインを掛けた後の上限(これを超えた明部は詰まる)
+        pub cap: f64,
         frame: u16,
         palette: Vec<[f64; 3]>,
     }
 
     impl Game {
-        fn new(levels: usize, seed: u64) -> Self {
+        pub fn new(levels: usize, seed: u64) -> Self {
             Self {
                 seed: seed * 7919 + 1,
                 levels,
@@ -466,6 +521,11 @@ mod tests {
                 noise: 1.,
                 colors: 24,
                 mixed: 0.,
+                white_every: None,
+                white_until: None,
+                primaries: false,
+                gamma: 1.,
+                cap: f64::INFINITY,
                 frame: 0,
                 palette: vec![],
             }
@@ -481,9 +541,21 @@ mod tests {
             if self.frame % 30 == 0 {
                 let limit = (self.limit + 1) as f64;
                 self.palette = (0..self.colors)
-                    .map(|_| [0; 3].map(|_| (self.random() * limit).floor() / last))
+                    .map(|_| [0; 3].map(|_| ((self.random() * limit).floor() / last).powf(self.gamma)))
                     .collect();
                 self.palette[0] = [0.; 3];
+                if self.white_every.is_some_and(|n| usize::from(self.frame / 30) % n == n - 1)
+                    && self.white_until.is_none_or(|end| self.frame < end)
+                {
+                    if self.primaries {
+                        for c in 0..3 {
+                            self.palette[c + 1] = [0.; 3];
+                            self.palette[c + 1][c] = 1.;
+                        }
+                    } else {
+                        self.palette[1] = [1.; 3];
+                    }
+                }
             }
             self.frame += 1;
             // 粗ゲインの実際の倍率は公称より少し大きいことにする
@@ -505,7 +577,9 @@ mod tests {
                             for c in 0..3 {
                                 let noise: f64 = (0..6).map(|_| self.random() - 0.5).sum::<f64>()
                                     * std::f64::consts::SQRT_2 * self.noise;
-                                let v = color[c] * gain[c] + self.black + noise;
+                                let fine = 1. + f64::from(g.fine[c]) / 256.;
+                                let signal = (color[c] * gain[c] / fine).min(self.cap) * fine;
+                                let v = signal + self.black + noise;
                                 line.push(v.round().clamp(0., 255.) as u8);
                             }
                         }
@@ -528,17 +602,22 @@ mod tests {
             }
         }
         /// 合わせた後の、実際の白の受信値
-        fn white(&self, g: Gains) -> [f64; 3] {
+        pub fn white(&self, g: Gains) -> [f64; 3] {
             [0, 1, 2].map(|c| {
                 nominal(g, c) * (1. + 0.01 * f64::from(g.coarse[c]) / 5.) * self.amplitude[c] + self.black
             })
         }
         fn run(&mut self, depth: Depth) -> Result<Gains, String> {
+            self.play(Search::ladder(depth))
+        }
+        pub fn play(&mut self, search: Search) -> Result<Gains, String> {
+            self.play_message(search).map(|r| r.0)
+        }
+        pub fn play_message(&mut self, mut search: Search) -> Result<(Gains, String), String> {
             let mut g = Gains { coarse: [7; 3], fine: [64, 61, 57] };
-            let mut search = Search::new(depth);
             let mut now = Instant::now();
             loop {
-                let mut stats = Stats::new(depth);
+                let mut stats = search.stats();
                 loop {
                     self.feed(&mut stats, g, now);
                     now += Duration::from_micros(16_667);
@@ -546,7 +625,7 @@ mod tests {
                     match search.step(&mut g, &s) {
                         Step::Wait(_) => {}
                         Step::Change(_) => break,
-                        Step::Done(_) => return Ok(g),
+                        Step::Done(message) => return Ok((g, message)),
                         Step::Fail(reason) => return Err(reason),
                     }
                 }
@@ -649,7 +728,7 @@ mod tests {
         for (blue, ok) in [([70, 140, 210], true), ([40, 80, 120], false)] {
             let bins = stats(blue);
             let found = [0, 1, 2].map(|c| peaks(&bins[c], Depth::Three));
-            let r = Search::new(Depth::Three).estimate(g, &found);
+            let r = Ladder::new(Depth::Three).estimate(g, &found);
             assert!(r[0].is_ok() && r[1].is_ok());
             assert_eq!(r[2].is_ok(), ok, "{blue:?} {:?}", r[2]);
         }
@@ -658,10 +737,10 @@ mod tests {
     #[test]
     fn aim_uses_the_largest_coarse_gain() {
         let mut g = Gains::default();
-        assert!(aim(&mut g, 0, 1.36, false));
+        assert!(aim(&mut g, 0, 1.36, false, 15));
         assert_eq!((g.coarse[0], g.fine[0]), (8, 12));
-        assert!(aim(&mut g, 0, 1.29, true));
+        assert!(aim(&mut g, 0, 1.29, true, 15));
         assert_eq!((g.coarse[0], g.fine[0]), (7, 19));
-        assert!(!aim(&mut g, 0, 0.4, false));
+        assert!(!aim(&mut g, 0, 0.4, false, 15));
     }
 }
