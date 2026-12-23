@@ -208,7 +208,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p>つなげる信号は次のとおりです。機種ごとのつなぎ方は<a href="#connection-table">接続早見表</a>にあります。</p>
 <ul>
   <li><b>入力1</b>: コンポジット、S端子、コンポーネント(家庭用ゲーム機など)</li>
-  <li><b>入力2</b>: RGB21ピン(複合同期のアナログRGB。MSX、ゲーム機の RGB 出力など)</li>
+  <li><b>入力2</b>: RGB21ピン(複合同期のアナログRGB。MSX、ゲーム機の RGB 出力など)。<a href="#rgb21-cable">同梱の変換ケーブル</a>でつなぎます</li>
   <li><b>入力3</b>: RGB15ピン(X68000、PC-98、VGA 互換機など)</li>
   <li><b>入力4</b>: デジタルRGB(自作ケーブルでつなぐ)</li>
 </ul>
@@ -246,10 +246,12 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td class="num">5</td><td>入力1 RCA 赤(本体の表記は「Pr」)</td><td>コンポーネントの赤(Pr)。音声の赤(1)と間違えないようにしてください</td></tr>
   <tr><td class="num">6</td><td>入力1 ミニDIN4(本体の表記は「S」)</td><td>S端子</td></tr>
   <tr><td class="num">7</td><td>入力3 RGB 15ピン(D-SUB15、本体の表記は「X68000 / PC-9801」)</td><td>HSYNC / VSYNC が別々のアナログRGB、TTL の複合同期。音声も同じケーブルで</td></tr>
-  <tr><td class="num">8</td><td>入力2 RGB 21ピン(ミニDIN8、本体の表記は「MSX」)</td><td>複合同期(CSYNC)のアナログRGB</td></tr>
+  <tr><td class="num">8</td><td>入力2 RGB 21ピン(ミニDIN8、本体の表記は「MSX」)</td><td>RGB21ピンの機器(複合同期のアナログRGB)。<b>同梱の変換ケーブルでつなぎます</b>(表の下の写真)</td></tr>
   <tr><td class="num">9</td><td>S/PDIF(光)</td><td>デジタル音声の入力(光ケーブル、TOSLINK)</td></tr>
   <tr><td class="num">10</td><td>USB-C</td><td>電源の入力。ゲートウェアの書き換え(<a href="#firmware">ゲートウェアを更新する</a>)にも使います</td></tr>
 </table></div>
+<p id="rgb21-cable"><b>RGB21ピンの機器は、同梱の変換ケーブルで入力2 につなぎます。</b>本体の端子はミニDIN 8ピンなので、変換ケーブルのミニDIN 側を入力2(写真の 8)に挿し、反対側の RGB21ピン(メス)に、機器から来る RGB21ピンのケーブルを挿します。</p>
+<figure><img src="img/parts-rgb21-cable.jpg" alt="本体の入力2 に、同梱の変換ケーブルを挿したところ。ケーブルの先に RGB21ピンのメスのコネクタが付いている" width="1280" height="960" loading="lazy"><figcaption>同梱の変換ケーブルを入力2 につないだところ。手前が RGB21ピン(メス)のコネクタ</figcaption></figure>
 <figure><img src="img/parts-lan-side.jpg" alt="LAN 端子側に番号を振った写真。右寄りに LAN 端子が2つ並び、左が 11 LAN1、右が 12 LAN0。左下の角に 13 状態 LED" width="1280" height="616" loading="lazy"><figcaption>LAN 端子側(RCA 端子が上になるように置いたところ)。番号は下の表と対応</figcaption></figure>
 <div class="table-wrap"><table>
   <thead><tr><th class="num">番号</th><th>端子・部品</th><th>つなぐもの・内容</th></tr></thead>
@@ -346,9 +348,9 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td>PlayStation / PS2</td><td>コンポジット</td><td>RCA(黄)</td><td class="num">1</td><td>PS2 で確認済み</td></tr>
   <tr><td>PlayStation / PS2</td><td>S端子</td><td>ミニDIN4</td><td class="num">1</td><td>PS2 で確認済み。コンポジットよりくっきり映ります</td></tr>
   <tr><td>PS2</td><td>コンポーネント</td><td>RCA(黄・青・赤)</td><td class="num">1</td><td>PS2 で確認済み。緑(Y)のプラグは黄の端子に挿します。480i / 480p まで</td></tr>
-  <tr><td>PlayStation / PS2</td><td>RGB21</td><td>ミニDIN8</td><td class="num">2</td><td>RGB21 → ミニDIN8 変換を使います</td></tr>
+  <tr><td>PlayStation / PS2</td><td>RGB21</td><td>ミニDIN8</td><td class="num">2</td><td><a href="#rgb21-cable">同梱の変換ケーブル</a>を使います</td></tr>
   <tr><td>その他(スーパーファミコン、セガサターンなど)</td><td>コンポジット / S端子</td><td>RCA(黄) / ミニDIN4</td><td class="num">1</td><td></td></tr>
-  <tr><td>その他(スーパーファミコン、セガサターンなど)</td><td>RGB21</td><td>ミニDIN8</td><td class="num">2</td><td>RGB21 → ミニDIN8 変換を使います</td></tr>
+  <tr><td>その他(スーパーファミコン、セガサターンなど)</td><td>RGB21</td><td>ミニDIN8</td><td class="num">2</td><td><a href="#rgb21-cable">同梱の変換ケーブル</a>を使います</td></tr>
   <tr class="group"><td colspan="5">パソコン(アナログRGB)</td></tr>
   <tr><td>MSX</td><td>RGB21 / 8ピンDIN</td><td>ミニDIN8</td><td class="num">2</td><td>MSX turboR(8ピンDIN → ミニDIN8 の自作ケーブル)で確認済み</td></tr>
   <tr><td>X68000</td><td>RGB15</td><td>D-SUB15</td><td class="num">3</td><td>確認済み。音声も同じケーブルで入ります</td></tr>
