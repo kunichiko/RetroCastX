@@ -2475,7 +2475,7 @@ impl Session {
                 // 機種のドット数の推定は、割った幅と食い違うときだけ添える
                 let est = self.shown_size_est().and_then(|(.., e)| e);
                 match est {
-                    Some(e) if (e as f32 - wd).abs() >= 1.0 => format!("{ws}×{h}{i} (推定{e})"),
+                    Some(e) if (e as f32 - wd).abs() >= 1.0 => format!("{ws}×{h}{i} ({})", self.dots_note(e)),
                     _ => format!("{ws}×{h}{i}"),
                 }
             }
@@ -5045,7 +5045,8 @@ impl Session {
     ///   モード(MODE の id・htotal・vtotal・インターレース)が変わったら忘れる。
     ///   htotal を含めるのは、幅がサンプル数なので pll_divide を変えると(簡易
     ///   スキャンの途中など)同じ絵でも値が変わるから
-    /// パネルに出す解像度の文字列。「1024×240 (推定512)」の形。
+    /// パネルに出す解像度の文字列。「1024×240 (推定512)」、画素からモードを
+    /// 見分けている機種では「1140×243 (256ドットモード)」の形。
     ///
     /// ★**主は実際に送っているサンプル数。** 機種のドット数で出すと、過剰サンプルの
     ///   機種(X68000 の 15kHz は 608×2)と 1:1 の機種とで数字の意味が変わり、
@@ -5055,9 +5056,20 @@ impl Session {
         let (w, h, il, est) = self.shown_size_est()?;
         let i = if il { "i" } else { "" };
         Some(match est {
-            Some(e) if e != w => format!("{w}×{h}{i} (推定{e})"),
+            Some(e) if e != w => format!("{w}×{h}{i} ({})", self.dots_note(e)),
             _ => format!("{w}×{h}{i}"),
         })
+    }
+
+    /// 解像度に添えるドット数の書き方。測った幅を割った値は「推定」。画素からモードを
+    /// 見分けたときは「256ドットモード」と書く。主の数字は周辺色を含み、モードのドット数は
+    /// 含まないので、「1140×243 (推定256)」では 1140 が 256 に当たると読めた(2026-12-23)
+    fn dots_note(&self, dots: u32) -> String {
+        if self.oversamples_now() == [2, 4] {
+            format!("{dots}ドットモード")
+        } else {
+            format!("推定{dots}")
+        }
     }
 
     /// (送っている幅[サンプル]。512 ドットに復元中はドット, 高さ[ライン], インターレースか, 機種のドット数の推定)
@@ -9184,6 +9196,11 @@ mod tests {
             for (step, want) in [(None, None), (Some(2), Some(512)), (Some(4), Some(256))] {
                 s.dot_width.step = step;
                 assert_eq!(s.shown_size_est().unwrap().3, want, "{w} {step:?}");
+                let label = s.shown_size_label().unwrap();
+                match want {
+                    Some(d) => assert_eq!(label, format!("{w}×191 ({d}ドットモード)")),
+                    None => assert_eq!(label, format!("{w}×191")),
+                }
             }
         }
     }

@@ -390,7 +390,12 @@ impl Session {
                     ui.allocate_ui_with_layout(egui::vec2(left_w, 0.0),
                                                egui::Layout::top_down(egui::Align::Min), |ui| {
                         let ink = egui::Color32::from_rgb(0xB8, 0xC4, 0xC3);
-                        ui.add(egui::Label::new(egui::RichText::new(line2).monospace().size(12.0)
+                        // 「1140×486i (512ドットモード)」は 12pt だと入り切らないことがある。
+                        // 末尾が「…」になるより、入る大きさまで縮める
+                        let full = ui.fonts_mut(|f| f.layout_no_wrap(line2.clone(),
+                            egui::FontId::monospace(12.0), ink)).size().x;
+                        let size = (12.0 * (left_w - 1.0) / full.max(1.0)).clamp(9.0, 12.0);
+                        ui.add(egui::Label::new(egui::RichText::new(line2).monospace().size(size)
                             .color(ink)).truncate());
                         if let Some(l3) = line3 {
                             ui.add(egui::Label::new(egui::RichText::new(l3).monospace().size(12.0)
