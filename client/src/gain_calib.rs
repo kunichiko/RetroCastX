@@ -77,6 +77,7 @@ pub struct Capture {
     columns: Vec<[u64; 4]>,
     points: Option<crate::white_gain::Samples>,
     histogram: Option<crate::gain_hist::Measurement>,
+    motion: Option<crate::gain_hist::motion::Stats>,
 }
 
 impl Capture {
@@ -99,6 +100,7 @@ impl Capture {
             white_pixels: [[0; 256]; 3],
             points: None,
             histogram: None,
+            motion: None,
             columns: if options.method == Method::Ramp {
                 vec![[0; 4]; mode.htotal.max(mode.hactive) as usize]
             } else {
@@ -128,6 +130,10 @@ impl Capture {
             || self.ready()
             || (line.mode_id, line.pixfmt) != self.mode
         {
+            return;
+        }
+        if let Some(motion) = &mut self.motion {
+            motion.feed(line, at);
             return;
         }
         if let Some(hist) = &mut self.histogram {
@@ -199,6 +205,10 @@ impl Capture {
     }
 
     pub fn ready(&self) -> bool {
+        // 動く画面の観測は終わりを決めず、tick_motion が途中の分布を見て判断する
+        if self.motion.is_some() {
+            return false;
+        }
         if let Some(hist) = &self.histogram {
             return hist.ready()
                 && self
@@ -502,6 +512,7 @@ enum Action {
     Calibration,
     Sweep,
     Auto(Option<[usize; 2]>),
+    Motion,
     White(Option<[usize; 2]>, bool),
     Estimate,
     Trial(Gains),
@@ -523,6 +534,8 @@ pub struct Run {
     pub stable: bool,
     white: Option<crate::white_gain::Search>,
     auto: Option<crate::gain_hist::auto::Search>,
+    motion: Option<crate::gain_hist::motion::Search>,
+    motion_before: Option<(Gains, crate::gain_hist::Bins)>,
     reading_initial: bool,
     sweep: bool,
     pub deadline: Instant,
@@ -531,7 +544,10 @@ pub struct Run {
 
 impl Run {
     fn uses_histogram(&self) -> bool {
-        self.manual.is_some() || self.auto.is_some() || self.white.is_some() || self.sweep
+        self.manual.is_some()
+            || self.motion.is_some()
+            || self.auto.is_some()
+            || self.white.is_some() || self.sweep
     }
     pub(crate) fn preview(&self) -> bool {
         if self.restoring.is_some() {
@@ -542,10 +558,13 @@ impl Run {
         }
         self.white.as_ref().is_some_and(|s| s.preview())
             || self.auto.as_ref().is_some_and(|s| s.preview())
+            || self.motion.as_ref().is_some_and(|s| s.preview())
     }
 }
 
 pub const TIMEOUT: Duration = Duration::from_secs(16);
+// 観測の打ち切りは motion::LIMIT が先に働く。ここは映像や設定応答が途絶えたとき用。
+const MOTION_TIMEOUT: Duration = Duration::from_secs(60);
 
 use crate::gain_hist::Destination;
 
@@ -636,8 +655,17 @@ impl crate::Session {
             ui.radio_value(&mut sweep.protect, true, "白飛びを防ぐ");
         });
         if !sweep.protect {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("測り方");
+                ui.radio_value(&mut sweep.still, false, "動く画面");
+                ui.radio_value(&mut sweep.still, true, "静止画で精密に");
+            });
             if let Some(depth) = sweep.live.depth {
-                ui.label(format!("白と多くの色を含む静止画で、各色{}階調の山を黄色の点線に近づけます。", depth.max_code() + 1));
+                if sweep.still {
+                    ui.label(format!("白と多くの色を含む静止画で、各色{}階調の山を黄色の点線に近づけます。", depth.max_code() + 1));
+                } else {
+                    ui.label(format!("ゲームのデモなど、色数の多い画面を流したまま観測し、各色{}階調の間隔から白の位置を求めます。静止画でも使えます。", depth.max_code() + 1));
+                }
                 if depth == Depth::Three {
                     ui.small("青だけ4階調の場合は、山の並びから判別できるときに対応します。");
                 }
@@ -655,11 +683,13 @@ impl crate::Session {
         if profile == Some("msx") && !sweep.protect {
             ui.small("MSX1など、等間隔の階調を持たない映像では「白飛びを防ぐ」を選んでください。");
         }
-        let marker = self.loupe.white_point().ok();
+        let motion = !sweep.protect && !sweep.still;
+        // 動く画面では同じ位置に白が留まらないので、ルーペのAは使わない
+        let marker = self.loupe.white_point().ok().filter(|_| !motion);
         if marker.is_none() {
             sweep.marker = false;
         }
-        ui.horizontal_wrapped(|ui| {
+        if !motion { ui.horizontal_wrapped(|ui| {
             ui.add_enabled(
                 marker.is_some(),
                 eframe::egui::Checkbox::new(&mut sweep.marker, "ルーペのAを基準の白にする"),
@@ -667,7 +697,7 @@ impl crate::Session {
             if !sweep.marker {
                 ui.small("白は画面全体から自動検出します。");
             }
-        });
+        }); }
         let point = marker.filter(|_| sweep.marker);
         if !sweep.protect || point.is_none() {
             sweep.full_white = false;
@@ -687,6 +717,8 @@ impl crate::Session {
         let ready = sweep.protect || sweep.live.depth.is_some();
         let action = if sweep.protect {
             Action::White(point, !full)
+        } else if motion {
+            Action::Motion
         } else {
             Action::Auto(point)
         };
@@ -789,7 +821,7 @@ impl crate::Session {
         if tab == Tab::Adjust {
             if idle {
                 ui.strong("自動調整");
-                ui.small("先にドットクロックと位相を合わせ、RGB888で静止画を表示してください。");
+                ui.small("先にドットクロックと位相を合わせ、伝送形式をRGB888にしてください。");
                 self.auto_controls(ui);
             }
             let preview = self.gain_run.as_ref().is_some_and(Run::preview);
@@ -1041,7 +1073,12 @@ impl crate::Session {
         use std::sync::atomic::Ordering;
         let mut capture = Capture::new(run.ip, &run.mode, run.options, run.trial, Instant::now());
         capture.read_initial = run.reading_initial;
-        capture.histogram = run.uses_histogram().then(|| {
+        capture.motion = run
+            .motion
+            .as_ref()
+            .filter(|_| run.restoring.is_none())
+            .map(|s| crate::gain_hist::motion::Stats::new(s.depth));
+        capture.histogram = (run.uses_histogram() && capture.motion.is_none()).then(|| {
             let mut m = crate::gain_hist::Measurement::default();
             m.calibration = run.auto.is_some() || run.white.is_some();
             m.point = run
@@ -1086,6 +1123,13 @@ impl crate::Session {
                 Some(crate::gain_hist::auto::Search::at_depth(points, depth))
             }
             Action::Estimate => Some(crate::gain_hist::auto::Search::experiment()),
+            _ => None,
+        };
+        let motion = match action {
+            Action::Motion => {
+                let depth = self.gain_sweep.live.depth.ok_or("階調ガイドで階調深度を選択してください")?;
+                Some(crate::gain_hist::motion::Search::new(depth))
+            }
             _ => None,
         };
         let sweep = matches!(action, Action::Sweep);
@@ -1159,7 +1203,9 @@ impl crate::Session {
                 None
             },
             auto,
-            deadline: Instant::now() + TIMEOUT,
+            deadline: Instant::now() + if motion.is_some() { MOTION_TIMEOUT } else { TIMEOUT },
+            motion,
+            motion_before: None,
             retry_at: Instant::now() + Duration::from_secs(1),
         };
         self.gain_window(&run);
@@ -1202,6 +1248,59 @@ impl crate::Session {
         self.gain_message = "校正を中止しました。保存値を維持します。".into();
     }
 
+    /// 貯まった分布を見て、観測を続けるか、ゲインを変えるか、終えるかを決める。
+    fn tick_motion(&mut self) {
+        use crate::gain_hist::motion::Step;
+        let (snapshot, applied) = {
+            let mut slot = self.shared.gain_capture.lock().unwrap();
+            let Some(capture) = slot.as_mut() else { return };
+            let Some(snapshot) = capture.motion.as_mut().and_then(|m| m.due()) else { return };
+            (snapshot, Gains::read(&capture.expected).expect("five gain registers"))
+        };
+        let Some(mut run) = self.gain_run.take() else { return };
+        if run.reading_initial {
+            run.initial = applied;
+            run.trial = applied;
+            run.motion_before = Some((applied, snapshot.bins));
+        }
+        match run.motion.as_mut().unwrap().step(&mut run.trial, &snapshot) {
+            Step::Wait(message) => {
+                self.gain_message = message;
+                self.gain_run = Some(run);
+                return;
+            }
+            Step::Change(message) => {
+                run.reading_initial = false;
+                run.deadline = Instant::now() + MOTION_TIMEOUT;
+                self.gain_message = message;
+            }
+            Step::Done(message) => {
+                self.stop_sampling();
+                if let Some(before) = run.motion_before.take() {
+                    self.gain_sweep.compare_distributions(before, (run.trial, snapshot.bins));
+                }
+                self.gain_message =
+                    format!("{message}\n粗 {:?}　細 {:?}", run.trial.coarse, run.trial.fine);
+                self.gain_run = Some(run);
+                return;
+            }
+            Step::Fail(reason) if run.reading_initial => {
+                self.stop_sampling();
+                self.gain_message = format!("調整中止：{reason}\nゲインは変更していません。");
+                return;
+            }
+            Step::Fail(reason) => {
+                run.restoring = Some(format!("調整中止：{reason}"));
+                run.trial = run.initial;
+                run.deadline = Instant::now() + TIMEOUT;
+                self.gain_message = "開始時のゲインに戻しています…".into();
+            }
+        }
+        run.retry_at = Instant::now() + Duration::from_secs(1);
+        self.gain_window(&run);
+        self.gain_run = Some(run);
+    }
+
     pub(crate) fn tick_gain(&mut self, ctx: &eframe::egui::Context) {
         let Some(run) = &self.gain_run else { return };
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -1229,6 +1328,7 @@ impl crate::Session {
         if run.preview() {
             return;
         }
+        let run_motion = run.motion.is_some() && run.restoring.is_none();
         if Instant::now() >= run.retry_at {
             let missing: Vec<u16> = self
                 .shared
@@ -1254,6 +1354,10 @@ impl crate::Session {
                 self.shared.config_get_queue.lock().unwrap().extend(missing);
             }
             self.gain_run.as_mut().unwrap().retry_at = Instant::now() + Duration::from_secs(1);
+        }
+        if run_motion {
+            self.tick_motion();
+            return;
         }
         let capture = {
             let mut slot = self.shared.gain_capture.lock().unwrap();
@@ -1985,5 +2089,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn motion_run_previews_without_saving_and_restores_on_failure() {
+        // 16階調の色が毎フレーム動く。colors を減らすと階調を特定できない
+        let play = |colors: usize| {
+            let (mut session, ctx) = live_session();
+            session.gain_sweep.live.depth = Some(crate::gain_hist::Depth::Four);
+            session.begin_gain(Action::Motion).unwrap();
+            let mut now = Instant::now();
+            for frame in 0..60 * 200u32 {
+                let Some(run) = session.gain_run.as_ref() else { break };
+                if run.preview() {
+                    break;
+                }
+                let g = run.trial;
+                let reading = run.reading_initial;
+                let mut bytes = Vec::new();
+                for x in 0..256u32 {
+                    let k = ((x + frame) / 8) as usize % colors + 16 - colors;
+                    for c in 0..3 {
+                        let gain = (0.5 + f64::from(g.coarse[c]) / 10.) * (1. + f64::from(g.fine[c]) / 256.);
+                        bytes.push((k as f64 * 12. * gain).round().min(255.) as u8);
+                    }
+                }
+                {
+                    let mut slot = session.shared.gain_capture.lock().unwrap();
+                    let capture = slot.as_mut().unwrap();
+                    if reading { assert!(session.shared.gain_write.lock().unwrap().is_none()); }
+                    for (k, v) in g.regs() {
+                        capture.reply(k, v, now.max(capture.since));
+                    }
+                    now += Duration::from_millis(16);
+                    capture.feed(&p::Line {
+                        frame: frame as u16, seq: 0, flags: 1, line: 0, offset_px: 0, count_px: 256,
+                        pixfmt: p::PIXFMT_RGB888, mode_id: 1, timestamp: 0, pixels: &bytes,
+                    }, now);
+                }
+                session.tick_gain(&ctx);
+            }
+            session
+        };
+        let mut session = play(16);
+        let run = session.gain_run.as_ref().expect(&session.gain_message);
+        assert!(run.preview(), "{}", session.gain_message);
+        assert!(session.gain_sweep.has_chart());
+        assert!(session.reg_overrides.is_empty());
+        let g = run.trial;
+        for c in 0..3 {
+            let white = 180. * (0.5 + f64::from(g.coarse[c]) / 10.) * (1. + f64::from(g.fine[c]) / 256.);
+            assert!((white - 251.).abs() < 3., "{white} {g:?}");
+        }
+        session.accept_gain();
+        assert!(!session.reg_overrides.is_empty());
+
+        let session = play(3);
+        assert!(session.gain_run.is_none(), "{}", session.gain_message);
+        assert!(session.gain_message.contains("調整中止"), "{}", session.gain_message);
+        assert!(session.reg_overrides.is_empty());
     }
 }

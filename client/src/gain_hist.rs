@@ -1,6 +1,7 @@
 //! RGB888 measurements at fixed wire positions across a gain sweep.
 pub mod auto;
 mod ladder;
+pub mod motion;
 use crate::{gain_calib::Gains, protocol as p};
 use eframe::egui::{self, Color32, Rect, pos2, vec2};
 pub use ladder::Depth;
@@ -68,7 +69,7 @@ impl Axis {
 }
 
 type Position = (usize, u16);
-type Bins = [[u32; 256]; 3];
+pub type Bins = [[u32; 256]; 3];
 
 #[derive(Default)]
 pub struct Measurement {
@@ -379,6 +380,8 @@ pub struct Sweep {
     matched: usize,
     selected: [usize; 3],
     comparison: bool,
+    accumulated: bool,
+    pub still: bool,
     pub result_tab: Option<Tab>,
 }
 
@@ -397,6 +400,27 @@ impl Sweep {
         self.matched = 0;
         self.selected = [self.settings.iter().position(|g| *g == initial).unwrap(); 3];
         self.comparison = false;
+        self.accumulated = false;
+    }
+
+    /// 動く画面で貯めた分布を並べる。観測時間が違うので、10万点あたりに揃える。
+    pub fn compare_distributions(&mut self, before: (Gains, Bins), after: (Gains, Bins)) {
+        const TOTAL: u64 = 100_000;
+        self.start(before.0);
+        self.measured_axis = Axis::Fine;
+        self.settings = vec![before.0, after.0];
+        self.comparison = true;
+        self.accumulated = true;
+        self.selected = [1; 3];
+        self.matched = TOTAL as usize;
+        self.plots = [before.1, after.1]
+            .map(|bins| {
+                bins.map(|h| {
+                    let sum = h.iter().map(|&n| u64::from(n)).sum::<u64>().max(1);
+                    h.map(|n| (u64::from(n) * TOTAL).div_ceil(sum) as u32)
+                })
+            })
+            .into();
     }
 
     pub fn show_current(&mut self, g: Gains, m: Measurement) {
@@ -524,10 +548,14 @@ impl Sweep {
         if self.plots.is_empty() {
             return;
         }
-        ui.label(format!(
-            "共通の平坦部 {}点 ・ 各位置の中央値 ・ 横軸は受信値（8bit）",
-            self.matched
-        ));
+        if self.accumulated {
+            ui.label("動く画面で貯めた平坦部の分布 ・ 10万点あたりに換算 ・ 横軸は受信値（8bit）");
+        } else {
+            ui.label(format!(
+                "共通の平坦部 {}点 ・ 各位置の中央値 ・ 横軸は受信値（8bit）",
+                self.matched
+            ));
+        }
         let single = self.plots.len() == 1;
         if single {
             ui.small("開始時の分布（ゲイン変更なし）");
