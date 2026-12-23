@@ -886,7 +886,7 @@ impl Session {
                 "この機種で合わせた管面と PLL を1つのファイルにして、好きな場所へ保存します\n\
                  (人に渡す・作者へ送る用)。機種一覧には足しません").clicked()
             {
-                self.export_profile_file();
+                self.export_profile_file(ui.ctx());
             }
         }
         if !MOBILE {

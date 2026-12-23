@@ -272,35 +272,85 @@ pub fn read_file(path: &Path) -> Option<UserProfile> {
     UserProfile::parse(&std::fs::read_to_string(path).ok()?, stem)
 }
 
-/// 保存のダイアログ。Mac / Windows だけ(rfd)。他は None
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-pub fn pick_save_path(default_name: &str) -> Option<PathBuf> {
-    pick_save_path_as("プロファイルを書き出す", default_name, "RetroCastX プロファイル", "txt")
+/// 開いているダイアログの返事待ち。毎フレーム [`PathPick::poll`] で見る。
+///
+/// ★**同期のダイアログ(`rfd::FileDialog`)を UI の中から開かない。** macOS では
+///   アプリごと落ちる(v1.2.0 で実際に落ちた)。winit はイベントの処理中に届いた
+///   次のイベントを run loop の既定モードに積み、「モーダルの間は既定モードが
+///   回らない」ことを当てにして後回しにする。ところがダイアログを出したまま
+///   ファイルをつかんで Viewer の窓の上を通ると、AppKit がドラッグの追跡のために
+///   既定モードを回すので、積んだイベントが処理の途中で走り、winit が再入の
+///   panic → abort になる。
+///   非同期版は窓に付くシートで、開いたらすぐ戻るので、この入れ子ができない。
+pub struct PathPick(std::sync::mpsc::Receiver<Option<PathBuf>>);
+
+impl PathPick {
+    /// まだ選んでいる途中なら None。終わったら Some(取り消しは Some(None))
+    pub fn poll(&self) -> Option<Option<PathBuf>> {
+        use std::sync::mpsc::TryRecvError;
+        match self.0.try_recv() {
+            Ok(p) => Some(p),
+            Err(TryRecvError::Empty) => None,
+            // 待つスレッドが返事をせずに終わった。取り消しと同じに扱う
+            Err(TryRecvError::Disconnected) => Some(None),
+        }
+    }
+
+    /// ダイアログの返事を別スレッドで待ち、届いたら画面を起こす
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn wait(
+        ctx: &eframe::egui::Context,
+        fut: impl std::future::Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(pollster::block_on(fut).map(|h| h.path().to_path_buf()));
+            ctx.request_repaint();
+        });
+        Self(rx)
+    }
+
+    /// ダイアログを出さずに決まった答え
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn ready(ctx: &eframe::egui::Context, path: Option<PathBuf>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(path);
+        ctx.request_repaint();
+        Self(rx)
+    }
 }
 
-/// 保存のダイアログ(拡張子と表題を選べる版。タイミングチャートの SVG/PNG にも使う)
+/// プロファイルの保存のダイアログ
+pub fn pick_save_path(ctx: &eframe::egui::Context, default_name: &str) -> PathPick {
+    pick_save_path_as(ctx, "プロファイルを書き出す", default_name, "RetroCastX プロファイル", "txt")
+}
+
+/// 保存のダイアログ(拡張子と表題を選べる版。タイミングチャートの SVG/PNG にも使う)。
+/// Mac / Windows だけ(rfd)。**メインスレッドから呼ぶ**
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub fn pick_save_path_as(title: &str, default_name: &str, filter: &str, ext: &str) -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new()
+pub fn pick_save_path_as(ctx: &eframe::egui::Context, title: &str, default_name: &str,
+                         filter: &str, ext: &str) -> PathPick {
+    let mut d = rfd::AsyncFileDialog::new()
         .set_title(title)
         .set_file_name(format!("{default_name}.{ext}"))
         .add_filter(filter, &[ext]);
     if let Some(docs) = documents_dir() {
         d = d.set_directory(docs);
     }
-    d.save_file()
+    PathPick::wait(ctx, d.save_file())
 }
 
-/// 開くダイアログ。Mac / Windows だけ
+/// 開くダイアログ。Mac / Windows だけ。**メインスレッドから呼ぶ**
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub fn pick_open_path() -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new()
+pub fn pick_open_path(ctx: &eframe::egui::Context) -> PathPick {
+    let mut d = rfd::AsyncFileDialog::new()
         .set_title("プロファイルを読み込む")
         .add_filter("RetroCastX プロファイル", &["txt"]);
     if let Some(docs) = documents_dir() {
         d = d.set_directory(docs);
     }
-    d.pick_file()
+    PathPick::wait(ctx, d.pick_file())
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -313,12 +363,13 @@ fn documents_dir() -> Option<PathBuf> {
 /// ダイアログの無い環境(Linux)は書類フォルダ(無ければホーム)へ書く。
 /// 同じ名前があれば `-2` … を付ける。iOS / Android はボタンを出さないので呼ばれない
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn pick_save_path(default_name: &str) -> Option<PathBuf> {
-    pick_save_path_as("", default_name, "", "txt")
+pub fn pick_save_path_as(ctx: &eframe::egui::Context, _title: &str, default_name: &str,
+                         _filter: &str, ext: &str) -> PathPick {
+    PathPick::ready(ctx, free_documents_path(default_name, ext))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn pick_save_path_as(_title: &str, default_name: &str, _filter: &str, ext: &str) -> Option<PathBuf> {
+fn free_documents_path(default_name: &str, ext: &str) -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let docs = home.join("Documents");
     let dir = if docs.is_dir() { docs } else { home };
@@ -333,8 +384,8 @@ pub fn pick_save_path_as(_title: &str, default_name: &str, _filter: &str, ext: &
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn pick_open_path() -> Option<PathBuf> {
-    None
+pub fn pick_open_path(ctx: &eframe::egui::Context) -> PathPick {
+    PathPick::ready(ctx, None)
 }
 
 /// ダイアログが使えるか(パネルのボタンを出すか)
