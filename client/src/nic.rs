@@ -153,6 +153,29 @@ pub fn send(sock: &UdpSocket, t: &Target, port: u16, pkt: &[u8]) -> std::io::Res
     sock.send_to(pkt, dest)
 }
 
+/// UDP の受信バッファーがあふれて OS が捨てた数の累計(Mac 全体。`netstat -s -p udp` の
+/// "dropped due to full socket buffers")。取れない環境では None。
+///
+/// Mac には届いていて、受け取りが間に合わなかった分だけが入る。NIC より手前(Wi-Fi の
+/// 瞬断など)で落ちた分は入らないので、取りこぼしの場所を分けられる
+pub fn udp_socket_full() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        // struct udpstat(netinet/udp_var.h)の7番目 udps_fullsock
+        const FULLSOCK: usize = 6;
+        let mut st = [0u32; 256];
+        let mut len = std::mem::size_of_val(&st);
+        // SAFETY: 名前は NUL 終端、書き込み先の大きさを len で渡している
+        let r = unsafe {
+            libc::sysctlbyname(c"net.inet.udp.stats".as_ptr(), st.as_mut_ptr() as *mut libc::c_void,
+                               &mut len, std::ptr::null_mut(), 0)
+        };
+        (r == 0 && len >= (FULLSOCK + 1) * 4).then_some(st[FULLSOCK])
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// ソケットを NIC に縛る(None で解く)。縛ったソケットは、その NIC からしか出さず、
 /// その NIC に届いたものしか受けない。macOS / iOS だけ(他は何もしない)
 pub fn bind_to_if(sock: &UdpSocket, ifindex: Option<u32>) -> std::io::Result<()> {

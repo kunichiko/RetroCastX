@@ -802,6 +802,10 @@ pub struct Shared {
     pub audio_feed: Mutex<Option<crate::audio::AudioFeed>>,
     /// 端末へ記録済みの枯渇回数(増えた分だけ1行ずつ出すため)
     pub logged_underruns: AtomicU64,
+    /// 前の集計から、パケットが届かなかった最長の時間[µs](受信スレッドが入れる)
+    pub rx_gap_max_us: AtomicU64,
+    /// 取りこぼしの場所の手がかり(`LossPlace`)
+    loss_place: Mutex<LossPlace>,
     /// 音量(ミュート込み)。**再生器を開いた瞬間に掛ける。** 再生器の既定は 1.0
     /// なので、ここに置かないと開いた直後(と開き直すたび)に一瞬 100% で鳴る。
     /// None なら再生器の既定のまま(headless など音量を持たない起動)
@@ -1020,6 +1024,7 @@ fn rx_thread(
 ) {
     // 返却済みバッファは1回の受信に1個だけ取る。組立側がまとめて返しても recv を後回しにしない。
     let mut spare = None;
+    let mut last_rx: Option<Instant> = None;
     while !stop.stop.load(Ordering::Relaxed) {
         // ★**大きなバッファはジャンボを頼んでいるときだけ。** キューは最大 16384 個
         //   持てるので、常に 9KB にすると組立が詰まったとき 150MB 食う
@@ -1032,6 +1037,10 @@ fn rx_thread(
             Ok((n, addr, ifindex)) => {
                 // 受け取った時刻。描画遅延の基準(latency.rs)。キューで待つ前に取る
                 let rx_t = Instant::now();
+                if let Some(t) = last_rx.replace(rx_t) {
+                    stop.rx_gap_max_us.fetch_max(rx_t.duration_since(t).as_micros() as u64,
+                                                 Ordering::Relaxed);
+                }
                 if n > proto::STD_PAYLOAD {
                     stop.jumbo_max_seen.fetch_max(n as u32, Ordering::Relaxed);
                 }
@@ -2088,6 +2097,29 @@ fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
     }
 }
 
+/// 直前の区間と合わせた、最長の無着と OS あふれ。
+///
+/// ★**2区間ぶんで出す。** 受け取りが止まったこと(無着・あふれ)は止まった直後の集計に
+///   入り、seq の飛び(lost)は溜まった分を読み終えた次の集計に入ることがある。1区間だけ
+///   だと、0.4 秒止めて 14,729 個落とした試験で、どちらも 0 と出た(2026-12-23)
+#[derive(Default)]
+struct LossPlace {
+    gap_us: u64,
+    /// あふれの累計。1つ前と2つ前の集計のもの
+    full: [Option<u32>; 2],
+}
+
+impl LossPlace {
+    /// この区間の最長の無着と、あふれの累計を渡す。2区間の(最長の無着, あふれた数)を返す
+    fn tick(&mut self, gap_us: u64, full: Option<u32>) -> (u64, Option<u32>) {
+        let gap = gap_us.max(self.gap_us);
+        self.gap_us = gap_us;
+        let from = self.full[1].or(self.full[0]);
+        self.full = [full, self.full[0]];
+        (gap, full.zip(from).map(|(a, b)| a.wrapping_sub(b)))
+    }
+}
+
 /// 接続を始めてから、映像が来て `HOLD` たつまでの取りこぼしを数えない。
 ///
 /// 映像は `Live` になる少し前から届くので、接続を始めた時点の累計を基準にする。
@@ -2256,11 +2288,18 @@ fn tick_stats(
     let lost_new = asm.stats.lost_packets.saturating_sub(stats.lost_packets);
     jumbo_watch(shared, lost_new, asm.stats.packets.saturating_sub(stats.packets));
     let qdrops = shared.queue_drops.load(Ordering::Relaxed);
+    // ★**落ちた場所を分ける。** 「OSあふれ」は Mac に届いたのに受け取りが間に合わなかった分
+    //   (Mac 全体の数なので、他のアプリの分も混じる)。0 のままで無着が長ければ、NIC より
+    //   手前で途切れている
+    let gap = shared.rx_gap_max_us.swap(0, Ordering::Relaxed);
+    let (gap, full) = shared.loss_place.lock().unwrap().tick(gap, crate::nic::udp_socket_full());
     if lost_new > 0 {
-        eprintln!("[{:7}] lost +{lost_new}  qdrop +{}  ({:.0} pkt/s)  計 lost {} qdrop {qdrops}",
+        let full = full.map_or(String::new(), |f| format!("  OSあふれ +{f}"));
+        eprintln!("[{:7}] lost +{lost_new}  qdrop +{}  ({:.0} pkt/s)  計 lost {} qdrop {qdrops}\
+                   {full}  最長無着 {:.1}ms",
                   log_ms(), qdrops.saturating_sub(stats.queue_drops),
                   asm.stats.packets.saturating_sub(stats.packets) as f32 / secs,
-                  asm.stats.lost_packets);
+                  asm.stats.lost_packets, gap as f64 / 1000.0);
     }
     *stats = StatsSnapshot {
         packets: asm.stats.packets,
@@ -2659,6 +2698,17 @@ mod rx_audio_tests {
 #[cfg(test)]
 mod stats_reset_tests {
     use super::*;
+
+    #[test]
+    fn loss_place_covers_the_previous_tick_too() {
+        let mut p = LossPlace::default();
+        assert_eq!(p.tick(2_000, Some(10)), (2_000, None));
+        assert_eq!(p.tick(400_000, Some(500)), (400_000, Some(490)));
+        // 欠落が次の集計で見つかっても、止まった区間が見える
+        assert_eq!(p.tick(1_800, Some(500)), (400_000, Some(490)));
+        assert_eq!(p.tick(1_900, Some(500)), (1_900, Some(0)));
+        assert_eq!(p.tick(1_900, None), (1_900, None));
+    }
 
     /// 接続を始めてから、映像が来て1秒までは数えず、それより前の累計は残し、後は数える
     #[test]
