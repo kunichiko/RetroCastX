@@ -1341,6 +1341,16 @@ struct DotClkUi {
     applied: Option<i32>,
 }
 
+/// 開いているダイアログで場所が決まったら、すること
+enum FileJob {
+    /// タイミングチャートの保存。`size` は SVG の大きさ
+    SaveTiming { svg: String, png: bool, size: egui::Vec2 },
+    /// 機種のプロファイルの書き出し(押したときの値)
+    ExportProfile(userprof::UserProfile),
+    /// 機種のプロファイルの取り込み
+    ImportProfile,
+}
+
 /// 自分用の機種の欄(`profile_files_ui`)の状態
 #[derive(Default)]
 struct ProfUi {
@@ -1643,6 +1653,8 @@ struct Session {
     /// 直近で入力設定を書き込んだソース(ラベル, 件数, 自動か)。パネルの確認表示用。
     /// 一時通知(スナックバー)
     toasts: toast::Toasts,
+    /// 開いている保存・読み込みのダイアログ(`poll_file_dialog`)。一度に1つだけ
+    file_dialog: Option<(userprof::PathPick, FileJob)>,
     /// 入力設定を送り済みのボード(MAC)。ボードが消えたら None に戻すので、
     /// 掴み直すたび・電源を入れ直すたびに1回送る(`apply_input_regs_on_connect`)
     input_regs_applied: Option<[u8; 6]>,
@@ -2040,6 +2052,7 @@ impl Session {
             vtotal_last_t: std::cell::Cell::new(None),
             vtotal_mode_id: std::cell::Cell::new(u16::MAX),
             toasts: toast::Toasts::default(),
+            file_dialog: None,
             input_regs_applied: None,
             reg_overrides: cfg.reg_overrides.clone(),
             loupe: Default::default(),
@@ -2556,24 +2569,43 @@ impl Session {
             self.timing_open = false;
         }
         if let (Some(ext), Some(t)) = (save, t.as_ref()) {
-            self.save_timing(t, ext, size);
+            self.save_timing(ctx, t, ext, size);
         }
     }
 
     /// タイミングチャートを SVG / PNG で保存する。いま見えている大きさで作る
-    fn save_timing(&mut self, t: &timing::Timing, ext: &str, size: egui::Vec2) {
+    fn save_timing(&mut self, ctx: &egui::Context, t: &timing::Timing, ext: &str, size: egui::Vec2) {
         let pal = if self.timing_light { &timing::LIGHT } else { &timing::DARK };
         let (w, h) = (size.x.max(640.0), size.y.max(380.0));
         let svg = timing::to_svg(&timing::layout(t, w, h, pal), w, h);
         let name = format!("timing-{}", t.title.replace(['/', ' ', '(', ')', '~'], ""));
         let filter = if ext == "svg" { "SVG 画像" } else { "PNG 画像" };
-        let Some(path) = userprof::pick_save_path_as("タイミングチャートを保存", &name, filter, ext)
-        else {
-            return;
-        };
-        let bytes = if ext == "svg" { Some(svg.into_bytes()) } else { timing::svg_to_png(&svg, w, h, 2.0) };
+        if self.file_dialog.is_none() {
+            let pick = userprof::pick_save_path_as(ctx, "タイミングチャートを保存", &name, filter, ext);
+            let job = FileJob::SaveTiming { svg, png: ext != "svg", size: egui::vec2(w, h) };
+            self.file_dialog = Some((pick, job));
+        }
+    }
+
+    /// ダイアログで場所が決まっていたら、続きをする。毎フレーム呼ぶ
+    fn poll_file_dialog(&mut self) {
+        let Some(answer) = self.file_dialog.as_ref().and_then(|(pick, _)| pick.poll()) else { return };
+        let Some((_, job)) = self.file_dialog.take() else { return };
+        let Some(path) = answer else { return }; // 取り消し
+        match job {
+            FileJob::SaveTiming { svg, png, size } => self.write_timing(&path, svg, png, size),
+            FileJob::ExportProfile(u) => match userprof::write_file(&u, &path) {
+                Ok(()) => self.toasts.info(format!("書き出しました: {}", path.display())),
+                Err(e) => self.toasts.notice(format!("書き出せませんでした: {e}")),
+            },
+            FileJob::ImportProfile => self.import_profile_from(&path),
+        }
+    }
+
+    fn write_timing(&mut self, path: &std::path::Path, svg: String, png: bool, size: egui::Vec2) {
+        let bytes = if png { timing::svg_to_png(&svg, size.x, size.y, 2.0) } else { Some(svg.into_bytes()) };
         let res = match bytes {
-            Some(b) => std::fs::write(&path, b),
+            Some(b) => std::fs::write(path, b),
             None => Err(std::io::Error::other("PNG に変換できませんでした")),
         };
         match res {
@@ -2836,7 +2868,7 @@ impl Session {
                 }
                 if userprof::HAS_FILE_DIALOG && ui.button("ファイルから読み込む…").clicked() {
                     self.prof_ui.add_open = false;
-                    self.import_profile_file();
+                    self.import_profile_file(ui.ctx());
                 }
                 if ui.button("やめる").clicked() {
                     self.prof_ui.add_open = false;
@@ -3460,23 +3492,27 @@ impl Session {
     }
 
     /// 人に渡すファイルとして書き出す(保存のダイアログ)
-    fn export_profile_file(&mut self) {
+    fn export_profile_file(&mut self, ctx: &egui::Context) {
         let u = self.profile_for_export();
         if u.mon.is_empty() && u.pll.is_empty() && u.gains.is_empty() && u.dots.is_empty() {
             self.toasts.notice("この機種はまだ一度も合わせていないので、書き出す値がありません");
             return;
         }
-        let Some(path) = userprof::pick_save_path(&u.label) else { return };
-        match userprof::write_file(&u, &path) {
-            Ok(()) => self.toasts.info(format!("書き出しました: {}", path.display())),
-            Err(e) => self.toasts.notice(format!("書き出せませんでした: {e}")),
+        if self.file_dialog.is_none() {
+            let pick = userprof::pick_save_path(ctx, &u.label);
+            self.file_dialog = Some((pick, FileJob::ExportProfile(u)));
         }
     }
 
     /// もらったファイルを自分用の機種として取り込む(開くダイアログ)
-    fn import_profile_file(&mut self) {
-        let Some(path) = userprof::pick_open_path() else { return };
-        let Some(u) = userprof::read_file(&path) else {
+    fn import_profile_file(&mut self, ctx: &egui::Context) {
+        if self.file_dialog.is_none() {
+            self.file_dialog = Some((userprof::pick_open_path(ctx), FileJob::ImportProfile));
+        }
+    }
+
+    fn import_profile_from(&mut self, path: &std::path::Path) {
+        let Some(u) = userprof::read_file(path) else {
             self.toasts.notice("RetroCastX のプロファイルとして読めませんでした(port の行がありません)");
             return;
         };
@@ -7827,7 +7863,8 @@ impl Session {
         //
         // 転送の可否を決めてから流す(順序が逆だと、ONにした最初のフレームの
         // 打鍵が落ちる)。
-        self.remote.update(raw.focused && !ctx.text_edit_focused());
+        // ファイルのダイアログを開いている間も譲る(ファイル名が実機へ流れないように)。
+        self.remote.update(raw.focused && !ctx.text_edit_focused() && self.file_dialog.is_none());
         for (usage, pressed) in forward {
             self.remote.key(usage, pressed);
         }
@@ -8531,6 +8568,7 @@ impl Session {
         let t_ui = std::time::Instant::now();
         let ctx = root.ctx().clone();
         self.tick(&ctx);
+        self.poll_file_dialog();
         // ウィンドウ内寸を覚えておき、次回起動時に復元する
         let (inner, outer) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
         // モバイルの窓は画面そのものなので覚えない(上の run_gui のコメント)
