@@ -2051,6 +2051,24 @@ pub fn best(p: &Profile, fh_hz: f64) -> Option<Candidate> {
         .map(|c| (*c).clone())
 }
 
+/// `pll` で取り込んでいるとき、1ドットが何サンプルになりうるか(同じ水晶の一族から。昇順)。
+///
+/// X68000 の 15.98kHz は 256 ドット(38.864/8、304×4)も 512 ドット(/4、608×2)も
+/// pll が 1216 で、fH からはどちらか決まらない。MSX も 342×4 と 684×2 が同じ 1368
+pub fn oversamples_for_pll(p: &Profile, fh_hz: f64, pll: i32) -> Vec<u32> {
+    let cs = candidates(p, fh_hz, 0.15, LINE_BUFFER_W);
+    let any_mult = cs.iter().any(|c| c.multiple_ok);
+    let pool: Vec<&Candidate> = cs.iter().filter(|c| !any_mult || c.multiple_ok).collect();
+    let lo = pool.iter().map(|c| c.rel_err()).fold(f64::INFINITY, f64::min);
+    let mut v: Vec<u32> = pool.iter()
+        .filter(|c| c.rel_err() <= (lo * 3.0).max(1e-9) && c.pll_divide == pll)
+        .map(|c| c.oversample.max(1) as u32)
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 /// 簡易スキャンが測る1点。
 ///
 /// ★**htotal と pll_divide を別々に持つのが要点。** TVPのピクセルクロック下限
@@ -2850,6 +2868,25 @@ mod tests {
             let (p, c) = best_over_all_vt(fh, vt).expect("候補なし");
             assert_eq!((p.key, c.pll_divide), ("x68000", want), "fH={fh}");
         }
+    }
+
+    #[test]
+    fn dot_width_is_not_known_from_sync() {
+        // [2, 4] になる機種だけを画素から見分ける(main.rs の `watch_dot_width`)
+        let mut found: Vec<&str> = PROFILES.iter().filter(|p| p.modes.iter().any(|m| {
+            let fh = m.fh_khz * 1e3;
+            best_vt(p, fh, m.timing.map_or(0, |t| t.1))
+                .is_some_and(|b| oversamples_for_pll(p, fh, b.pll_divide) == [2, 4])
+        })).map(|p| p.key).collect();
+        found.sort_unstable();
+        assert_eq!(found, ["msx", "x68000"]);
+        assert_eq!(oversamples_for_pll(by_key("msx").unwrap(), 15_699.0, 1368), [2, 4]);
+        let p = by_key("x68000").unwrap();
+        for fh in [15_979.0, 15_980.0, 15_981.0] {
+            assert_eq!(oversamples_for_pll(p, fh, 1216), [2, 4], "{fh}");
+        }
+        assert_eq!(oversamples_for_pll(p, 31_500.0, 1104), [1]);
+        assert_eq!(oversamples_for_pll(p, 24_700.0, 1408), [1]);
     }
 
     /// 自動推定は、その機種のモード表の近くの fH だけで候補にする。

@@ -1466,6 +1466,17 @@ fn store_with_band<V: Copy>(map: &mut std::collections::BTreeMap<(String, u32), 
     map.insert((geo.to_string(), key), v);
 }
 
+/// `Session::watch_dot_width` の状態
+#[derive(Default)]
+struct DotWidth {
+    /// 測っているモード(帯域, ライン数, 分周)。変わったら測り直す
+    key: Option<(u32, u16, u16)>,
+    /// 次に測るまでのフレーム数
+    wait: u8,
+    tracker: dots::Tracker,
+    step: Option<u32>,
+}
+
 /// 機種 × キーの値を引く。帯域 × 垂直周波数の値が無ければ帯域だけの値。
 /// 帯域だけの値は、垂直周波数で分ける前の版で合わせたもの(と、組が無い古い
 /// ゲートウェアで合わせたもの)。それまでの設定を失わないために引く
@@ -1617,6 +1628,8 @@ struct Session {
     dots512: bool,
     /// いま描いているフレームの復元の格子
     frame_dots512: Option<dots512::Grid>,
+    /// 1ドットが2サンプルか4サンプルか、画素から見分けた結果(`watch_dot_width`)
+    dot_width: DotWidth,
     /// インターレースの出し方(settings::Settings::deint_mode)
     deint_mode: assembler::Deint,
     /// 補間の状況を計測帯にラインごとに出す / 映像の画素に色を重ねる(調査用)。
@@ -2038,6 +2051,7 @@ impl Session {
             ntsc_comb3d: cfg.ntsc_comb3d,
             dots512: cfg.dots512,
             frame_dots512: None,
+            dot_width: Default::default(),
             deint_mode: cfg.deint_mode,
             deint_show_rows: false,
             deint_tint: false,
@@ -2258,6 +2272,8 @@ impl Session {
                     &rs.device, &rs.queue, &frame.rgba,
                     frame.width as u32, frame.height as u32);
             }
+            drop(w);
+            self.watch_dot_width(&frame);
         } else {
             let (generation, frame) = self.shared.frame_snapshot();
             self.seen_gen = generation;
@@ -2265,6 +2281,7 @@ impl Session {
             self.loupe.accept(&frame);
             self.frame_size = (frame.width as u32, frame.height as u32);
             self.frame_dots512 = frame.dots512;
+            self.watch_dot_width(&frame);
             self.mode_switch.on_frame(frame.lines, std::time::Instant::now());
             self.deint_rows = frame.deint_rows.clone();
         }
@@ -5083,13 +5100,54 @@ impl Session {
         Some((w, if il { h } else { h / 2 }, il, est))
     }
 
+    /// 分周だけでは1ドットが2サンプルか4サンプルか決まらない信号(X68000 の 15kHz と
+    /// MSX の 512 と 256)で、画素から見分けておく。解像度の表示にだけ使う。
+    /// 1回 1ms ほどかかるので 15 フレームに1回だけ測る
+    fn watch_dot_width(&mut self, frame: &assembler::CompletedFrame) {
+        self.dot_width.wait = self.dot_width.wait.saturating_sub(1);
+        if self.dot_width.wait > 0 {
+            return;
+        }
+        self.dot_width.wait = 15;
+        let key = self.shared.mode.lock().unwrap().as_ref().map(|m| (
+            geometry::band_of(m.hfreq_mhz_x1000 as f32 / 1_000_000.0), m.vtotal, m.htotal));
+        if key != self.dot_width.key {
+            self.dot_width = DotWidth { key, wait: 15, ..Default::default() };
+        }
+        if self.oversamples_now() != [2, 4] {
+            self.dot_width.step = None;
+            return;
+        }
+        // ドット復元が掛かった絵は、その倍率にそろえた後なので測らない
+        let step = match frame.grid {
+            Some(g) => Some(g.step),
+            None => self.dot_width.tracker
+                .update(dots::Scores::measure(&frame.rgba, frame.width), frame.width).map(|g| g.step),
+        };
+        // 絵が少なくて決まらない間は、前の答えを保つ
+        if let Some(s) = step {
+            if self.dot_width.step != Some(s as u32) {
+                eprintln!("[{:7}] 1ドット = {s} サンプル(画素から)", receiver::log_ms());
+            }
+            self.dot_width.step = Some(s as u32);
+        }
+    }
+
+    /// いまの分周で、1ドットが何サンプルになりうるか(機種の水晶から)
+    fn oversamples_now(&self) -> Vec<u32> {
+        let fh = self.shared.mode.lock().unwrap().as_ref()
+            .map_or(0.0, |m| m.hfreq_mhz_x1000 as f64 / 1000.0);
+        self.base_profile()
+            .map_or(Vec::new(), |p| profiles::oversamples_for_pll(p, fh, self.tune_pll_divide))
+    }
+
     /// いまの pll_divide が、選んでいる機種の答え(htotal の何倍か)と一致していれば
     /// その倍率。一致しない・機種が無いときは 1(サンプル数をそのまま出す)。
     ///
-    /// ★**どのモードか信号から決まらないときも 1。** MSX1(342×4)と MSX2(684×2)、
-    ///   X1 や FP-1100 の 40桁と 80桁は fH もライン数も pll も同じで、どちらの倍率で
-    ///   割っても片方は間違う(MSX2 の 512 ドットが 256 と出る)。間違った解像度を
-    ///   出すより、実際に送っているサンプル数をそのまま出す
+    /// ★**どのモードか信号から決まらないときも 1。** X1 や FP-1100 の 40桁と 80桁は fH も
+    ///   ライン数も pll も同じで、どちらの倍率で割っても片方は間違う。間違った解像度を
+    ///   出すより、実際に送っているサンプル数をそのまま出す。
+    ///   MSX と X68000 の 15kHz(256×4 と 512×2)は画素から見分ける(`watch_dot_width`)
     fn oversample_now(&self) -> u32 {
         let (fh, vt) = {
             let m = self.shared.mode.lock().unwrap();
@@ -5101,6 +5159,10 @@ impl Session {
         let Some(p) = self.base_profile() else { return 1 };
         if profiles::table_twins(p, fh, vt) {
             return 1;
+        }
+        // 分周からは決まらないとき。画素からも決まらなければ推定は出さない
+        if self.oversamples_now() == [2, 4] {
+            return self.dot_width.step.unwrap_or(1);
         }
         profiles::best_vt(p, fh, vt)
             .filter(|c| c.pll_divide == self.tune_pll_divide)
