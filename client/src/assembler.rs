@@ -920,10 +920,7 @@ impl FrameAssembler {
         if let Some(g) = grid {
             g.restore(img, self.width);
         } else if self.dot_a_milli != 0 || self.dot_right_milli != 0 {
-            let k = crate::tail::Native(self.dot_a_milli, self.dot_right_milli);
-            for row in img.chunks_exact_mut(self.width * 4) {
-                k.restore_fragment(row, [0; 3]);
-            }
+            crate::tail::Native(self.dot_a_milli, self.dot_right_milli).restore_rows(img, self.width);
         }
     }
 
