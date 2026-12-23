@@ -1298,6 +1298,9 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     // 奪う/延長する/止まるの判断(link.rs)。送るのはここ
     let mut link = crate::link::Link::default();
     let mut linked_mac: Option<[u8; 6]> = None;
+    // 映像を受けている間は OS に休ませない(awake.rs)
+    let mut no_nap = crate::awake::NoNap::default();
+    let mut settle = LossSettle::default();
     // 発見用の問いかけ(ワイルドカード+ANNOUNCE_ONLY)
     let mut last_probe: Option<Instant> = None;
     // 掴んでいるボード。**落とすとロックが外れる**ので持ち続ける
@@ -1601,6 +1604,13 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if *cur != link.state {
                 eprintln!("link: {:?} → {:?}", *cur, link.state);
                 *cur = link.state;
+                let live = link.state == crate::link::State::Live;
+                no_nap.set(live);
+                match link.state {
+                    crate::link::State::Connecting => settle.begin(&asm, &shared),
+                    crate::link::State::Live => settle.live(Instant::now(), &asm, &shared),
+                    _ => settle.cancel(),
+                }
             }
         }
         // ★**奪われている間はボードの設定を触らない。** いま見ている相手の
@@ -1722,6 +1732,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             }
             Err(_) => {
                 asm.finish_seq_if_idle(Instant::now());
+                settle.apply(Instant::now(), &mut asm, &shared);
                 tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
                    &mut bytes_since, &mut frame_rate,
                    &mut publish_wait_us, &mut publish_wait_max_us);
@@ -1985,6 +1996,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         // 受信スレッドが終了していて送れなくても、単に落とすだけで害はない。
         let _ = free_tx.send(buf);
 
+        settle.apply(Instant::now(), &mut asm, &shared);
         tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
                    &mut bytes_since, &mut frame_rate,
                    &mut publish_wait_us, &mut publish_wait_max_us);
@@ -2073,6 +2085,66 @@ fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
         }
     } else {
         shared.jumbo_bad.store(0, Ordering::Relaxed);
+    }
+}
+
+/// 接続を始めてから、映像が来て `HOLD` たつまでの取りこぼしを数えない。
+///
+/// 映像は `Live` になる少し前から届くので、接続を始めた時点の累計を基準にする。
+///
+/// ★**起動した直後は、受信が追いつかずに落とす。** 低遅延全画面はアプリの起動し直しで
+///   切り替わるので、そのたびに数百個(多いと1万個)が lost に載った。絵が出る前の
+///   一度きりのもので、続いている取りこぼしと紛れるので外す(2026-12-23)
+#[derive(Default)]
+struct LossSettle {
+    /// 接続を始めたときの (lost, qdrop)
+    base: Option<(u64, u64)>,
+    /// `Live` になった時刻
+    live_at: Option<Instant>,
+    /// 外した数。終わりに端末へ1行残す
+    dropped: u64,
+}
+
+impl LossSettle {
+    const HOLD: Duration = Duration::from_secs(1);
+
+    fn begin(&mut self, asm: &FrameAssembler, shared: &Shared) {
+        *self = Self {
+            base: Some((asm.stats.lost_packets, shared.queue_drops.load(Ordering::Relaxed))),
+            ..Default::default()
+        };
+    }
+
+    fn live(&mut self, now: Instant, asm: &FrameAssembler, shared: &Shared) {
+        if self.base.is_none() {
+            self.begin(asm, shared);
+        }
+        self.live_at = Some(now);
+    }
+
+    fn cancel(&mut self) {
+        *self = Self::default();
+    }
+
+    /// 集計(`tick_stats`)の前に毎周呼ぶ
+    fn apply(&mut self, now: Instant, asm: &mut FrameAssembler, shared: &Shared) {
+        let Some((lost, qdrop)) = self.base else { return };
+        // 途中で「リセット」されたら(累計が減ったら)、その値より増やさない
+        let n = asm.stats.lost_packets.saturating_sub(lost);
+        if n > 0 {
+            asm.stats.lost_packets = lost;
+            self.dropped += n;
+        }
+        if shared.queue_drops.load(Ordering::Relaxed) > qdrop {
+            shared.queue_drops.store(qdrop, Ordering::Relaxed);
+        }
+        if self.live_at.is_some_and(|t| now.duration_since(t) >= Self::HOLD) {
+            self.base = None;
+            if self.dropped > 0 {
+                eprintln!("[{:7}] 接続した直後に落とした {} 個は数えません",
+                          log_ms(), self.dropped);
+            }
+        }
     }
 }
 
@@ -2587,6 +2659,34 @@ mod rx_audio_tests {
 #[cfg(test)]
 mod stats_reset_tests {
     use super::*;
+
+    /// 接続を始めてから、映像が来て1秒までは数えず、それより前の累計は残し、後は数える
+    #[test]
+    fn losses_right_after_going_live_are_not_counted() {
+        let shared = Shared::default();
+        let mut asm = FrameAssembler::new();
+        let mut s = LossSettle::default();
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        // 始まる前は触らない
+        asm.stats.lost_packets = 5;
+        s.apply(at(0), &mut asm, &shared);
+        assert_eq!(asm.stats.lost_packets, 5);
+        s.begin(&asm, &shared);
+        for ms in [0, 600, 1500] {
+            // 1つ目は Live になる前に届いた分
+            if ms == 600 { s.live(at(500), &asm, &shared); }
+            asm.stats.lost_packets += 200;
+            shared.queue_drops.fetch_add(30, Ordering::Relaxed);
+            s.apply(at(ms), &mut asm, &shared);
+            assert_eq!(asm.stats.lost_packets, 5, "{ms}");
+            assert_eq!(shared.queue_drops.load(Ordering::Relaxed), 0, "{ms}");
+        }
+        assert_eq!(s.dropped, 600);
+        asm.stats.lost_packets += 7;
+        s.apply(at(1600), &mut asm, &shared);
+        assert_eq!(asm.stats.lost_packets, 12);
+    }
 
     /// 実際の集計 `tick_stats` を回し、リセットが**集計の間隔(500ms)を待たずに**
     /// 効くこと、写しのカウンタも 0 になり、その後の毎秒の値がリセット後の差から

@@ -109,6 +109,65 @@ impl Drop for KeepAwake {
     }
 }
 
+/// 映像を受けている間、macOS に Viewer を休ませない(App Nap を止める)。
+///
+/// ★**窓が隠れると、macOS はアプリ全体の優先度を最低近く(PRI 4)まで下げる。**
+///   受信と組立のスレッドも一緒に遅くなり、毎秒数万パケットを落とした。5秒の判定が
+///   2回続くので間引きも自動で 1/2 になり、窓を戻しても 1/2 のまま残った
+///   (実機、2026-12-23)。画面のスリープは止めない(それは `KeepAwake`)。
+///
+/// 受信スレッドが持つ。窓・低遅延全画面のどちらでも同じように効く
+#[derive(Default)]
+pub struct NoNap {
+    #[cfg(target_os = "macos")]
+    token: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
+}
+
+impl NoNap {
+    /// 毎周呼んでよい。状態が変わったときだけ OS へ伝える
+    #[cfg(target_os = "macos")]
+    pub fn set(&mut self, want: bool) {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        /// NSActivityUserInitiatedAllowingIdleSystemSleep
+        const USER_INITIATED: u64 = 0x00FF_FFFF & !(1 << 20);
+        /// NSActivityLatencyCritical
+        const LATENCY_CRITICAL: u64 = 0xFF_0000_0000;
+        if want == self.token.is_some() {
+            return;
+        }
+        // 受信スレッドには autorelease pool が無いので、ここで作る
+        objc2::rc::autoreleasepool(|_| {
+            // SAFETY: NSProcessInfo はどのスレッドから呼んでもよい。begin が返した印を
+            // 持っておき、end に1回だけ渡す
+            unsafe {
+                let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
+                match self.token.take() {
+                    Some(t) => {
+                        let _: () = msg_send![&*info, endActivity: &*t];
+                    }
+                    None => {
+                        let why = objc2_foundation::NSString::from_str("RetroCast X (receiving video)");
+                        self.token = msg_send![&*info,
+                            beginActivityWithOptions: USER_INITIATED | LATENCY_CRITICAL,
+                            reason: &*why];
+                    }
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn set(&mut self, _want: bool) {}
+}
+
+impl Drop for NoNap {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::{c_char, c_void, CString};
