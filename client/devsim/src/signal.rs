@@ -45,6 +45,16 @@ pub struct Source {
     pub color_bits: u32,
     /// デジタルRGB の色の表(`Mode::palette`)
     pub palette: Option<crate::palette::Palette>,
+    /// 映像出力の一次のなまりの時定数[秒]。0 なら無し(`lag_of`)
+    pub lag_s: f64,
+}
+
+/// 機種ごとの映像出力のなまり。
+///
+/// X68000 は 768x512 の孤立1ドットが白の 64% までしか立たない(2026-09-02 実測)。
+/// `1 - e^(-28.75ns/τ) = 0.64` から約 28ns
+pub fn lag_of(machine_key: &str) -> f64 {
+    if machine_key == "x68000" { 28e-9 } else { 0.0 }
 }
 
 /// 1ラインが映像のどこに当たるか
@@ -98,6 +108,31 @@ pub fn sample_line(
     let row = src.picture_row(l, pic.h);
     let vsync = src.in_vsync(l);
     match src.kind {
+        Kind::Rgb if src.lag_s > 0.0 => {
+            let Some(row) = row else {
+                out.fill([0; 3]);
+                return;
+            };
+            // ドットの頭から次の頭までに残る割合と、いまのドットの頭での値
+            let tau = src.lag_s * t.dotclk_hz;
+            let keep = (-1.0 / tau).exp();
+            let (mut k, mut head) = (0i64, [0.0f64; 3]);
+            let dot = |k: i64| -> [f64; 3] {
+                let x = k - t.hstart as i64;
+                if x < 0 || x >= pic.w as i64 { return [0.0; 3]; }
+                pic.get(x as u32, row).map(|v| v as f64)
+            };
+            for (i, o) in out.iter_mut().enumerate() {
+                let d = i as f64 * dots_per_sample + d0;
+                while (k + 1) as f64 <= d {
+                    let c = dot(k);
+                    head = std::array::from_fn(|j| c[j] + (head[j] - c[j]) * keep);
+                    k += 1;
+                }
+                let (c, r) = (dot(k), (-(d - k as f64) / tau).exp());
+                *o = std::array::from_fn(|j| (c[j] + (head[j] - c[j]) * r).round() as u8);
+            }
+        }
         Kind::Rgb => {
             for (i, o) in out.iter_mut().enumerate() {
                 let d = i as f64 * dots_per_sample + d0;
@@ -228,7 +263,7 @@ mod tests {
         let ms = machines();
         let mc = ms.iter().find(|m| m.key == key).unwrap();
         let md = &mc.modes[mode];
-        Source { kind: mc.kind, timing: md.timing.clone(), color_bits: md.color_bits, palette: md.palette }
+        Source { kind: mc.kind, timing: md.timing.clone(), color_bits: md.color_bits, palette: md.palette, lag_s: 0.0 }
     }
 
     fn stripes(s: &Source) -> Picture {
@@ -258,6 +293,22 @@ mod tests {
         let worst = (0..32).map(|p| contrast(1104, p)).min().unwrap();
         assert!(best >= 250, "best {best}");
         assert!(worst < best, "worst {worst}");
+    }
+
+    /// X68000 の 768x512 の1ドットは白の 64% まで(実測の値)
+    #[test]
+    fn x68000_single_dot_reaches_64_percent() {
+        let mut s = src("x68000", 0);
+        s.lag_s = lag_of("x68000");
+        let pic = stripes(&s);
+        let l = LineRef { field_line: s.timing.vstart + 10, field: 0, abs_odd: false };
+        let peak = (0..32).map(|phase| {
+            let mut out = vec![[0u8; 3]; 1104];
+            sample_line(&s, &pic, l, Tvp { pll_divide: 1104, phase }, 0, &mut 1, &mut out);
+            // 縞の最初の1本だけを見る(繰り返しの中では前の白が残って高く出る)
+            out[264..266].iter().map(|c| c[1]).max().unwrap()
+        }).max().unwrap();
+        assert!((150..=170).contains(&peak), "{peak}");
     }
 
     #[test]

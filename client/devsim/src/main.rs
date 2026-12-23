@@ -38,6 +38,8 @@ struct Args {
     headless: bool,
     inputs: Vec<(Port, String, usize)>,
     cycle: Option<f64>,
+    /// `--headless` の `--cycle` で回すモード番号。空なら全部
+    cycle_modes: Vec<usize>,
     name: Option<String>,
     mac: Option<[u8; 6]>,
 }
@@ -53,7 +55,7 @@ fn parse_port(s: &str) -> Option<Port> {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { port: protocol::DEFAULT_PORT, headless: false, inputs: Vec::new(), cycle: None, name: None, mac: None };
+    let mut a = Args { port: protocol::DEFAULT_PORT, headless: false, inputs: Vec::new(), cycle: None, cycle_modes: Vec::new(), name: None, mac: None };
     let mut it = std::env::args().skip(1);
     while let Some(s) = it.next() {
         let mut val = || it.next().ok_or(format!("{s} に値がありません"));
@@ -68,6 +70,11 @@ fn parse_args() -> Result<Args, String> {
                 a.mac = Some(b.try_into().map_err(|_| format!("--mac {v} は AA:BB:CC:DD:EE:FF の形で"))?);
             }
             "--cycle" => a.cycle = Some(val()?.parse().map_err(|e| format!("--cycle: {e}"))?),
+            // 0,1 のように並べた順に回す(X68000 の 768x512 ⇔ 512x512 の往復など)
+            "--cycle-modes" => {
+                a.cycle_modes = val()?.split(',').map(|v| v.parse())
+                    .collect::<Result<_, _>>().map_err(|e| format!("--cycle-modes: {e}"))?;
+            }
             "--input" => {
                 // rgb15=x68000:0
                 let v = val()?;
@@ -91,7 +98,7 @@ fn parse_args() -> Result<Args, String> {
                 std::process::exit(0);
             }
             "-h" | "--help" => {
-                println!("使い方: retrocastx-devsim [--headless] [--input 端子=機種[:番号]]... [--cycle 秒] [--port N] [--name 名前] [--mac AA:BB:..] [--list]");
+                println!("使い方: retrocastx-devsim [--headless] [--input 端子=機種[:番号]]... [--cycle 秒 [--cycle-modes 0,1]] [--port N] [--name 名前] [--mac AA:BB:..] [--list]");
                 std::process::exit(0);
             }
             _ => return Err(format!("知らない引数: {s}")),
@@ -202,7 +209,7 @@ fn main() {
     }
 
     if args.headless {
-        headless(&sh, &ms, args.cycle);
+        headless(&sh, &ms, args.cycle, &args.cycle_modes);
         return;
     }
 
@@ -229,7 +236,8 @@ fn main() {
 }
 
 /// GUI なしで動かし、1秒ごとに状態を出す
-fn headless(sh: &Arc<Shared>, ms: &[Machine], cycle: Option<f64>) {
+fn headless(sh: &Arc<Shared>, ms: &[Machine], cycle: Option<f64>, only: &[usize]) {
+    let mut step = 0;
     let mut next_cycle = cycle.map(|c| Instant::now() + Duration::from_secs_f64(c));
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -242,7 +250,9 @@ fn headless(sh: &Arc<Shared>, ms: &[Machine], cycle: Option<f64>) {
                 if let Some(inp) = b.inputs[p as usize].clone() {
                     if let Some(mc) = ms.iter().find(|m| m.key == inp.machine_key) {
                         let i = mc.modes.iter().position(|m| m.name == inp.mode.name).unwrap_or(0);
-                        let md = &mc.modes[(i + 1) % mc.modes.len()];
+                        step += 1;
+                        let next = if only.is_empty() { i + 1 } else { only[step % only.len()] };
+                        let md = &mc.modes[next % mc.modes.len()];
                         b.inputs[p as usize] = Some(make_input(mc, md));
                         b.pic_gen += 1;
                         println!("モード切替: {} {}", mc.label, md.name);

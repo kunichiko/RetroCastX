@@ -275,8 +275,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
                         pic = Some((key, pattern::render(w, h, src.color_bits, src.palette, &opt, anim as u32)));
                     }
                     let p = &pic.as_ref().unwrap().1;
-                    let native = capture::native_invert(&inp.machine_key);
-                    let period = cap.next_period(&src, native, p, key, &cfg, noise);
+                    let period = cap.next_period(&src, p, key, &cfg, noise);
                     gen_time += started.elapsed();
                     sent_time += Duration::from_secs_f64(period.lines as f64 * period.line_s);
                     update_preview(&sh, &period, &cfg);
