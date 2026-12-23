@@ -1974,6 +1974,35 @@ impl Session {
             self.input_port,
             profiles::Port::Rgb21 | profiles::Port::Rgb15
         );
+        if rgb_input && self.maybe_x68000() {
+            group(ui, "768 / 512 ドットの自動判別", |ui| {
+                if ui.checkbox(&mut self.dots512, "有効")
+                    .on_hover_text("31.5kHz の 768×512 と 512×512 は同期が同じなので、画素から\n\
+                                    見分けます。分周は 1104 に固定し、512 ドットの画面は\n\
+                                    Viewer で復元します。分周を手で変えるときは切ります。")
+                    .changed()
+                {
+                    self.mark_settings_dirty();
+                }
+                let frame = self.shared.latest_frame();
+                let v = frame.as_ref().and_then(|f| f.dots512_verdict);
+                match (self.dots512, v) {
+                    (false, _) => {}
+                    (true, None) => { ui.small("31.5kHz の X68000 の画面で働きます。"); }
+                    (true, Some(v)) => {
+                        let now = if frame.is_some_and(|f| f.dots512.is_some()) {
+                            "512ドット(復元中)"
+                        } else {
+                            "768ドット(そのまま)"
+                        };
+                        ui.label(format!("判定　{now}"));
+                        ui.small(format!("判定値 {:.3}(512 は 0.10 未満、768 は 0.20 超)　輪郭 {} 列",
+                                         v.score(), v.cols));
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
         if rgb_input {
             group(ui, "ドット復元", |ui| {
                 let available = self.shared.mode.lock().unwrap().as_ref().is_some_and(|m| {

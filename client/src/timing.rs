@@ -224,8 +224,9 @@ pub struct Timing {
     pub burst: Option<Burst>,
     /// 1ドットが何サンプルか(オーバーサンプリングの倍率)。H の dot 数とドットクロックを
     /// これで割って見せる。ボードは htotal = pll_divide サンプルで取っているので、機種の
-    /// ドットクロックの 2〜4 倍で取っていることがある(利用者が選ぶ)
-    pub dot_div: u32,
+    /// ドットクロックの 2〜4 倍で取っていることがある(利用者が選ぶ)。X68000 の 512 ドットを
+    /// 分周 1104 で復元しているときは 1.5(dots512.rs)
+    pub dot_div: f32,
 }
 
 impl Timing {
@@ -266,13 +267,21 @@ impl Timing {
             title,
             sync: SyncMeas::default(),
             burst: None,
-            dot_div: 1,
+            dot_div: 1.0,
         })
+    }
+
+    /// 512 ドットに復元しているときの単位にする(1ドット 1.5 サンプル)
+    pub fn use_dots512(&mut self) {
+        self.dot_div = 1.5;
+        if let Some([x0, x1, ..]) = &mut self.act {
+            *x1 = *x0 + crate::dots512::dots_wide((*x1 - *x0).round() as u32) as f32 * 1.5;
+        }
     }
 
     /// サンプル数 → 表示する dot 数(`dot_div` で割る)
     fn dot(&self, samples: f32) -> String {
-        num(samples / self.dot_div.max(1) as f32)
+        num(samples / self.dot_div.max(1.0))
     }
 
     /// ドット数 → µs
@@ -287,7 +296,7 @@ impl Timing {
 
     /// 表示するドットクロック(サンプリングのクロックを `dot_div` で割ったもの)
     fn dot_clock_mhz(&self) -> f64 {
-        self.htotal as f64 * self.fh_hz / 1e6 / self.dot_div.max(1) as f64
+        self.htotal as f64 * self.fh_hz / 1e6 / self.dot_div.max(1.0) as f64
     }
 }
 
@@ -316,7 +325,7 @@ pub fn rows(t: &Timing) -> Vec<Row> {
     v.push(row("H Freq", "水平同期周波数", format!("{:.3}", t.fh_hz / 1e3), "kHz", String::new(), true));
     v.push(row("V Freq", "垂直同期周波数", format!("{:.3}", t.fv_hz), "Hz", String::new(), false));
     // 分周を選んでいれば、サンプリングのクロックの何分の1かを添える
-    let div_note = if t.dot_div > 1 { format!("1/{} 分周", t.dot_div) } else { String::new() };
+    let div_note = if t.dot_div > 1.0 { format!("1/{} 分周", t.dot_div) } else { String::new() };
     v.push(row("Dot Clock", "ドットクロック", format!("{:.4}", t.dot_clock_mhz()), "MHz", div_note, false));
     let scan = match (t.interlace, t.woven) {
         (false, _) => "プログレッシブ",
@@ -537,7 +546,7 @@ pub fn layout(t: &Timing, w: f32, h: f32, pal: &Palette) -> Vec<Prim> {
     c.bold([16.0, 14.0], format!("タイミングチャート  {}", t.title), 16.0, pal.ink, -1, -1);
     c.text([16.0, 36.0],
            format!("{:.3} kHz / {:.3} Hz   ドットクロック {:.4} MHz   1 dot = {} サンプル(PLL 分周 {})",
-                   t.fh_hz / 1e3, t.fv_hz, t.dot_clock_mhz(), t.dot_div.max(1), num(t.htotal)),
+                   t.fh_hz / 1e3, t.fv_hz, t.dot_clock_mhz(), t.dot_div.max(1.0), num(t.htotal)),
            11.5, pal.muted, -1, -1);
 
     // 右の表
@@ -994,7 +1003,7 @@ mod tests {
             tube: [0.15, 0.95, 0.03, 0.99], title: "768x512".into(),
             sync: SyncMeas::default(),
             burst: None,
-            dot_div: 1,
+            dot_div: 1.0,
         }
     }
 
@@ -1008,7 +1017,7 @@ mod tests {
                               ..Default::default() },
             burst: Some(Burst { x: (-4.0 + 155.0, -4.0 + 220.0), x_measured: true,
                                 lines: Some((9.0, 262.0)) }),
-            dot_div: 1,
+            dot_div: 1.0,
         }
     }
 
@@ -1069,7 +1078,7 @@ mod tests {
         let t = Timing {
             htotal: ht, fh_hz: 15_699.0, fv_hz: 59.92, lines: 262.0, woven: false, interlace: false,
             act: Some([x0, x0 + 1024.0, 41.0, 41.0 + 192.0]), tube: [0.0, 1.0, 0.0, 1.0],
-            title: String::new(), sync, burst: None, dot_div: 2,
+            title: String::new(), sync, burst: None, dot_div: 2.0,
         };
         let r = rows(&t);
         let v = |n: &str| r.iter().find(|x| x.name == n)
@@ -1095,7 +1104,7 @@ mod tests {
     /// オーバーサンプリングの分周: H の dot 数とドットクロックだけを割り、時間は変えない
     #[test]
     fn dot_div_scales_dots_not_time() {
-        let t = Timing { dot_div: 2, ..measured() };
+        let t = Timing { dot_div: 2.0, ..measured() };
         let r = rows(&t);
         let get = |n: &str| r.iter().find(|x| x.name == n).unwrap();
         assert_eq!(get("H Total").value, "552");
@@ -1106,11 +1115,26 @@ mod tests {
         // 縦はそのまま
         assert_eq!(get("V Total").value, "568");
         // 割り切れない分周は小数で出る(分周が合っていない目安)
-        let t3 = Timing { dot_div: 3, ..measured() };
+        let t3 = Timing { dot_div: 3.0, ..measured() };
         assert_eq!(rows(&t3).iter().find(|x| x.name == "H Active").unwrap().value, "256");
         assert_eq!(rows(&t3).iter().find(|x| x.name == "H Total").unwrap().value, "368");
-        let t5 = Timing { dot_div: 5, ..measured() };
+        let t5 = Timing { dot_div: 5.0, ..measured() };
         assert_eq!(rows(&t5).iter().find(|x| x.name == "H Total").unwrap().value, "220.8");
+    }
+
+    /// X68000 の 512 ドットを分周 1104 で復元中: 1ドット 1.5 サンプルで、分周 736 で
+    /// 取ったときと同じ値になる。右へ広がって測れた 770 は 512 ドットに直す
+    #[test]
+    fn restored_512_dots_read_like_736() {
+        let mut t = Timing { act: Some([210.0, 980.0, 35.0, 547.0]), ..measured() };
+        t.use_dots512();
+        let r = rows(&t);
+        let get = |n: &str| r.iter().find(|x| x.name == n).unwrap();
+        assert_eq!(get("H Total").value, "736");
+        assert_eq!(get("H Active").value, "512");
+        assert_eq!(get("Dot Clock").value, "23.1840");
+        assert_eq!(get("Dot Clock").time, "1/1.5 分周");
+        assert_eq!(get("H Total").time, rows(&measured()).iter().find(|x| x.name == "H Total").unwrap().time);
     }
 
     /// ボードの読み値の解き方。ゲートウェアのシミュレーション

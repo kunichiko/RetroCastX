@@ -792,7 +792,8 @@ fn render_thread(
                     // 幾何は Session が作ったもの(ウィンドウと同じ render_params)。
                     // 管面の形はシェーダと同じ計算で決める(render::tube_aspect。テクスチャの
                     // 画素数の比は htotal に絞った幅なので使えない)
-                    let p = live.lock().unwrap().params.clone().unwrap_or_default();
+                    let mut p = live.lock().unwrap().params.clone().unwrap_or_default();
+                    p.dots512 = frame.dots512.map(|g| g.uniform());
                     let a = render::tube_aspect(&p, w, h);
                     let aspect = crate::geometry::display_aspect((w as f32, h as f32), a, p.rotate);
                     let (sw, sh) = (gpu.config.width.max(1) as f32,

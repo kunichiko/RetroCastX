@@ -33,6 +33,7 @@ mod assembler;
 mod auto_skip;
 mod dot_scan;
 mod dots;
+mod dots512;
 mod tail;
 mod decode_worker;
 mod discovery;
@@ -1612,6 +1613,10 @@ struct Session {
     auto_skip: auto_skip::Detector,
     /// コンポジットの3次元コム(settings::Settings::ntsc_comb3d)
     ntsc_comb3d: bool,
+    /// 512 ドットの見分けと復元(settings::Settings::dots512)
+    dots512: bool,
+    /// いま描いているフレームの復元の格子
+    frame_dots512: Option<dots512::Grid>,
     /// インターレースの出し方(settings::Settings::deint_mode)
     deint_mode: assembler::Deint,
     /// 補間の状況を計測帯にラインごとに出す / 映像の画素に色を重ねる(調査用)。
@@ -2031,6 +2036,8 @@ impl Session {
             auto_skipped: false,
             auto_skip: auto_skip::Detector::default(),
             ntsc_comb3d: cfg.ntsc_comb3d,
+            dots512: cfg.dots512,
+            frame_dots512: None,
             deint_mode: cfg.deint_mode,
             deint_show_rows: false,
             deint_tint: false,
@@ -2234,6 +2241,7 @@ impl Session {
             let picked = std::time::Instant::now();
             self.loupe.accept(&frame);
             self.frame_size = (frame.width as u32, frame.height as u32);
+            self.frame_dots512 = frame.dots512;
             self.mode_switch.on_frame(frame.lines, picked);
             self.deint_rows = frame.deint_rows.clone();
             // ★ウィンドウ表示は eframe が present するので、測れるのは拾うまで。
@@ -2256,6 +2264,7 @@ impl Session {
             let Some(frame) = frame else { return };
             self.loupe.accept(&frame);
             self.frame_size = (frame.width as u32, frame.height as u32);
+            self.frame_dots512 = frame.dots512;
             self.mode_switch.on_frame(frame.lines, std::time::Instant::now());
             self.deint_rows = frame.deint_rows.clone();
         }
@@ -2414,7 +2423,9 @@ impl Session {
         //   解像度表示(shown_size_est、モード中の最大)を使っていて、前のモードの値が
         //   残ると図は 640×400 なのに見出しだけ 1057×512 と出た(PC-9801、2026-12-08)。
         //   幅は選んだ分周で割ったドット数にする(H の値と揃える)
-        let div = self.timing_dot_div.max(1) as f32;
+        t.dot_div = self.timing_dot_div.max(1) as f32;
+        if self.frame_dots512.is_some() { t.use_dots512(); }
+        let div = t.dot_div;
         t.title = match t.act {
             Some([x0, x1, ..]) => {
                 let i = if il { "i" } else { "" };
@@ -2433,7 +2444,6 @@ impl Session {
             }
             None => "測定中".into(),
         };
-        t.dot_div = self.timing_dot_div;
         {
             let st = self.shared.config_state.lock().unwrap();
             t.sync = timing::decode_sync(self.timing_sync_src(), |k| st.get(&k).copied(), t.htotal);
@@ -2497,6 +2507,7 @@ impl Session {
         let t = self.timing_now();
         let mut light = self.timing_light;
         let mut div = self.timing_dot_div;
+        let dots512 = self.frame_dots512.is_some();
         let mut close = false;
         let mut save: Option<&'static str> = None;
         let builder = egui::ViewportBuilder::default()
@@ -2517,9 +2528,10 @@ impl Session {
                     //   (pll_divide が機種のドット数の整数倍)。H の値を機種のドットで
                     //   読みたいときに、1ドットを何サンプルとみなすかを選ぶ
                     ui.label("ドット");
-                    egui::ComboBox::from_id_salt("timing_dot_div")
+                    // 512 ドットに復元しているときは 1.5 に決まっているので選ばせない
+                    ui.add_enabled_ui(!dots512, |ui| egui::ComboBox::from_id_salt("timing_dot_div")
                         .width(64.0)
-                        .selected_text(format!("1/{div}"))
+                        .selected_text(if dots512 { "1/1.5".into() } else { format!("1/{div}") })
                         .show_ui(ui, |ui| {
                             for n in [1u32, 2, 3, 4, 5, 6, 8] {
                                 ui.selectable_value(&mut div, n, format!("1/{n}"));
@@ -2529,7 +2541,7 @@ impl Session {
                         .on_hover_text("1ドットを何サンプルとみなすか。ボードが機種のドットクロックの\n\
                                         2〜4 倍で取っているときに、H の値とドットクロックを\n\
                                         機種のドットに直して読めます(時間は変わりません)。\n\
-                                        割り切れずに小数が出るなら、その倍率ではありません");
+                                        割り切れずに小数が出るなら、その倍率ではありません"));
                     if !MOBILE {
                         ui.separator();
                         ui.add_enabled_ui(t.is_some(), |ui| {
@@ -2698,6 +2710,7 @@ impl Session {
             frame_skip_fields: self.frame_skip_fields,
             jumbo: self.jumbo,
             ntsc_comb3d: self.ntsc_comb3d,
+            dots512: self.dots512,
             deint_mode: self.deint_mode,
             tune_phase: self.tune_phase,
             input_port: self.input_port,
@@ -4376,7 +4389,7 @@ impl Session {
                        st.active_w as u32, st.active_h as u32);
             geometry::union_rect(span, act)
         };
-        geometry::params(m.as_ref(), self.vtotal_smooth.get(), act, &geometry::Inputs {
+        let p = geometry::params(m.as_ref(), self.vtotal_smooth.get(), act, &geometry::Inputs {
             rotate: self.rotate,
             tube: self.tube_aspect_eff(),
             filter: self.filter,
@@ -4384,7 +4397,8 @@ impl Session {
             time_based: self.tube_time_based,
             mon: self.mon,
             vbp: self.tune_vbp.max(0) as u32,
-        })
+        });
+        render::Params { dots512: self.frame_dots512.map(|g| g.uniform()), ..p }
     }
 
     /// 実行時に調整できるキーの一覧。読み戻しと表示の同期に使う
@@ -5009,7 +5023,7 @@ impl Session {
         })
     }
 
-    /// (送っている幅[サンプル], 高さ[ライン], インターレースか, 機種のドット数の推定)
+    /// (送っている幅[サンプル]。512 ドットに復元中はドット, 高さ[ライン], インターレースか, 機種のドット数の推定)
     fn shown_size_est(&self) -> Option<(u32, u32, bool, Option<u32>)> {
         let (il, key) = {
             let m = self.shared.mode.lock().unwrap();
@@ -5030,7 +5044,9 @@ impl Session {
             (il, fit(st.span_w, fw).max(fit(st.active_w, fw)),
              fit(st.span_h, fh).max(fit(st.active_h, fh)))
         };
-        let key = key | (il as u64) << 63;
+        // 768 と 512 は MODE が同じなので、判定の結果も鍵に入れる(512 で測った 770 が
+        // 768 に戻った後も最大として残る)
+        let key = key | (il as u64) << 63 | (self.frame_dots512.is_some() as u64) << 62;
         // ★**モードが変わってしばらくは、最大に採らない。** 測定と統計は少し遅れて
         //   追いつくので、変わった直後の値は前のモードのものが混じる。分周だけ
         //   変わる(簡易スキャン)とフレームの大きさが同じで、測定器の捨てる処理
@@ -5059,6 +5075,11 @@ impl Session {
         // 1〜3 サンプル広く測れる(1:1 の XGA でも 1025)。四捨五入だとファミコンの
         // 256 ドット(×4)が 1027 → 257 と出た。広がりは倍率未満なので切り捨てで消える
         let est = (over > 1).then(|| w / over);
+        // 512 ドットに復元しているときは、描いているのもドットの方なので主もドット数で出す
+        let (w, est) = if self.frame_dots512.is_some() {
+            let d = dots512::dots_wide(w);
+            (d, Some(d))
+        } else { (w, est) };
         Some((w, if il { h } else { h / 2 }, il, est))
     }
 
@@ -5206,6 +5227,46 @@ impl Session {
          exact.and_then(|s| s.pll).or(whole.and_then(|s| s.pll)))
     }
 
+    /// 選んでいる機種が X68000 か。「汎用」なら、信号から X68000 と推定できるか
+    fn maybe_x68000(&self) -> bool {
+        let p = self.base_profile().or_else(|| {
+            let fh = self.shared.mode.lock().unwrap().as_ref()
+                .map_or(0.0, |m| m.hfreq_mhz_x1000 as f64 / 1000.0);
+            profiles::best_generic_vt(self.input_port, fh, self.mode_vtotal()).map(|(p, _)| p)
+        });
+        p.is_some_and(|p| p.key == "x68000")
+    }
+
+    /// いまの信号が、分周 1104 のまま 512 ドットを見分ける対象か(dots512.rs)。
+    /// X68000 の 31.5kHz / 568 ライン(768x512 と 512x512 が同じ同期で出るモード)だけ
+    fn dots512_applies(&self) -> bool {
+        self.dots512 && !self.standby() && self.input_port.uses_tvp()
+            && !self.pll_locked_by_format()
+            && self.maybe_x68000()
+            && self.shared.mode.lock().unwrap().as_ref().is_some_and(|m|
+                m.mflags & 0x0001 == 0 && m.vtotal.abs_diff(568) <= 2
+                    && m.hfreq_mhz_x1000.abs_diff(31_500_000) < 100_000)
+    }
+
+    /// 見分ける対象なら、分周を 1104 に保つ。736 で待つと 768 へ戻ったことに気づけない。
+    /// スキャンの最中は触らない
+    fn hold_dots512_pll(&mut self) {
+        let pll = dots512::PLL;
+        if self.auto.is_some() || self.mode_switch.blanking() || self.pll_key == 0
+            || self.tune_pll_divide <= 0 || self.tune_pll_divide == pll as i32
+            || !self.dots512_applies()
+        {
+            return;
+        }
+        self.set_pll(pll);
+        // 位相は分周ごとに違うので、736 で合わせた値は持ち込まない
+        self.tune_phase = 16;
+        self.send_cfg(protocol::CFG_KEY_PHASE, 16);
+        let v = Self::pll_ctl_for(pll as f64 * Self::FH_MAX_HZ, pll);
+        self.send_cfg(protocol::CFG_KEY_PLL_CTL, v as u32);
+        self.mark_settings_dirty();
+    }
+
     fn follow_band(&mut self) {
         // 取り込みの無い端子では、届いている MODE は前の端子(TVP)のもの。
         // 追うと前の端子の帯域を待機中の機種の値としてしまう
@@ -5253,6 +5314,17 @@ impl Session {
         //   その MODE がまだ確定した帯域のものでなければ(切り替わりの途中)次を待つ
         let mb = *self.shared.mode_band.lock().unwrap();
         if mb.band != khz {
+            return;
+        }
+        // ★**`shared.mode` が追いつくまで待つ。** 帯域(mode_band)は MODE が届いた時点で
+        //   変わるが、shared.mode はフレームと一緒に出るので最大1フレーム古い。
+        //   下はライン数と fH を shared.mode から読むので、X68000 を 31 → 15kHz に
+        //   替えると、前の 568 ラインを見て覚えてある 1216 を 1104 に置き換えた
+        //   (2026-12-23 実機)。31kHz どうし(768x512 と VGA)もあるので fV まで見る
+        let caught_up = self.shared.mode.lock().unwrap().as_ref().is_some_and(|m|
+            geometry::band_of(m.hfreq_mhz_x1000 as f32 / 1_000_000.0) == mb.band
+                && geometry::fv_hz(m) == mb.fv);
+        if !caught_up {
             return;
         }
         let key = mb.fv.map_or(khz, |f| geometry::band_fv_key(khz, f));
@@ -5309,7 +5381,11 @@ impl Session {
         };
         let saved = lookup_with_band(&self.band_pll, &geo, key)
             .or(self.preset_for(&geo, key).1)
-            .or_else(estimated);
+            .or_else(estimated)
+            // 以前に 736 で覚えた値は使わない(`hold_dots512_pll`)
+            .map(|v| if v[0] != dots512::PLL && self.dots512_applies() {
+                [dots512::PLL, 16]
+            } else { v });
         if let Some(v) = saved {
             // ★**ラインバッファに入らない PLL は使わない。** 2048 を超えると、1ラインの
             //   右の端が取り込まれない(TVP の上限 2304 ではなくこちらが実用の上限)
@@ -5551,6 +5627,16 @@ impl Session {
                  「同期の調整」のドットクロックに、水晶の周波数を入れて合わせてください"
             }.into());
             return;
+        }
+        // 分周を 1104 に保つ信号では、合わせるのは位相だけ。512 ドットの絵では
+        // 1ドットが 1.5 サンプルで位相がほとんど効かず、768 に合う位相を選べない
+        if self.dots512_applies() {
+            if self.frame_dots512.is_some() {
+                self.auto_done = Some("512ドットの画面として復元中です。\
+                    位相は 768×512 の画面で合わせてください".into());
+                return;
+            }
+            cands.retain(|c| c.pll_divide == dots512::PLL);
         }
         // htotal の降順に並べ替える。これが測る順番(=降りる順番)
         cands.sort_by(|a, b| b.htotal.cmp(&a.htotal));
@@ -8499,6 +8585,9 @@ impl Session {
         *self.shared.tail.lock().unwrap() = (dots.tail_enabled && code != 0 && self.auto.is_none()).then_some(dots.tail);
         self.shared.dot_code.store(code, std::sync::atomic::Ordering::Relaxed);
         self.shared.native_correction.store(if raw_scan || !dots.native_enabled || dots.mode != dots::Mode::Off { 0 } else { dots.inverse | (dots.native_right << 16) }, std::sync::atomic::Ordering::Relaxed);
+        // スキャンは復元していない絵で測る
+        self.shared.dots512.store(self.auto.is_none() && self.dots512_applies(),
+            std::sync::atomic::Ordering::Relaxed);
         self.shared.comb3d.store(self.ntsc_comb3d, std::sync::atomic::Ordering::Relaxed);
         self.shared.deint.store(self.deint_mode.to_u8(), std::sync::atomic::Ordering::Relaxed);
         // ラインごとの表示は計測帯に描くので、計測帯があるときだけ内訳を作らせる
@@ -8558,6 +8647,7 @@ impl Session {
         self.auto_step();
         self.scan_after_switch();
         self.follow_band();
+        self.hold_dots512_pll();
         self.autofit_tick();
         self.follow_mode();
         self.sync_tune_from_board();
@@ -8958,6 +9048,75 @@ mod tests {
             s.toggle_fit();
             assert_eq!(s.mon, geometry::fit_mon_fill(&s.render_params(), fill).unwrap());
         }
+    }
+
+    /// X68000 の 31.5kHz / 568 ラインでは、前に 736 で合わせてあっても 1104 で待つ。
+    /// VGA(525 ライン)や、切ってあるときは触らない
+    #[test]
+    fn x68000_31k_waits_at_1104() {
+        for (port_key, vtotal, on, want) in
+            [("x68000", 568, true, 1104), ("", 568, true, 1104),
+             ("x68000", 525, true, 736), ("x68000", 568, false, 736)]
+        {
+            let mut cfg = settings::Settings::default();
+            cfg.input_port = profiles::Port::Rgb15;
+            cfg.dots512 = on;
+            let audio = audio_opts(&cfg, &CliOverrides::default());
+            let mut s = Session::new(0, &Default::default(), None, 0, None, None,
+                "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+            s.source_profile = port_key.into();
+            s.pll_key = 31;
+            s.tune_pll_divide = 736;
+            *s.shared.mode.lock().unwrap() = Some(protocol::Mode {
+                mode_id: 1, pixfmt: 0, mflags: 0, hactive: 2048, htotal: 736,
+                vactive: 1136, vtotal, dotclk_hz: 0, hfreq_mhz_x1000: 31_500_000,
+                vfreq_mhz_x1000: 55_458, frame_clocks: 0, frame_lines: 0,
+                frame_vsyncs: 0, sys_clk_hz: 0, seq: 0,
+            });
+            s.hold_dots512_pll();
+            assert_eq!(s.tune_pll_divide, want, "{port_key:?} {vtotal} {on}");
+        }
+    }
+
+    /// 31 → 15kHz の切り替わりで、帯域だけ先に変わり、MODE の諸元はまだ前のもの
+    /// (フレームと一緒に出るので遅れる)瞬間がある。そこで分周を決めない
+    #[test]
+    fn band_change_waits_for_the_matching_mode() {
+        let mut cfg = settings::Settings::default();
+        cfg.input_port = profiles::Port::Rgb15;
+        let audio = audio_opts(&cfg, &CliOverrides::default());
+        let mut s = Session::new(0, &Default::default(), None, 0, None, None,
+            "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+        s.source_profile = "x68000".into();
+        s.geo_prof = s.geo();
+        let mode = |khz: u32, fv: u32, vtotal| protocol::Mode {
+            mode_id: 1, pixfmt: 0, mflags: 0, hactive: 2048, htotal: 1104,
+            vactive: vtotal * 2, vtotal, dotclk_hz: 0, hfreq_mhz_x1000: khz,
+            vfreq_mhz_x1000: fv, frame_clocks: 0, frame_lines: 0,
+            frame_vsyncs: 0, sys_clk_hz: 0, seq: 0,
+        };
+        let (m31, m15) = (mode(31_500_000, 55_458, 568), mode(15_980_000, 61_340, 261));
+        let key = geometry::fv_hz(&m15).map_or(15, |f| geometry::band_fv_key(15, f));
+        let geo = s.geo_prof.clone();
+        s.band_pll.insert((geo, key), [1216, 12]);
+        (s.pll_key, s.tune_pll_divide, s.tune_phase) = (31, 1104, 20);
+        s.pll_loaded = [1104, 20];
+        // 帯域は 15kHz に確定、shared.mode は 31kHz のまま
+        let now = std::time::Instant::now();
+        s.mode_switch.on_mode(15, 2, 522, 0, now);
+        s.mode_switch.on_mode(15, 3, 522, 0, now);
+        *s.shared.mode_band.lock().unwrap() = receiver::ModeBand {
+            band: 15, repeats: 3, vactive: 522, frame_clocks: 0,
+            fv: geometry::fv_hz(&m15), seq: 3,
+        };
+        assert_eq!(s.mode_switch.band(), Some(15));
+        *s.shared.mode.lock().unwrap() = Some(m31);
+        s.follow_band();
+        assert_eq!((s.pll_key, s.tune_pll_divide), (31, 1104), "古い諸元で決めた");
+        *s.shared.mode.lock().unwrap() = Some(m15);
+        s.follow_band();
+        s.hold_dots512_pll();
+        assert_eq!((s.pll_key, s.tune_pll_divide, s.tune_phase), (key, 1216, 12));
     }
 
     /// ドットクロックの欄は、打っている途中では値を変えず、Enter で値の確定と

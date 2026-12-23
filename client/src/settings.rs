@@ -209,6 +209,8 @@ pub struct Settings {
     pub jumbo: bool,
     /// コンポジットの3次元コム。既定は使う(モバイルでは重くて追いつかないことがある)
     pub ntsc_comb3d: bool,
+    /// X68000 の 31.5kHz は分周 1104 のまま、512 ドットのモードを見分けて復元する
+    pub dots512: bool,
     /// インターレースの出し方(assembler::Deint)
     pub deint_mode: crate::assembler::Deint,
     /// 選んでいる入力端子
@@ -533,6 +535,7 @@ impl Default for Settings {
             frame_skip_fields: false,
             jumbo: false,
             ntsc_comb3d: true,
+            dots512: true,
             deint_mode: Default::default(),
             // 既定は D-SUB15 の汎用。配っている基板で一番多く使われる端子で、
             // 機種を選ばなくても X68000 / VGA / PC-9801 のどれかとして探せる
@@ -838,6 +841,7 @@ impl Settings {
                 "frame_skip_fields" => s.frame_skip_fields = v == "true",
                 "jumbo" => s.jumbo = v == "true",
                 "ntsc_comb3d" => s.ntsc_comb3d = v != "false",
+                "dots512" => s.dots512 = v != "false",
                 "deint_mode" => {
                     if let Some(d) = crate::assembler::Deint::from_key(v) { s.deint_mode = d }
                 }
@@ -1180,6 +1184,7 @@ impl Settings {
              frame_skip_fields = {}\n\
              jumbo = {}\n\
              ntsc_comb3d = {}\n\
+             dots512 = {}\n\
              deint_mode = {}\n\
              tube_time_based = {}\n\
              mon = {:.4},{:.4},{:.4},{:.4}\n\
@@ -1231,6 +1236,7 @@ impl Settings {
             self.frame_skip_fields,
             self.jumbo,
             self.ntsc_comb3d,
+            self.dots512,
             self.deint_mode.key(),
             self.tube_time_based,
             self.mon[0], self.mon[1], self.mon[2], self.mon[3],
