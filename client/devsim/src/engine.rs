@@ -9,6 +9,7 @@
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -131,9 +132,11 @@ struct Current {
 
 /// 音声の系統と、その端子・音色(music.rs。系統ごとに音色を変えて聞き分ける)
 const AUDIO_SOURCES: [(u8, Port, Voice); 3] =
-    [(0, Port::Rgb15, Voice::Square), (1, Port::Rgb21, Voice::Triangle), (3, Port::Video, Voice::Pulse)];
+    [(0, Port::Rgb15, Voice::Brass), (1, Port::Rgb21, Voice::EPiano), (3, Port::Video, Voice::Pulse)];
 const AUDIO_N: usize = 240;
 const AUDIO_RATE: u32 = 48_000;
+/// 曲(-1..1)を PCM16 にするときの倍率
+pub const AUDIO_GAIN: f64 = 7000.0;
 
 pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
     raise_thread_priority();
@@ -150,7 +153,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
     let mut mode_at = Instant::now();
     let mut mode_sent: Option<(u32, u32)> = None;
     let mut audio_at = Instant::now();
-    let mut tunes = AUDIO_SOURCES.map(|s| Tune::new(s.2));
+    let tunes = AUDIO_SOURCES.map(|s| spawn_tune(s.2));
     let mut buf = vec![0u8; 2048];
     let mut out_pkts: Vec<Vec<u8>> = Vec::new();
     // 1秒ごとの統計
@@ -342,8 +345,9 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
                 if mask & (1 << src) == 0 {
                     continue;
                 }
-                let on = tone && ports[i];
-                let p = audio_packet(src, frame, &mut seq, &mut tunes[i], on);
+                // 鳴らさない間は取り出さない(曲はそこで待ち、戻したとき続きから鳴る)
+                let pcm = if tone && ports[i] { tunes[i].try_recv().ok() } else { None };
+                let p = audio_packet(src, frame, &mut seq, pcm.as_ref());
                 send(&sock, &sh, &p, dest.unwrap(), &mut st_pkts, &mut st_bytes);
             }
         }
@@ -540,7 +544,34 @@ fn update_preview(sh: &Shared, period: &Period, cfg: &CapCfg) {
     pv.serial += 1;
 }
 
-fn audio_packet(src: u8, frame: u16, seq: &mut u16, tune: &mut Tune, on: bool) -> Vec<u8> {
+/// 音声1パケットぶんの PCM(左右交互)
+type Pcm = [i16; AUDIO_N * 2];
+
+/// 曲を先に作っておくスレッドを立てる。
+/// ★**送出スレッドで計算しない。** 映像のラインを送る合間が短く、曲の計算を挟むと
+///   その分だけ映像が遅れる。溜まったら待つので、作るのは送った分だけ。受け取る側が
+///   無くなると終わる
+fn spawn_tune(voice: Voice) -> Receiver<Pcm> {
+    let (tx, rx) = sync_channel(20); // 100ms ぶん
+    std::thread::spawn(move || {
+        let mut tune = Tune::new(voice);
+        loop {
+            let mut pcm = [0i16; AUDIO_N * 2];
+            for lr in pcm.chunks_exact_mut(2) {
+                let (l, r) = tune.next(AUDIO_RATE);
+                lr[0] = (l * AUDIO_GAIN) as i16;
+                lr[1] = (r * AUDIO_GAIN) as i16;
+            }
+            if tx.send(pcm).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// pcm が無ければ無音のパケットを作る
+fn audio_packet(src: u8, frame: u16, seq: &mut u16, pcm: Option<&Pcm>) -> Vec<u8> {
     let mut p = vec![proto::MAGIC, proto::VERSION, proto::TYPE_AUDIO, 0];
     p.extend_from_slice(&frame.to_le_bytes());
     p.extend_from_slice(&seq.to_le_bytes());
@@ -550,12 +581,9 @@ fn audio_packet(src: u8, frame: u16, seq: &mut u16, tune: &mut Tune, on: bool) -
     p.extend_from_slice(&(AUDIO_N as u16).to_le_bytes());
     p.extend_from_slice(&AUDIO_RATE.to_le_bytes());
     p.extend_from_slice(&0u32.to_le_bytes());
-    for _ in 0..AUDIO_N {
-        // 曲は止めずに進める(切った端子を戻したとき、途中から鳴る)
-        let s = tune.next(AUDIO_RATE);
-        let v = if on { (s * 7000.0) as i16 } else { 0 };
-        p.extend_from_slice(&v.to_le_bytes());
-        p.extend_from_slice(&v.to_le_bytes());
+    match pcm {
+        Some(pcm) => p.extend(pcm.iter().flat_map(|v| v.to_le_bytes())),
+        None => p.resize(p.len() + AUDIO_N * 4, 0),
     }
     p
 }
@@ -568,9 +596,11 @@ mod tests {
     #[test]
     fn audio_packet_parses() {
         let mut seq = 0;
-        let mut tune = Tune::new(Voice::Triangle);
-        let p = audio_packet(1, 3, &mut seq, &mut tune, true);
+        let pcm = spawn_tune(Voice::EPiano).recv().unwrap();
+        let p = audio_packet(1, 3, &mut seq, Some(&pcm));
         let Ok(Packet::Audio(a)) = proto::parse(&p) else { panic!() };
         assert_eq!((a.source, a.nsamples, a.rate_hz), (1, 240, 48_000));
+        // 無音のパケットも同じ長さ
+        assert_eq!(audio_packet(1, 3, &mut seq, None).len(), p.len());
     }
 }
