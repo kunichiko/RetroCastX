@@ -5,7 +5,7 @@ use crate::decode_worker::DecodeWorker;
 use crate::ntsc;
 use crate::protocol::{self as proto, Packet};
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct CompletedFrame {
     pub grid: Option<crate::dots::Grid>,
     pub dot_scores: Option<crate::dots::Scores>,

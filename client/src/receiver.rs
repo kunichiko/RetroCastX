@@ -620,6 +620,108 @@ impl NoiseMeter {
     }
 }
 
+/// フレーム全体を走査する測定器の一式。
+#[derive(Default)]
+struct Meters {
+    noise: NoiseMeter,
+    abox: ActiveBox,
+    tune: TuneMeter,
+    weave: WeaveMeter,
+}
+
+impl Meters {
+    fn feed(&mut self, rgba: &[u8], width: usize, height: usize, shared: &Shared) {
+        self.noise.feed(rgba);
+        self.abox.feed(rgba, width, height);
+        let n0 = self.tune.n;
+        self.tune.feed(rgba, width, height);
+        if self.tune.n != n0 {
+            *shared.tune_live.lock().unwrap() = (self.tune.n, self.tune.sharp, self.tune.occ);
+        }
+        self.weave.feed(rgba, width, height);
+        *shared.meters.lock().unwrap() = self.readings();
+    }
+
+    fn readings(&self) -> MeterReadings {
+        MeterReadings {
+            noise: (self.noise.flicker, self.noise.level),
+            abox: (self.abox.x, self.abox.y, self.abox.w, self.abox.h),
+            span: (self.tune.bx, self.tune.by, self.tune.bw, self.tune.bh),
+            tune: (self.tune.n, self.tune.sharp, self.tune.occ),
+            weave: (self.weave.n, self.weave.err),
+        }
+    }
+}
+
+/// 測定器の最新の値。`tick_stats` が統計へ写す
+#[derive(Default, Clone, Copy)]
+pub struct MeterReadings {
+    /// (ちらつき%, 平均の大きさ)
+    noise: (f32, f32),
+    /// ActiveBox の x, y, w, h
+    abox: (u16, u16, u16, u16),
+    /// TuneMeter の外接矩形 x, y, w, h
+    span: (u16, u16, u16, u16),
+    /// (測定回数, 鋭さ, 占有率)
+    tune: (u64, f32, f32),
+    /// (測定回数, ずれ)
+    weave: (u64, f32),
+}
+
+/// 測定を受け持つスレッド。
+///
+/// ★**組み立てのスレッドで測らない。** 測定は8フレームに1回全部が重なり、Windows 機
+///   (i7-8700T)では 18〜25ms かかった。1フレーム(18ms)を超えるので次のフレームの
+///   完成が遅れ、間隔が 9ms / 27ms に割れて、60Hz の描画1回に2枚入った分が捨てられた
+///   (55.4fps の信号で表示 48〜51fps、2026-12-23)
+///
+/// ★**待ち行列は持たない。** 測定中に来たフレームは測らずに飛ばす。溜めると古い絵の
+///   測定値が後から出て、スキャンが設定を変える前の値を採ってしまう
+struct MeterThread {
+    tx: Option<std::sync::mpsc::SyncSender<Arc<CompletedFrame>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MeterThread {
+    fn spawn(shared: Arc<Shared>) -> Self {
+        // 深さ 0 = 相手が受け取りを待っているときだけ渡せる
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<CompletedFrame>>(0);
+        let thread = std::thread::spawn(move || {
+            let mut meters = Meters::default();
+            while let Ok(f) = rx.recv() {
+                meters.feed(&f.rgba, f.width, f.height, &shared);
+            }
+        });
+        Self { tx: Some(tx), thread: Some(thread) }
+    }
+
+    /// 手が空いていれば渡して true。測定中なら何もせず false(待たない)
+    fn offer(&self, frame: &Arc<CompletedFrame>) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.try_send(frame.clone()).is_ok())
+    }
+}
+
+impl Drop for MeterThread {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// 使い終わったフレームから、もう誰も読んでいないものを1つ取り出す。
+///
+/// 描画や測定がまだ読んでいるものは残す。空いているものは次のために1つだけ取って
+/// おく(測定が1枚つかんでいる間も、画面のバッファを確保し直さずに済む)
+fn take_idle<T>(retired: &mut Vec<Arc<T>>) -> Option<T> {
+    let i = retired.iter().position(|f| Arc::strong_count(f) == 1)?;
+    let taken = Arc::try_unwrap(retired.swap_remove(i)).ok();
+    let mut kept = false;
+    retired.retain(|f| Arc::strong_count(f) > 1 || !std::mem::replace(&mut kept, true));
+    taken
+}
+
 #[derive(Clone)]
 pub struct BoardInfo {
     pub addr: String,
@@ -729,6 +831,8 @@ pub struct Shared {
     ///   設定を変える前の絵の値を変えた後の値として採っていた(位相 20 の点に
     ///   位相 16 の 331 が入った、実測 2026-12-08)。測定は 4 フレームに1回(約 70ms)
     pub tune_live: Mutex<(u64, f32, f32)>,
+    /// 測定器の最新の値(`MeterThread` が書き、`tick_stats` が統計へ写す)
+    meters: Mutex<MeterReadings>,
     /// 見つかっているボード。**キーはMAC。**
     ///
     /// ★**IPで索いてはいけない。** 以前は送信元アドレスをキーにしていたので、
@@ -1325,13 +1429,10 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     // フレーム差し替えでUIを待った時間(合計と最大)。統計で出す
     let mut publish_wait_us = 0u64;
     let mut publish_wait_max_us = 0u64;
-    let mut noise = NoiseMeter::default();
+    let meters = MeterThread::spawn(shared.clone());
     // 解析の間引き(下の METER_EVERY)
     let mut meter_tick = 0u32;
     let mut retired = Vec::new();
-    let mut abox = ActiveBox::default();
-    let mut tune = TuneMeter::default();
-    let mut weave = WeaveMeter::default();
     // モード変化ログ用の直近キー
     let mut mode_key: Option<(u16, u16, u16, u16, u32, u32, u32)> = None;
     // 実際の送信先。ユニキャストを指定されても、経路が無い環境では何も返って
@@ -1744,7 +1845,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             Err(_) => {
                 asm.finish_seq_if_idle(Instant::now());
                 settle.apply(Instant::now(), &mut asm, &shared);
-                tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
+                tick_stats(&shared, &mut asm, &mut last_report,
                    &mut bytes_since, &mut frame_rate,
                    &mut publish_wait_us, &mut publish_wait_max_us);
                 continue;
@@ -1977,28 +2078,17 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             //   統計が1フレーム遅れるだけなので、計測の意味は変わらない。
             if let Some(old) = old {
                 // ★**モバイルでは4フレームに1回だけ測る。** 4つともフレーム全体を
-                //   走査するので、Pixel 10 で 8fsc のコンポジットでは受信ループの
-                //   時間の約3割を使い、受信キューから溢れる原因になっていた。
-                //   表示用の統計なので間引いても困らない
+                //   走査するので、Pixel 10 で 8fsc のコンポジットでは1コアの
+                //   約3割を使っていた。表示用の統計なので間引いても困らない
                 meter_tick = meter_tick.wrapping_add(1);
                 if meter_tick % METER_EVERY == 0 {
-                    noise.feed(&old.rgba);
-                    abox.feed(&old.rgba, old.width, old.height);
-                    let n0 = tune.n;
-                    tune.feed(&old.rgba, old.width, old.height);
-                    if tune.n != n0 {
-                        *shared.tune_live.lock().unwrap() = (tune.n, tune.sharp, tune.occ);
-                    }
-                    weave.feed(&old.rgba, old.width, old.height);
+                    meters.offer(&old);
                 }
-                // 転送中なら次回以降に回収。新たな読み手は最新フレームだけを取る。
+                // 転送中・測定中なら次回以降に回収。新たな読み手は最新フレームだけを取る。
                 retired.push(old);
-                if let Some(i) = retired.iter().position(|f| Arc::strong_count(f) == 1) {
-                    if let Ok(f) = Arc::try_unwrap(retired.swap_remove(i)) {
-                        asm.loupe_spare = f.raw_rgb.filter(|_| asm.loupe_enabled);
-                        asm.recycle(f.rgba);
-                    }
-                    retired.retain(|frame| Arc::strong_count(frame) > 1);
+                if let Some(f) = take_idle(&mut retired) {
+                    asm.loupe_spare = f.raw_rgb.filter(|_| asm.loupe_enabled);
+                    asm.recycle(f.rgba);
                 }
             }
         }
@@ -2008,7 +2098,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         let _ = free_tx.send(buf);
 
         settle.apply(Instant::now(), &mut asm, &shared);
-        tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last_report,
+        tick_stats(&shared, &mut asm, &mut last_report,
                    &mut bytes_since, &mut frame_rate,
                    &mut publish_wait_us, &mut publish_wait_max_us);
     }
@@ -2245,10 +2335,6 @@ impl FrameRate {
 fn tick_stats(
     shared: &Shared,
     asm: &mut FrameAssembler,
-    noise: &NoiseMeter,
-    abox: &ActiveBox,
-    tune: &TuneMeter,
-    weave: &WeaveMeter,
     last_report: &mut Instant,
     bytes_since: &mut u64,
     frame_rate: &mut FrameRate,
@@ -2306,6 +2392,7 @@ fn tick_stats(
                   asm.stats.packets.saturating_sub(stats.packets) as f32 / secs,
                   asm.stats.lost_packets, gap as f64 / 1000.0);
     }
+    let m = *shared.meters.lock().unwrap();
     *stats = StatsSnapshot {
         packets: asm.stats.packets,
         pps,
@@ -2317,17 +2404,17 @@ fn tick_stats(
         orphan_lines: asm.stats.orphan_lines,
         frames: asm.stats.frames,
         decode_skipped: asm.stats.decode_skipped,
-        noise_flicker: noise.flicker,
-        noise_level: noise.level,
-        active_x: abox.x,
-        active_y: abox.y,
-        weave_err: weave.err,
-        weave_n: weave.n,
-        sharp_h: tune.sharp,
-        span_x: tune.bx,
-        span_y: tune.by,
-        span_w: tune.bw,
-        span_h: tune.bh,
+        noise_flicker: m.noise.0,
+        noise_level: m.noise.1,
+        active_x: m.abox.0,
+        active_y: m.abox.1,
+        weave_err: m.weave.1,
+        weave_n: m.weave.0,
+        sharp_h: m.tune.1,
+        span_x: m.span.0,
+        span_y: m.span.1,
+        span_w: m.span.2,
+        span_h: m.span.3,
         unfilled_rows: asm.unfilled_rows,
         ntsc_locked: asm.ntsc_info.as_ref().map(|i| i.lines_locked).unwrap_or(0),
         ntsc_comb_step: asm.ntsc_info.as_ref().map(|i| i.comb_step as u8).unwrap_or(0),
@@ -2343,10 +2430,10 @@ fn tick_stats(
         publish_wait_ms: *publish_wait_us as f32 / 1000.0,
         publish_wait_max_ms: *publish_wait_max_us as f32 / 1000.0,
         interlace_measured: asm.interlace_measured,
-        occ_h: tune.occ,
-        tune_n: tune.n,
-        active_w: abox.w,
-        active_h: abox.h,
+        occ_h: m.tune.2,
+        tune_n: m.tune.0,
+        active_w: m.abox.2,
+        active_h: m.abox.3,
     };
     *last_report = Instant::now();
     *bytes_since = 0;
@@ -2761,17 +2848,15 @@ mod stats_reset_tests {
         asm.stats.lost_packets = 2_000;
         asm.stats.frames = 300;
         shared.queue_drops.store(7, Ordering::Relaxed);
-        let (noise, abox, tune, weave) = (NoiseMeter::default(), ActiveBox::default(),
-                                          TuneMeter::default(), WeaveMeter::default());
         let (mut bytes, mut frames, mut w, mut wmax) = (0u64, FrameRate::default(), 0u64, 0u64);
         let mut last = Instant::now() - Duration::from_secs(1);
-        tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last,
+        tick_stats(&shared, &mut asm, &mut last,
                    &mut bytes, &mut frames, &mut w, &mut wmax);
         assert_eq!(shared.stats.lock().unwrap().lost_packets, 2_000);
 
         shared.stats_reset.store(true, Ordering::Relaxed);
         // 直前に集計したばかり(500ms 未満)でもリセットは効く
-        tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last,
+        tick_stats(&shared, &mut asm, &mut last,
                    &mut bytes, &mut frames, &mut w, &mut wmax);
         assert!(!shared.stats_reset.load(Ordering::Relaxed), "要求が下りていない");
         assert_eq!((asm.stats.packets, asm.stats.lost_packets, asm.stats.frames), (0, 0, 0));
@@ -2785,7 +2870,7 @@ mod stats_reset_tests {
         asm.stats.packets = 500;
         asm.stats.lost_packets = 1;
         last = Instant::now() - Duration::from_secs(1);
-        tick_stats(&shared, &mut asm, &noise, &abox, &tune, &weave, &mut last,
+        tick_stats(&shared, &mut asm, &mut last,
                    &mut bytes, &mut frames, &mut w, &mut wmax);
         let s = shared.stats.lock().unwrap();
         assert_eq!((s.packets, s.lost_packets), (500, 1));
@@ -2801,11 +2886,9 @@ mod jumbo_tests {
     fn tick(shared: &Shared, asm: &mut FrameAssembler, packets: u64, lost: u64) {
         asm.stats.packets = packets;
         asm.stats.lost_packets = lost;
-        let (noise, abox, tune, weave) = (NoiseMeter::default(), ActiveBox::default(),
-                                          TuneMeter::default(), WeaveMeter::default());
         let (mut bytes, mut frames, mut w, mut wmax) = (0u64, FrameRate::default(), 0u64, 0u64);
         let mut last = Instant::now() - Duration::from_secs(1);
-        tick_stats(shared, asm, &noise, &abox, &tune, &weave, &mut last,
+        tick_stats(shared, asm, &mut last,
                    &mut bytes, &mut frames, &mut w, &mut wmax);
     }
 
@@ -2872,5 +2955,82 @@ mod jumbo_tests {
         shared.boards.lock().unwrap().get_mut(&mac).unwrap().caps = 0;
         assert_eq!(jumbo_request(&shared, &mac), 0, "古いゲートウェアに頼んだ");
         assert!(!shared.jumbo_active.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+
+    fn frame(w: usize, h: usize) -> Arc<CompletedFrame> {
+        // 明るい縦じま。TuneMeter の外接矩形が画面いっぱいになる
+        let rgba = (0..w * h).flat_map(|i| if i % w % 2 == 0 { [255; 4] } else { [200, 200, 200, 255] })
+            .collect();
+        Arc::new(CompletedFrame { rgba, width: w, height: h, ..Default::default() })
+    }
+
+    fn until(mut f: impl FnMut() -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) {
+            if f() { return true; }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        false
+    }
+
+    /// 測定が別スレッドで進み、結果が統計とスキャン用の値の両方に出る
+    #[test]
+    fn readings_reach_stats_and_scan() {
+        let shared = Arc::new(Shared::default());
+        let m = MeterThread::spawn(shared.clone());
+        let f = frame(256, 64);
+        for _ in 0..8 {
+            assert!(until(|| m.offer(&f)), "測定スレッドが受け取らない");
+        }
+        drop(m);    // 測り終えるまで待つ
+        assert_eq!(Arc::strong_count(&f), 1, "フレームをつかんだままになっている");
+        assert_eq!(shared.tune_live.lock().unwrap().0, 2);
+
+        let mut asm = FrameAssembler::new();
+        let mut last = Instant::now() - Duration::from_secs(1);
+        tick_stats(&shared, &mut asm, &mut last, &mut 0, &mut FrameRate::default(),
+                   &mut 0, &mut 0);
+        let s = shared.stats.lock().unwrap();
+        assert_eq!((s.tune_n, s.weave_n), (2, 4));
+        assert_eq!((s.span_w, s.active_w, s.active_h), (256, 256, 64));
+    }
+
+    /// ★**測定が長引いても、渡す側は待たされない。** 測定の途中(結果を書くところ)で
+    ///   止めておき、その間に渡そうとしたフレームが、溜まらずにすぐ断られることを見る
+    #[test]
+    fn busy_meter_refuses_without_blocking() {
+        let shared = Arc::new(Shared::default());
+        let m = MeterThread::spawn(shared.clone());
+        let (a, b) = (frame(256, 64), frame(256, 64));
+        let hold = shared.meters.lock().unwrap();
+        assert!(until(|| m.offer(&a)));
+        let t = Instant::now();
+        for _ in 0..100 {
+            assert!(!m.offer(&b), "測定中なのに受け取った");
+        }
+        assert!(t.elapsed() < Duration::from_secs(1), "渡す側が待たされた");
+        assert_eq!(Arc::strong_count(&b), 1, "断ったフレームが溜まっている");
+        drop(hold);
+        assert!(until(|| m.offer(&b)), "測り終えたのに受け取らない");
+    }
+
+    /// 読まれているフレームは回収せず、空いているものは次のために1つだけ残す
+    #[test]
+    fn idle_frames_are_reused() {
+        let busy = Arc::new(0);
+        let mut v = vec![busy.clone()];
+        assert_eq!(take_idle(&mut v), None);
+        v.extend([Arc::new(1), Arc::new(2), Arc::new(3)]);
+        assert_eq!(take_idle(&mut v), Some(1));
+        assert_eq!(v.len(), 2);    // 読まれている1つ + 空き1つ
+        assert!(take_idle(&mut v).is_some());
+        assert_eq!(take_idle(&mut v), None);
+        drop(busy);
+        assert_eq!(take_idle(&mut v), Some(0));
     }
 }
