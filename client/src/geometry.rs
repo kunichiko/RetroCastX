@@ -184,6 +184,8 @@ pub fn params(m: Option<&Mode>, vtotal_smooth: f32, act: (u32, u32, u32, u32), i
         v_size: i.mon[2],
         v_pos: i.mon[3],
         act_x: act.0, act_y: act.1, act_w: act.2, act_h: act.3,
+        // 絵ごとに決まる。描く側がフレームから入れる
+        dots512: None,
     }
 }
 

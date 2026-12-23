@@ -74,6 +74,10 @@ pub struct Params {
     pub act_h: u32,
     /// 時間ベースで管面を決める(false なら window の割合をそのまま使う)
     pub time_based: bool,
+    /// 絵が 512 ドットの復元(1ドット 1.5 サンプル、dots512.rs)なら
+    /// [組の左端, 1ドット目の代表サンプル]。バッファの幅は 1104 のままなので、
+    /// ドットを同じ幅で並べるのはシェーダの仕事
+    pub dots512: Option<[f32; 2]>,
 }
 
 impl Params {
@@ -157,6 +161,7 @@ impl Default for Params {
             h_size: 1.0, h_pos: 0.0, v_size: 1.0, v_pos: 0.0,
             act_x: 0, act_y: 0, act_w: 0, act_h: 0,
             time_based: true,
+            dots512: None,
         }
     }
 }
@@ -238,7 +243,8 @@ fn uniforms(p: &Params, tex_w: u32, tex_h: u32, dst_w: f32, dst_h: f32) -> [u8; 
         kx, ky, p.rotate as f32, p.filter as f32,
         left, span_x, top, span_y,
         su.max(1e-6), sv.max(1e-6), tw, th,
-        0.0, 0.0, 0.0, 0.0,
+        if p.dots512.is_some() { 1.0 } else { 0.0 },
+        p.dots512.map_or(0.0, |g| g[0]), p.dots512.map_or(0.0, |g| g[1]), 0.0,
     ];
     let mut buf = [0u8; 64];
     for (i, v) in vals.iter().enumerate() {
@@ -254,6 +260,7 @@ pub const SHADER: &str = r#"
 // a: kx, ky, rotate, filter
 // b: 管面の左端に来るサンプル番号 x, その幅[サンプル] y, 同 上端の行 z, 高さ w
 // c: 1サンプルあたりの出力画素数 u, v / テクスチャ寸法 w, h
+// d: 512ドットの復元か x, 組の左端[サンプル] y, 1ドット目の代表サンプル z
 struct U { a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32> };
 @group(0) @binding(2) var<uniform> u: U;
 
@@ -265,6 +272,12 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     out.pos = vec4<f32>(p[i], 0.0, 1.0);
     out.uv = vec2<f32>((p[i].x + 1.0) * 0.5, 1.0 - (p[i].y + 1.0) * 0.5);
     return out;
+}
+
+// 512ドットの復元: 3サンプルの組に2ドット。ドット番号 k の代表サンプルの u 座標
+fn dot_u(k: f32) -> f32 {
+    let g = floor(k * 0.5);
+    return (u.d.z + g * 3.0 + (k - g * 2.0) + 0.5) / u.c.z;
 }
 
 @fragment fn fs(in: VOut) -> @location(0) vec4<f32> {
@@ -295,6 +308,27 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     }
     let uv0 = texel0 / tex;
     let mode = u.a.w;
+
+    if (u.d.x > 0.5) {
+        // 横はドット単位(1ドット 1.5 サンプル)、縦はサンプル単位で下の3つと同じ補間をする
+        let q2 = vec2<f32>((texel0.x - u.d.y) / 1.5, texel0.y);
+        let b2 = floor(q2);
+        var p2 = q2;
+        if (mode < 0.5) {
+            p2 = b2 + vec2<f32>(0.5, 0.5);
+        } else if (mode >= 1.5) {
+            let s2 = max(vec2<f32>(u.c.x * 1.5, u.c.y), vec2<f32>(1.0, 1.0));
+            let r2 = vec2<f32>(0.5, 0.5) - vec2<f32>(0.5, 0.5) / s2;
+            let d2 = q2 - b2 - vec2<f32>(0.5, 0.5);
+            p2 = b2 + (d2 - clamp(d2, -r2, r2)) * s2 + vec2<f32>(0.5, 0.5);
+        }
+        // 隣り合うドットの代表サンプルは等間隔に並ばないので、2つ読んで自分で混ぜる
+        let k = floor(p2.x - 0.5);
+        let v = p2.y / tex.y;
+        return mix(textureSampleLevel(t, samp, vec2<f32>(dot_u(k), v), 0.0),
+                   textureSampleLevel(t, samp, vec2<f32>(dot_u(k + 1.0), v), 0.0),
+                   p2.x - 0.5 - k);
+    }
 
     if (mode < 0.5) {
         // ニアレスト: テクセル中心へ吸着させてから線形サンプラで拾う
@@ -763,5 +797,91 @@ mod tests {
         assert_eq!(smooth_vtotal(525.0, 626.0, false, DT), 626.0);
         // 0以下は無視(MODE未受信)
         assert_eq!(smooth_vtotal(525.0, 0.0, false, DT), 525.0);
+    }
+
+    /// 512ドットの復元: シェーダが 2サンプル+1サンプルの組を、同じ幅の2ドットで描くこと。
+    /// GPU の無い環境(CI)では何も確かめずに終わる
+    #[test]
+    fn dots512_are_drawn_with_equal_widths() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("GPU が無いので飛ばす");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        // 48サンプル = 32ドット。代表は組の2つ目のサンプル(dots512::Grid::uniform)なので、
+        // 組は 0 サンプル目から。左端は 0.75
+        let (w, h, z) = (48u32, 4u32, 1usize);
+        let val = |k: i32| if k < 0 { 0 } else { (k * 7 % 32 * 8) as u8 };
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        for (i, p) in img.chunks_exact_mut(4).enumerate() {
+            let x = (i as u32 % w) as i32 - (z as i32 - 1);
+            let k = x.div_euclid(3) * 2 + (x.rem_euclid(3) == 2) as i32;
+            p.copy_from_slice(&[val(k), val(k), val(k), 255]);
+        }
+        let texture = |w: u32, h: u32, usage| device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format, usage, view_formats: &[],
+        });
+        let src = texture(w, h, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        queue.write_texture(src.as_image_copy(), &img,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
+            src.size());
+        // 1サンプルを4画素、つまり1ドットを6画素で描く
+        let (dw, dh) = (w * 4, h * 4);
+        let dst = texture(dw, dh, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let stride = (dw * 4).next_multiple_of(256);
+        let pipe = Pipeline::new(&device, format);
+        for filter in [FILTER_NEAREST, FILTER_LINEAR, FILTER_SHARP] {
+            let uni = pipe.make_uniform_buffer(&device);
+            let p = Params { filter, tube: w as f32 / h as f32,
+                             dots512: Some([0.75, z as f32]), ..Default::default() };
+            pipe.write_uniforms(&queue, &uni, &p, w, h, dw as f32, dh as f32);
+            let bind = pipe.bind_group(&device, &src.create_view(&Default::default()), &uni);
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: (stride * dh) as u64, mapped_at_creation: false,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            });
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let view = dst.create_view(&Default::default());
+                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view, depth_slice: None, resolve_target: None,
+                        ops: wgpu::Operations::default(),
+                    })],
+                    ..Default::default()
+                });
+                rp.set_pipeline(&pipe.pipeline);
+                rp.set_bind_group(0, &bind, &[]);
+                rp.draw(0..3, 0..1);
+            }
+            enc.copy_texture_to_buffer(dst.as_image_copy(), wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
+            }, dst.size());
+            queue.submit([enc.finish()]);
+            buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let px = buf.slice(..).get_mapped_range();
+            let row = &px[(stride * 6) as usize..];
+            for k in 1..30i32 {
+                // ドット k は 0.75 + 1.5k サンプルから。画素では 3 + 6k から6画素
+                let at = |i: i32| row[((3 + 6 * k + i) * 4) as usize] as i32;
+                let (l, c, r) = (val(k - 1) as i32, val(k) as i32, val(k + 1) as i32);
+                for i in 0..6 {
+                    let want = if filter == FILTER_LINEAR {
+                        let f = (i as f32 + 0.5) / 6.0 - 0.5;
+                        let n = if f < 0.0 { l } else { r };
+                        c + ((n - c) as f32 * f.abs()).round() as i32
+                    } else { c };
+                    assert!((at(i) - want).abs() <= 2, "補間{filter} ドット{k}+{i}: {} != {want}", at(i));
+                }
+            }
+        }
     }
 }

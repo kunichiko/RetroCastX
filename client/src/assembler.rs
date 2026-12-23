@@ -9,6 +9,10 @@ use crate::protocol::{self as proto, Packet};
 pub struct CompletedFrame {
     pub grid: Option<crate::dots::Grid>,
     pub dot_scores: Option<crate::dots::Scores>,
+    /// 512 ドットとして復元したときの格子(dots512.rs)
+    pub dots512: Option<crate::dots512::Grid>,
+    /// その判定値。見ていなければ None
+    pub dots512_verdict: Option<crate::dots512::Verdict>,
     pub raw_rgb: Option<crate::loupe::RawFrame>,
     pub frame_idx: u16,
     pub width: usize,
@@ -123,6 +127,12 @@ pub struct FrameAssembler {
     pub dot_code: u32,
     pub tail: Option<crate::tail::Controls>,
     tracker: crate::dots::Tracker,
+    /// 分周 1104 のまま 512 ドットのモードを見分けて復元するか(dots512.rs)
+    pub dots512: bool,
+    tracker512: crate::dots512::Tracker,
+    /// このフレームのにじみ軽減を、組み立ての後まで遅らせているか。
+    /// ★512 の判定と復元には補正前の値が要る。補正は 0..=255 で切るので、後からは戻せない
+    defer_native: bool,
     /// RGB888 の3チャンネルが **Pr/Y/Pb**(コンポーネント)か。
     ///
     /// TVP7002 は YPbPr→RGB の色空間変換を持たない(RGB→YCbCr の向きだけ)ので、
@@ -251,6 +261,9 @@ impl FrameAssembler {
             interlace_measured: false,
             dot_a_milli: 0,
             dot_right_milli: 0,
+            dots512: false,
+            tracker512: Default::default(),
+            defer_native: false,
             dot_code: 0,
             tail: None,
             tracker: Default::default(),
@@ -591,6 +604,8 @@ impl FrameAssembler {
                         raw.begin(self.width, self.height, l.pixfmt);
                         Some(raw)
                     } else { None };
+                    let woven = self.mode.as_ref().is_some_and(|m| m.mflags & 0x0001 != 0);
+                    self.defer_native = self.dots512_enabled(woven || self.interlace_measured);
                 }
                 self.cur_frame = Some(l.frame);
                 // 前のフレームを閉じてから、このラインの形式に生サンプルの置き場を合わせる
@@ -771,7 +786,7 @@ impl FrameAssembler {
                     }
                     _ => return completed,
                 }
-                if native_rgb && self.dot_code==0 && fit>0 && (self.dot_a_milli!=0 || self.dot_right_milli!=0) {
+                if native_rgb && self.dot_code==0 && !self.defer_native && fit>0 && (self.dot_a_milli!=0 || self.dot_right_milli!=0) {
                     let row=l.line as usize;
                     let contiguous=off>0 && self.last_x[row]==off;
                     let start=if contiguous {base-4} else {base};
@@ -870,6 +885,11 @@ impl FrameAssembler {
             };
             if let Some(g) = grid { g.restore(&mut rgba, self.width, self.tail); }
         }
+        if self.defer_native {
+            let g = self.tracker512.current()
+                .filter(|_| self.dots512_enabled(woven || self.interlace_measured));
+            self.finish_native(&mut rgba, g);
+        }
         self.slice_out = Some(Slice {
             frame_idx,
             width: self.width,
@@ -884,6 +904,27 @@ impl FrameAssembler {
     fn rgb_dots_enabled(&self) -> bool {
         self.dot_code != 0 && !self.ycbcr && self.mode.as_ref().is_some_and(|m|
             matches!(m.pixfmt, proto::PIXFMT_RGB888 | proto::PIXFMT_RGB555))
+    }
+
+    /// ドット復元(2倍・4倍)と同時には使わない
+    fn dots512_enabled(&self, interlaced: bool) -> bool {
+        self.dots512 && self.dot_code == 0 && !self.ycbcr && !interlaced
+            && self.width == crate::dots512::PLL as usize
+            && self.mode.as_ref().is_some_and(|m|
+                matches!(m.pixfmt, proto::PIXFMT_RGB888 | proto::PIXFMT_RGB555))
+    }
+
+    /// 遅らせていた補正を掛ける。512 ドットなら復元(専用の係数で補正も兼ねる)、
+    /// そうでなければ設定どおりのにじみ軽減
+    fn finish_native(&self, img: &mut [u8], grid: Option<crate::dots512::Grid>) {
+        if let Some(g) = grid {
+            g.restore(img, self.width);
+        } else if self.dot_a_milli != 0 || self.dot_right_milli != 0 {
+            let k = crate::tail::Native(self.dot_a_milli, self.dot_right_milli);
+            for row in img.chunks_exact_mut(self.width * 4) {
+                k.restore_fragment(row, [0; 3]);
+            }
+        }
     }
 
     fn emit(&mut self, stamps: Option<crate::latency::FrameStamps>) -> Option<CompletedFrame> {
@@ -1006,9 +1047,22 @@ impl FrameAssembler {
             raw.tail = self.tail;
         }
         if let Some(g) = grid { g.restore(&mut out, w, self.tail); }
+        let dots512_verdict = (self.defer_native && self.dots512_enabled(interlaced)).then(|| {
+            let v = crate::dots512::measure(&out, w);
+            let was = self.tracker512.current();
+            let g = self.tracker512.update(&v);
+            if was.is_some() != g.is_some() {
+                eprintln!("DOTS512 {} (判定値 {:.3} / 輪郭 {} 列)",
+                          if g.is_some() { "768 → 512" } else { "512 → 768" }, v.score(), v.cols);
+            }
+            v
+        });
+        if dots512_verdict.is_none() { self.tracker512 = Default::default(); }
+        if self.defer_native { self.finish_native(&mut out, self.tracker512.current()); }
         if let Some(raw) = &mut raw_rgb { raw.progressive = !interlaced; }
         Some(CompletedFrame {
-            grid, dot_scores,
+            grid, dot_scores, dots512_verdict,
+            dots512: dots512_verdict.and_then(|_| self.tracker512.current()),
             raw_rgb,
             frame_idx,
             width: self.width,
@@ -1752,6 +1806,30 @@ mod tests {
             assert_eq!(f.rgba[4],expected);
             assert_eq!(f.raw_rgb.unwrap().pixel([1,0]),Some([raw;3]));
         }
+    }
+
+    /// にじみ軽減を組み立ての後へ遅らせても、断片ごとに掛けたときと同じ絵になる
+    #[test]
+    fn deferred_native_filter_matches_per_fragment() {
+        let run = |dots512: bool| {
+            let mut asm = FrameAssembler::new();
+            (asm.dots512, asm.dot_a_milli, asm.dot_right_milli) = (dots512, 340, 150);
+            let mode = Mode { pixfmt: PIXFMT_RGB555, htotal: 1104, hactive: 1104, ..test_mode() };
+            asm.feed(&pack_mode(&mode, 0, 1));
+            let px = |v: &[u8]| v.iter().flat_map(|&v| rgb555(v, v, v)).collect::<Vec<_>>();
+            let (a, b) = (px(&[200, 40, 40, 255]), px(&[0, 120, 80]));
+            let line = |frame, seq, off, data: &[u8]|
+                pack_line(frame, seq, 0, off, PIXFMT_RGB555, 1, 0, data);
+            asm.feed(&line(0, 2, 10, &a));
+            asm.feed(&line(0, 3, 14, &b));
+            let f = asm.feed(&line(1, 4, 0, &a)).unwrap();
+            assert_eq!(f.dots512_verdict.is_some(), dots512, "対象の条件に入っていない");
+            f.rgba
+        };
+        // 最後の画素だけは違ってよい(断片の終わりでは右隣を自分と同じとみなす)
+        let (a, b) = (run(false), run(true));
+        assert_eq!(a[..16 * 4], b[..16 * 4]);
+        assert!(a[10 * 4] > 0);
     }
 
     #[test]

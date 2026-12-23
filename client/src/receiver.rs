@@ -692,6 +692,8 @@ pub struct Shared {
     /// UI から live に変えられるよう Atomic で持つ(詳細は assembler の dot_a_milli)。
     pub native_correction: AtomicU32, // left (low 16), right (high 16), thousandths
     pub dot_code: AtomicU32,
+    /// 分周 1104 のまま 512 ドットを見分けて復元するか(dots512.rs)。UI が毎フレーム書く
+    pub dots512: AtomicBool,
     pub tail: Mutex<Option<crate::tail::Controls>>,
     /// RGB888 の3チャンネルを Pr/Y/Pb として RGB に直すか(コンポーネント入力)。
     /// UI が選んでいる映像ソースから毎フレーム書く(詳細は assembler の ycbcr)。
@@ -1892,6 +1894,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         }
         asm.tail = *shared.tail.lock().unwrap();
         asm.dot_code = shared.dot_code.load(Ordering::Relaxed);
+        asm.dots512 = shared.dots512.load(Ordering::Relaxed);
         let native = shared.native_correction.load(Ordering::Relaxed);
         asm.dot_a_milli = native & 0xffff;
         asm.dot_right_milli = native >> 16;
@@ -2261,7 +2264,7 @@ mod tests {
     fn blanking_publishes_black_while_the_renderer_holds_the_previous_frame() {
         let shared = Shared::default();
         *shared.frame.lock().unwrap() = Some(Arc::new(CompletedFrame {
-            grid: None, dot_scores: None,
+            grid: None, dot_scores: None, dots512: None, dots512_verdict: None,
             raw_rgb: None, frame_idx: 0, width: 1, height: 1, rgba: vec![255; 4], fill_ratio: 1.0,
             stamps: None, lines: 1, deint_rows: None,
         }));
