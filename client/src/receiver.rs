@@ -1310,6 +1310,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
     // 映像を受けている間は OS に休ませない(awake.rs)
     let mut no_nap = crate::awake::NoNap::default();
     let mut settle = LossSettle::default();
+    settle.begin(&asm, &shared);
     // 発見用の問いかけ(ワイルドカード+ANNOUNCE_ONLY)
     let mut last_probe: Option<Instant> = None;
     // 掴んでいるボード。**落とすとロックが外れる**ので持ち続ける
@@ -1616,7 +1617,8 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 let live = link.state == crate::link::State::Live;
                 no_nap.set(live);
                 match link.state {
-                    crate::link::State::Connecting => settle.begin(&asm, &shared),
+                    crate::link::State::Idle | crate::link::State::Connecting =>
+                        settle.begin(&asm, &shared),
                     crate::link::State::Live => settle.live(Instant::now(), &asm, &shared),
                     _ => settle.cancel(),
                 }
@@ -2120,9 +2122,10 @@ impl LossPlace {
     }
 }
 
-/// 接続を始めてから、映像が来て `HOLD` たつまでの取りこぼしを数えない。
+/// ボードを探し始めてから、映像が来て `HOLD` たつまでの取りこぼしを数えない。
 ///
-/// 映像は `Live` になる少し前から届くので、接続を始めた時点の累計を基準にする。
+/// 映像は `Live` になる少し前から届く。探している間(`Idle`)も、前の持ち主へ送っていた
+/// 映像やボードの返事がとびとびに届き、間の seq を欠落と数えて2万個になった。
 ///
 /// ★**起動した直後は、受信が追いつかずに落とす。** 低遅延全画面はアプリの起動し直しで
 ///   切り替わるので、そのたびに数百個(多いと1万個)が lost に載った。絵が出る前の
@@ -2141,10 +2144,12 @@ impl LossSettle {
     const HOLD: Duration = Duration::from_secs(1);
 
     fn begin(&mut self, asm: &FrameAssembler, shared: &Shared) {
-        *self = Self {
-            base: Some((asm.stats.lost_packets, shared.queue_drops.load(Ordering::Relaxed))),
-            ..Default::default()
-        };
+        self.live_at = None;
+        // もう外している最中(探している → 接続中)なら、最初の基準のまま続ける
+        if self.base.is_none() {
+            self.base = Some((asm.stats.lost_packets, shared.queue_drops.load(Ordering::Relaxed)));
+            self.dropped = 0;
+        }
     }
 
     fn live(&mut self, now: Instant, asm: &FrameAssembler, shared: &Shared) {
@@ -2724,7 +2729,7 @@ mod stats_reset_tests {
         assert_eq!(asm.stats.lost_packets, 5);
         s.begin(&asm, &shared);
         for ms in [0, 600, 1500] {
-            // 1つ目は Live になる前に届いた分
+            // 1つ目は Live になる前(探している間・接続中)に届いた分
             if ms == 600 { s.live(at(500), &asm, &shared); }
             asm.stats.lost_packets += 200;
             shared.queue_drops.fetch_add(30, Ordering::Relaxed);
@@ -2733,6 +2738,13 @@ mod stats_reset_tests {
             assert_eq!(shared.queue_drops.load(Ordering::Relaxed), 0, "{ms}");
         }
         assert_eq!(s.dropped, 600);
+        // 探している間に落とした分も、接続中へ移ったときに基準へ混ぜない
+        let mut s2 = LossSettle::default();
+        s2.begin(&asm, &shared);
+        asm.stats.lost_packets += 20_000;
+        s2.begin(&asm, &shared);
+        s2.apply(at(0), &mut asm, &shared);
+        assert_eq!(asm.stats.lost_packets, 5);
         asm.stats.lost_packets += 7;
         s.apply(at(1600), &mut asm, &shared);
         assert_eq!(asm.stats.lost_packets, 12);
