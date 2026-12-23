@@ -1466,6 +1466,23 @@ fn store_with_band<V: Copy>(map: &mut std::collections::BTreeMap<(String, u32), 
     map.insert((geo.to_string(), key), v);
 }
 
+/// モード中の最大 `held` を更新する。`held` を超える値は `hold` の間続いてから、その間の
+/// 最小だけ採る。まだ最大が無い(0)うちは、いまの値をそのまま返して覚える
+fn grow_max(held: u32, cur: u32, pend: &mut Option<(u32, std::time::Instant)>,
+            now: std::time::Instant, hold: std::time::Duration) -> u32 {
+    if held == 0 || cur <= held {
+        *pend = None;
+        return held.max(cur);
+    }
+    let (low, since) = pend.map_or((cur, now), |(v, t)| (v.min(cur), t));
+    if now.duration_since(since) >= hold {
+        *pend = None;
+        return low;
+    }
+    *pend = Some((low, since));
+    held
+}
+
 /// `Session::watch_dot_width` の状態
 #[derive(Default)]
 struct DotWidth {
@@ -1917,6 +1934,8 @@ struct Session {
     /// パネルに出す有効画素の、いまのモードでの最大(モードのキー, 幅, 高さ,
     /// そのキーになった時刻)。`shown_size` が描画のたびに更新する
     shown_max: std::cell::Cell<(u64, u32, u32, std::time::Instant)>,
+    /// `shown_max` より大きい値が続いている間の、(最小の値, 始まり)。幅と高さ
+    shown_grow: std::cell::Cell<[Option<(u32, std::time::Instant)>; 2]>,
     auto: Option<AutoTune>,
     /// 最後に「サクッと」の簡易スキャンを終えたモード(`scan_key`)と時刻。
     /// 同じモードでもう一度押されたら網羅的に測る
@@ -2186,6 +2205,7 @@ impl Session {
             mon_autofit: None,
             fit_full_next: false,
             shown_max: std::cell::Cell::new((0, 0, 0, std::time::Instant::now())),
+            shown_grow: Default::default(),
             pll_loaded: [0, 0],
             mon_key: 0,
             geo_prof: String::new(),
@@ -5075,9 +5095,15 @@ impl Session {
         let t0 = if k0 == key { t0 } else { std::time::Instant::now() };
         let (w, h) = if t0.elapsed() < SETTLE {
             self.shown_max.set((key, 0, 0, t0));
+            self.shown_grow.set([None; 2]);
             (w, h)
         } else {
-            let (w, h) = (w.max(w0), h.max(h0));
+            // 一瞬だけの大きな値(1ライン全部が明るいフレームなど)は最大に採らない
+            let now = std::time::Instant::now();
+            let mut g = self.shown_grow.get();
+            let (w, h) = (grow_max(w0, w, &mut g[0], now, SETTLE),
+                          grow_max(h0, h, &mut g[1], now, SETTLE));
+            self.shown_grow.set(g);
             self.shown_max.set((key, w, h, t0));
             (w, h)
         };
@@ -5091,7 +5117,13 @@ impl Session {
         // 切り捨てる。絵の端はアナログの立ち上がりでなまって、外接矩形は本来より
         // 1〜3 サンプル広く測れる(1:1 の XGA でも 1025)。四捨五入だとファミコンの
         // 256 ドット(×4)が 1027 → 257 と出た。広がりは倍率未満なので切り捨てで消える
-        let est = (over > 1).then(|| w / over);
+        // ★**画素から 256 か 512 を見分ける機種(X68000 の 15kHz と MSX)は、そのモードの
+        //   ドット数を出す。** 測った範囲を割ると、周辺色が明るければ広く、黒地に文字だけなら
+        //   狭く出る(MSX2 の WIDTH 80 で 684 や 570、2026-12-23)
+        let est = (over > 1).then(|| match self.oversamples_now()[..] {
+            [2, 4] => 1024 / over,
+            _ => w / over,
+        });
         // 512 ドットに復元しているときは、描いているのもドットの方なので主もドット数で出す
         let (w, est) = if self.frame_dots512.is_some() {
             let d = dots512::dots_wide(w);
@@ -9109,6 +9141,50 @@ mod tests {
             }
             s.toggle_fit();
             assert_eq!(s.mon, geometry::fit_mon_fill(&s.render_params(), fill).unwrap());
+        }
+    }
+
+    /// 一瞬だけの大きな値は最大に採らず、続いた値だけ採る
+    #[test]
+    fn a_brief_spike_does_not_become_the_shown_size() {
+        let t0 = std::time::Instant::now();
+        let at = |ms| t0 + std::time::Duration::from_millis(ms);
+        let hold = std::time::Duration::from_millis(1500);
+        let mut p = None;
+        assert_eq!(grow_max(0, 960, &mut p, at(0), hold), 960);
+        assert_eq!(grow_max(960, 1368, &mut p, at(100), hold), 960);
+        assert_eq!(grow_max(960, 950, &mut p, at(600), hold), 960);
+        assert_eq!(grow_max(960, 1142, &mut p, at(1700), hold), 960);
+        assert_eq!(grow_max(960, 1140, &mut p, at(2500), hold), 960);
+        assert_eq!(grow_max(960, 1141, &mut p, at(3200), hold), 1140);
+    }
+
+    /// MSX の推定は、周辺色や文字の範囲によらず、モードのドット数で出す
+    #[test]
+    fn msx_estimate_is_the_mode_width() {
+        let mut cfg = settings::Settings::default();
+        cfg.input_port = profiles::Port::Rgb21;
+        let audio = audio_opts(&cfg, &CliOverrides::default());
+        let mut s = Session::new(0, &Default::default(), None, 0, None, None,
+            "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+        s.source_profile = "msx".into();
+        s.tune_pll_divide = 1368;
+        s.frame_size = (2048, 524);
+        *s.shared.mode.lock().unwrap() = Some(protocol::Mode {
+            mode_id: 1, pixfmt: 0, mflags: 0, hactive: 2048, htotal: 1368,
+            vactive: 524, vtotal: 262, dotclk_hz: 0, hfreq_mhz_x1000: 15_700_000,
+            vfreq_mhz_x1000: 59_922, frame_clocks: 0, frame_lines: 0,
+            frame_vsyncs: 0, sys_clk_hz: 0, seq: 0,
+        });
+        for w in [960, 1140] {
+            {
+                let mut st = s.shared.stats.lock().unwrap();
+                (st.span_w, st.span_h) = (w, 383);
+            }
+            for (step, want) in [(None, None), (Some(2), Some(512)), (Some(4), Some(256))] {
+                s.dot_width.step = step;
+                assert_eq!(s.shown_size_est().unwrap().3, want, "{w} {step:?}");
+            }
         }
     }
 

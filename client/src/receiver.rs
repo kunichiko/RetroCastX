@@ -506,11 +506,17 @@ impl ActiveBox {
         }
         let left = self.col.iter().position(|&c| c >= col_min);
         let right = self.col.iter().rposition(|&c| c >= col_min);
-        if let (Some(l), Some(r)) = (left, right) {
-            let (l, r) = trim_soft_edges(&self.col_sum, l, r);
-            self.x = l as u16;
-            self.w = (r - l + 1) as u16;
-        }
+        let (Some(l), Some(r)) = (left, right) else {
+            // ★**文字がまばらで条件を満たす列が無いときは、全部捨てる。** 横だけ前の値を
+            //   残すと、明るい周辺色で測った幅が、周辺色を黒にした後も有効映像の幅として
+            //   残った(MSX2 の WIDTH 80 で `COLOR 15,0,0`、2026-12-23)。範囲は
+            //   `TuneMeter` の外接矩形から決まる(geometry::union_rect)
+            (self.x, self.y, self.w, self.h) = (0, 0, 0, 0);
+            return;
+        };
+        let (l, r) = trim_soft_edges(&self.col_sum, l, r);
+        self.x = l as u16;
+        self.w = (r - l + 1) as u16;
         self.y = top;
         self.h = bot - top + 1;
     }
@@ -2272,6 +2278,33 @@ mod tests {
         blank_screen(&shared, &|| {});
         assert_eq!(drawing.rgba, [255; 4]);
         assert_eq!(shared.latest_frame().unwrap().rgba, [0, 0, 0, 255]);
+    }
+
+    /// 明るい周辺色の画面から、黒い周辺色に文字がまばらな画面へ変わったら、前の横幅を
+    /// 残さない。MSX2 の WIDTH 80 で `COLOR 15,0,0` にした後も、周辺色まで含めた 1140
+    /// サンプルを有効映像の幅と出していた(実機、2026-12-23)
+    #[test]
+    fn sparse_text_after_a_bright_border_forgets_the_old_width() {
+        let (w, h) = (1368usize, 524usize);
+        let fill = |f: &mut Vec<u8>, x0: usize, x1: usize, y0: usize, y1: usize, v: u8| {
+            for y in y0..y1 { for x in x0..x1 {
+                f[(y * w + x) * 4..(y * w + x) * 4 + 3].fill(v);
+            } }
+        };
+        let mut a = ActiveBox::default();
+        let mut bright = vec![0u8; w * h * 4];
+        fill(&mut bright, 200, 1340, 30, 500, 120);
+        for _ in 0..16 { a.feed(&bright, w, h); }
+        assert_eq!((a.x, a.w), (200, 1140));
+        // 上に3行、下に1行だけ文字がある
+        let mut text = vec![0u8; w * h * 4];
+        for y in [80, 100, 120, 440] { fill(&mut text, 292, 900, y, y + 14, 200); }
+        for _ in 0..16 { a.feed(&text, w, h); }
+        let b = TuneMeter::bounds(&text, w, h).unwrap();
+        let r = crate::geometry::union_rect(
+            (b.0 as u32, b.1 as u32, b.2 as u32, b.3 as u32),
+            (a.x as u32, a.y as u32, a.w as u32, a.h as u32));
+        assert_eq!((r.0, r.2), (292, 608), "前の画面の幅が残っている");
     }
 
     /// 1行が「左の裾 60、本体 640 列(200)、右の裾 60」の絵。裾だけが落ちて 640 になる。
