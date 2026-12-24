@@ -1508,6 +1508,30 @@ fn store_with_band<V: Copy>(map: &mut std::collections::BTreeMap<(String, u32), 
     map.insert((geo.to_string(), key), v);
 }
 
+/// 機種の推定と、それを出したときの信号(端子, fH[Hz], ライン数)
+type HeldEstimate = (profiles::Port, f64, u32, &'static profiles::Profile);
+
+/// 機種を推定する。同じ信号の間は、最初に出した答えを変えない。
+///
+/// ★**毎回推定し直すと、fH が 1Hz 揺れるだけで答えが入れ替わる。** 24.39kHz
+///   (SYSTEM24)は PC-9801 と FM TOWNS の水晶でほぼ同じ誤差で説明でき、少しずれると
+///   どちらでも説明できない。「〜のようです」がころころ変わっていた(2026-12-24)
+fn hold_estimate(held: &mut Option<HeldEstimate>, port: profiles::Port, fh: f64, vt: u32)
+                 -> Option<&'static profiles::Profile> {
+    // 1フレームのライン数を1本数え違えると fH は 1/424 = 0.24% ずれる(SYSTEM24 の
+    // 録画では 24.33kHz と出ていた)。それより広く取る。近い別の信号(MSX と NTSC は
+    // 0.22%)に替えたときは、信号が途切れたところで忘れる(`estimate_ui`)
+    const SAME_FH: f64 = 3e-3;
+    if let Some((p0, fh0, vt0, guess)) = *held {
+        if p0 == port && vt0.abs_diff(vt) <= 2 && (fh / fh0 - 1.0).abs() <= SAME_FH {
+            return Some(guess);
+        }
+    }
+    let guess = profiles::estimate_vt(port, fh, vt).map(|(p, _)| p);
+    *held = guess.map(|g| (port, fh, vt, g));
+    guess
+}
+
 /// モード中の最大 `held` を更新する。`held` を超える値は `hold` の間続いてから、その間の
 /// 最小だけ採る。まだ最大が無い(0)うちは、いまの値をそのまま返して覚える
 fn grow_max(held: u32, cur: u32, pend: &mut Option<(u32, std::time::Instant)>,
@@ -1952,6 +1976,8 @@ struct Session {
     mode_switch: modeswitch::ModeSwitch,
     /// 最後に取り込んだ MODE の通し番号(`ModeBand::seq`)
     mode_band_seq: u64,
+    /// 出している機種の推定(`hold_estimate`)
+    estimate_held: Option<HeldEstimate>,
     /// 調査用ログで最後に出したライン数(変わったときだけ出す)
     mode_log_lines: u32,
     /// 調査用ログで最後に出した(黒か, 帯域)
@@ -2258,6 +2284,7 @@ impl Session {
             page: panel::Page::from_env(),
             mode_switch: modeswitch::ModeSwitch::default(),
             mode_band_seq: 0,
+            estimate_held: None,
             mode_log_lines: 0,
             mode_log_prev: (false, None),
             auto: None,
@@ -3265,15 +3292,23 @@ impl Session {
     ///   - 汎用で受けていて、端子の機種のどれかで fH が説明できる
     ///   - 機種を選んでいるのにその水晶では説明できず、端子の別の機種なら説明できる
     /// 信号が安定していない(未接続で漂っている)ときは何も言わない。
+    ///
+    /// ★**自分用の機種を選んでいるときも言わない。** 一覧に無い機種のために作ったもの
+    ///   なので、組み込みの機種の中から当てても外れる(SYSTEM24 用に作った機種で
+    ///   「PC-9801 のようです」と出ていた)
     fn estimate_ui(&mut self, ui: &mut egui::Ui, send: &mut Vec<(u16, u32)>) {
         let port = self.input_port;
         if self.signal_of(port) != Sig::Yes {
+            self.estimate_held = None;
+            return;
+        }
+        if self.user_profiles.iter().any(|u| u.key == self.source_profile) {
             return;
         }
         let Some(fh) = self.shared.mode.lock().unwrap().as_ref()
             .map(|m| m.hfreq_mhz_x1000 as f64 / 1000.0) else { return };
         let vt = self.mode_vtotal();
-        let Some((guess, _)) = profiles::estimate_vt(port, fh, vt) else { return };
+        let Some(guess) = hold_estimate(&mut self.estimate_held, port, fh, vt) else { return };
         let base = self.base_profile();
         let msg = match base {
             None => format!("{} のようです", guess.label),
@@ -9277,6 +9312,23 @@ mod tests {
             s.hold_dots512_pll();
             assert_eq!(s.tune_pll_divide, want, "{port_key:?} {vtotal} {on}");
         }
+    }
+
+    /// SYSTEM24(24.39kHz・424 ライン)で fH が少し揺れても、推定の答えは変わらない。
+    /// 別の信号になったら推定し直す
+    #[test]
+    fn estimate_does_not_flip_with_fh_jitter() {
+        let port = profiles::Port::Rgb15;
+        let fhs = [24_391.0, 24_392.5, 24_394.0, 24_396.0, 24_388.0, 24_333.0];
+        let raw: std::collections::BTreeSet<_> = fhs.iter()
+            .map(|&f| profiles::estimate_vt(port, f, 424).map(|(p, _)| p.key)).collect();
+        assert!(raw.len() > 1, "前提: 推定し直すと答えが割れる {raw:?}");
+        let mut held = None;
+        let first = hold_estimate(&mut held, port, fhs[0], 424).unwrap().key;
+        for f in fhs {
+            assert_eq!(hold_estimate(&mut held, port, f, 424).map(|p| p.key), Some(first));
+        }
+        assert_eq!(hold_estimate(&mut held, port, 31_500.0, 568).map(|p| p.key), Some("x68000"));
     }
 
     /// 31 → 15kHz の切り替わりで、帯域だけ先に変わり、MODE の諸元はまだ前のもの
