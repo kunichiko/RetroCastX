@@ -72,7 +72,11 @@ impl DotClock {
 ///
 /// ★**整数から外れていても値は返す。** 資料の無い基板で近い所から探すための欄
 ///   なので、合っていないことは `fits` で知らせるだけにする
-pub fn from_dot_clock(port: Port, f_dot: f64, fh_hz: f64) -> Result<DotClock, String> {
+///
+/// `p` は選んでいる機種。倍にして取る機種(SYSTEM 24)では、手で入れても同じ倍率にする
+pub fn from_dot_clock(port: Port, p: Option<&Profile>, f_dot: f64, fh_hz: f64)
+                      -> Result<DotClock, String> {
+    let min = p.map_or_else(|| dotclk_min(port), |p| p.dotclk_min());
     if !(fh_hz > 0.0) {
         return Err("水平同期がまだ測れていません".into());
     }
@@ -82,11 +86,11 @@ pub fn from_dot_clock(port: Port, f_dot: f64, fh_hz: f64) -> Result<DotClock, St
     }
     let dots = f_dot / fh_hz;
     let (mut pll, mut over) = (dots.round() as i32, 1);
-    while f_dot * (over as f64) < dotclk_min(port) && pll * 2 <= LINE_BUFFER_W {
+    while f_dot * (over as f64) < min && pll * 2 <= LINE_BUFFER_W {
         pll *= 2;
         over *= 2;
     }
-    if f_dot * (over as f64) < dotclk_min(port) || pll < PLL_MIN {
+    if f_dot * (over as f64) < min || pll < PLL_MIN {
         return Err("ドットクロックが低すぎます".into());
     }
     if pll > LINE_BUFFER_W {
@@ -394,6 +398,21 @@ impl Profile {
             "arcade_truxton2" | "arcade_mahoudai" | "arcade_invaders" => Some(3),
             key if is_arcade(key) && key != ARCADE => Some(0),
             _ => None,
+        }
+    }
+
+    /// サンプリングの下限[Hz]。これを満たすまで pll_divide を整数倍にする。
+    ///
+    /// ★**SYSTEM 24 は 16MHz ちょうど(656)では取らず、2倍の 1312 にする。** TVP の黒の
+    ///   基準(クランプ)の窓はサンプル数で決まるので、遅いクロックほど後ろへずれる。
+    ///   既定の start 0x32 / width 0x20 は、実測では同期の立ち下がりから 82〜114
+    ///   サンプルに来る(CLAMP_START 200 のコメント)。656 だと 5.1〜7.1µs で、映像の頭
+    ///   4.3µs(MAME の segas24.cpp の「+69」ドットを同期からの位置と読んだ推定)に
+    ///   掛かり、ラインの頭が薄暗くなる。1312 なら 2.6〜3.6µs で手前に収まる
+    fn dotclk_min(&self) -> f64 {
+        match self.key {
+            "arcade_system24" => 24.0e6,
+            _ => dotclk_min(self.port),
         }
     }
 
@@ -1335,6 +1354,15 @@ pub const PROFILES: &[Profile] = &[
     arcade_board("arcade_fx1b", "TAITO FX-1B（Gダライアス）", true,
         &[Clock { name: "53.693MHz", hz: 53.693e6, dividers: &[4] }],
         &[kmtu("Gダライアス（近似）", 15.732, 59.82, 853, 263)]),
+    // MAME の segas24.cpp の値(32MHz / 2、656×424)。fV は録画の表示(57.52Hz)と合う。
+    // 同期は複合同期1本。PLL は2倍の 1312 で取る(`Profile::dotclk_min`)。スキャンの前から
+    // 効くように初期値にも入れる。fV は 57.5Hz で丸めが 57 / 58 に割れるので帯域で持つ
+    Profile {
+        presets: &[Preset { band: 24, fv: None, mon: None, pll: Some([1312, 16]) }],
+        ..arcade_board("arcade_system24", "SEGA SYSTEM 24", true,
+            &[Clock { name: "32MHz", hz: 32e6, dividers: &[2] }],
+            &[arcade_mode("496x384", 16e6, 656, 424)])
+    },
     // 達人王と魔法大作戦は、実機で 15.63kHz / 59.41Hz(= 6.75MHz / 432 / 263)。262 ラインだと
     // 59.64Hz = 60Hz の行になり、実機の信号(59Hz)で初期値が引かれない。
     // 管面は実機の持ち主が合わせて書き出した値(Viewer 1.1.5、2026-12-16)。絵の中心は
@@ -1977,7 +2005,7 @@ pub fn candidates(p: &Profile, fh_hz: f64, max_residual: f64, max_pll: i32) -> V
             // 情報は失われず、8の倍数のままでもある(15kHz 512x512 の 1:1 は
             // 608 = 9.7MHz で下限割れなので、2倍の1216を使う)
             let (mut pll, mut over) = (n, 1);
-            while f_dot * (over as f64) < dotclk_min(p.port) && pll * 2 <= max_pll {
+            while f_dot * (over as f64) < p.dotclk_min() && pll * 2 <= max_pll {
                 pll *= 2;
                 over *= 2;
             }
@@ -2184,7 +2212,7 @@ fn table_matches(p: &Profile, fh_hz: f64, vtotal: u32) -> Vec<Candidate> {
         .map(|(m, (ht, _))| {
             let f_dot = fh_hz * ht as f64;
             let (mut pll, mut over) = (ht as i32, 1);
-            while f_dot * (over as f64) < dotclk_min(p.port) && pll * 2 <= LINE_BUFFER_W {
+            while f_dot * (over as f64) < p.dotclk_min() && pll * 2 <= LINE_BUFFER_W {
                 pll *= 2;
                 over *= 2;
             }
@@ -3019,6 +3047,7 @@ mod tests {
             ("arcade_fx1b", 15732, 263, 853),
             ("arcade_truxton2", 15625, 263, 864),
             ("arcade_mahoudai", 15625, 263, 864),
+            ("arcade_system24", 24390, 424, 1312),
         ] {
             let p = by_key(key).unwrap();
             assert!(is_arcade(key) && !p.auto_pick && !p.verified);
@@ -3029,6 +3058,27 @@ mod tests {
             assert_eq!(points[0].pll_divide, pll, "{key}");
             assert_eq!(best_vt(p, fh as f64, lines).unwrap().pll_divide as u32, pll, "{key}");
         }
+    }
+
+    /// SYSTEM 24 は、ライン数を数え違えて表に当たらないときも2倍の 1312 で取り、
+    /// 黒の基準の窓が映像の頭(同期から 69 ドット)に掛からない
+    #[test]
+    fn system24_clamp_window_stays_before_the_picture() {
+        let p = by_key("arcade_system24").unwrap();
+        for lines in [0, 423, 424, 425] {
+            let c = best_vt(p, 24_390.0, lines).unwrap();
+            assert_eq!((c.htotal, c.pll_divide, c.oversample), (656, 1312, 2), "{lines}");
+        }
+        assert_eq!(oversamples_for_pll(p, 24_390.0, 1312), [2]);
+        // 「この値で合わせる」も同じ値になる
+        let d = from_dot_clock(Port::Rgb15, Some(p), 16e6, 24_390.0).unwrap();
+        assert_eq!((d.pll_divide, d.oversample, d.fits()), (1312, 2, true));
+        let reg = |k| p.input_regs.iter().find(|r| r.0 == k).unwrap().1;
+        // 窓は設定値より約32サンプル後ろに来る(コンポジットの実測)
+        let end = reg(proto::CFG_KEY_CLAMP_START) + reg(proto::CFG_KEY_CLAMP_WIDTH) + 32;
+        assert!(end < 69 * 2, "窓の終わり {end}");
+        // 他の機種の下限は変えない
+        assert_eq!(by_key("x68000").unwrap().dotclk_min(), TVP_DOTCLK_MIN);
     }
 
     /// インベーダー系は入力4 だけに出て、倍に増やさず 1ライン 320 で取る
@@ -3068,7 +3118,7 @@ mod tests {
     /// デジタルは倍にしない。外れた値でも設定は返し、合っていないことだけ分かる
     #[test]
     fn dot_clock_to_pll() {
-        let f = |port, mhz: f64, fh| from_dot_clock(port, mhz * 1e6, fh);
+        let f = |port, mhz: f64, fh| from_dot_clock(port, None, mhz * 1e6, fh);
         let d = f(Port::Digital, 4.992, 15600.0).unwrap();
         assert_eq!((d.pll_divide, d.oversample, d.fits()), (320, 1, true));
         let d = f(Port::Digital, 14.318_18, 15700.0).unwrap();
