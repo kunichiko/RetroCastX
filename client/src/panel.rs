@@ -888,16 +888,17 @@ impl Session {
         }
         if !MOBILE {
             if ui.button("ファイルに書き出す…").on_hover_text(
-                "この機種で合わせた管面と PLL を1つのファイルにして、好きな場所へ保存します\n\
-                 (人に渡す・作者へ送る用)。機種一覧には足しません").clicked()
+                "人に渡すためのコピーを、好きな場所に作ります(合わせた管面と PLL を含む)。\n\
+                 自分用の機種は自動で保存されているので、手元で使うだけなら不要です").clicked()
             {
                 self.export_profile_file(ui.ctx());
             }
         }
         if !MOBILE {
-            let r = ui.add(egui::Button::new(
-                egui::RichText::new("自分用の機種のフォルダを開く").size(11.0).color(MUTED)).frame(false));
-            if r.on_hover_text(crate::userprof::dir().display().to_string()).clicked()
+            // 枠の無い小さい文字にすると、上の「書き出す」の注釈に見える
+            if ui.button("自分用の機種のフォルダを開く")
+                .on_hover_text(format!("自分用の機種が保存されている場所です\n{}",
+                                       crate::userprof::dir().display())).clicked()
                 && !crate::userprof::reveal(&crate::userprof::dir())
             {
                 self.toasts.notice("フォルダを開けませんでした");
