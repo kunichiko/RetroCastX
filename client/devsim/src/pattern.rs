@@ -65,6 +65,11 @@ impl Picture {
         self.rgb[(y * self.w + x) as usize]
     }
 
+    /// 絵の1行
+    pub fn row(&self, y: u32) -> &[[u8; 3]] {
+        &self.rgb[(y * self.w) as usize..((y + 1) * self.w) as usize]
+    }
+
     #[inline]
     fn set(&mut self, x: u32, y: u32, c: [u8; 3]) {
         if x < self.w && y < self.h {
@@ -106,12 +111,10 @@ fn quantize(v: u8, bits: u32) -> u8 {
     (q * 255 / levels) as u8
 }
 
-/// 絵を作る。`frame` は動く物の位置に使う
-/// `palette` はデジタルRGB の機種の色の表。あれば階調の代わりに、表の色へ寄せる
-pub fn render(w: u32, h: u32, color_bits: u32, palette: Option<Palette16>, opt: &Options, frame: u32)
-    -> Picture {
+/// 柄だけの絵(動く物と名前は載せない)。色は機種の色に直してある
+fn background(w: u32, h: u32, color_bits: u32, palette: Option<Palette16>, pattern: Pattern) -> Picture {
     let mut p = Picture::new(w.max(1), h.max(1));
-    match opt.pattern {
+    match pattern {
         Pattern::Composite => composite(&mut p, color_bits, palette),
         Pattern::ColorBars => bars(&mut p, 0, h, palette),
         Pattern::GrayRamp => ramp(&mut p, 0, h, color_bits),
@@ -128,6 +131,56 @@ pub fn render(w: u32, h: u32, color_bits: u32, palette: Option<Palette16>, opt: 
         Pattern::Black => {}
         Pattern::White => p.fill(0, 0, w, h, [255, 255, 255]),
     }
+    let to_machine = machine_color(color_bits, palette);
+    for c in p.rgb.iter_mut() {
+        *c = to_machine(*c);
+    }
+    p
+}
+
+/// 機種の出せる色に直す関数。`palette` があれば、表に無い色は出せないので最も近い
+/// 表の色にする(信号にするときと同じ規則)。無ければ階調のビット数に丸める
+fn machine_color(color_bits: u32, palette: Option<Palette16>) -> impl Fn([u8; 3]) -> [u8; 3] {
+    let table = palette.map(|pal| (pal, pal.table()));
+    move |c| match &table {
+        Some((pal, t)) => t[pal.nearest(c) as usize],
+        None => c.map(|v| quantize(v, color_bits)),
+    }
+}
+
+/// 絵を描く。柄は作り置きし、毎フレーム描くのは動く物と名前だけにする。
+///
+/// ★**動く絵で柄まで描き直さない。** 送出スレッドが描くので、その間は1つも送れない。
+///   768x512 の柄は Windows で 3.7ms(1画面 18ms の2割)かかった(2026-12-24)
+#[derive(Default)]
+pub struct Painter {
+    #[allow(clippy::type_complexity)]
+    background: Option<((u32, u32, u32, Option<Palette16>, Pattern), Picture)>,
+}
+
+impl Painter {
+    /// `frame` は動く物の位置に使う。`palette` はデジタルRGB の機種の色の表。
+    /// あれば階調の代わりに、表の色へ寄せる
+    pub fn render(&mut self, w: u32, h: u32, color_bits: u32, palette: Option<Palette16>, opt: &Options, frame: u32)
+        -> Picture {
+        let key = (w, h, color_bits, palette, opt.pattern);
+        if self.background.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.background = Some((key, background(w, h, color_bits, palette, opt.pattern)));
+        }
+        let mut p = self.background.as_ref().unwrap().1.clone();
+        overlay(&mut p, w, h, machine_color(color_bits, palette), opt, frame);
+        p
+    }
+}
+
+/// 作り置きをせずに1枚だけ描く
+#[cfg(test)]
+pub fn render(w: u32, h: u32, color_bits: u32, palette: Option<Palette16>, opt: &Options, frame: u32) -> Picture {
+    Painter::default().render(w, h, color_bits, palette, opt, frame)
+}
+
+/// 動く物と名前を重ねる
+fn overlay(p: &mut Picture, w: u32, h: u32, to_machine: impl Fn([u8; 3]) -> [u8; 3], opt: &Options, frame: u32) {
     if opt.moving {
         let s = (h / 8).max(4);
         let span_x = w.saturating_sub(s).max(1);
@@ -139,7 +192,7 @@ pub fn render(w: u32, h: u32, color_bits: u32, palette: Option<Palette16>, opt: 
         };
         let x0 = tri(frame * 3, span_x);
         let y0 = tri(frame * 2, span_y);
-        p.fill(x0, y0, x0 + s, y0 + s, [255, 128, 0]);
+        p.fill(x0, y0, x0 + s, y0 + s, to_machine([255, 128, 0]));
     }
     if !opt.caption.is_empty() {
         // ★**暗い下地の帯に白で書く。** 下の柄(白いカラーバーなど)にそのまま白で
@@ -148,26 +201,9 @@ pub fn render(w: u32, h: u32, color_bits: u32, palette: Option<Palette16>, opt: 
         let n = opt.caption.chars().filter(|c| c.is_ascii()).count() as u32;
         let (x0, y0, pad) = (8, 8, 2 * scale);
         let bw = (n * 6 * scale).min(w.saturating_sub(x0 + 6 * scale));
-        p.fill(x0 - pad, y0 - pad, x0 + bw + pad, y0 + 7 * scale + pad, [16, 24, 64]);
-        text(&mut p, x0, y0, &opt.caption, scale, [255, 255, 255]);
+        p.fill(x0 - pad, y0 - pad, x0 + bw + pad, y0 + 7 * scale + pad, to_machine([16, 24, 64]));
+        text(p, x0, y0, &opt.caption, scale, to_machine([255, 255, 255]));
     }
-    match palette {
-        // 表に無い色は出せないので、最も近い表の色にする(信号にするときと同じ規則)
-        Some(pal) => {
-            let t = pal.table();
-            for c in p.rgb.iter_mut() {
-                *c = t[pal.nearest(*c) as usize];
-            }
-        }
-        None => {
-            for c in p.rgb.iter_mut() {
-                for v in c.iter_mut() {
-                    *v = quantize(*v, color_bits);
-                }
-            }
-        }
-    }
-    p
 }
 
 use crate::palette::Palette as Palette16;
@@ -370,6 +406,20 @@ mod tests {
                 let p = render(w, h, 5, None, &o, 123);
                 assert_eq!(p.rgb.len(), (w * h) as usize);
             }
+        }
+    }
+
+    /// 柄を作り置きしても、毎回描いた絵と同じになる(柄や大きさを替えた直後も)
+    #[test]
+    fn painter_reuses_background_without_trace() {
+        let mut keep = Painter::default();
+        let o = |pattern, moving| Options { pattern, moving, caption: "ABC".into() };
+        for (w, h, opt, frame) in [
+            (768, 512, o(Pattern::Composite, true), 1), (768, 512, o(Pattern::Composite, true), 60),
+            (768, 512, o(Pattern::Composite, false), 61), (768, 512, o(Pattern::Grid, true), 62),
+            (256, 240, o(Pattern::Grid, true), 63), (768, 512, o(Pattern::Composite, true), 64),
+        ] {
+            assert!(keep.render(w, h, 5, None, &opt, frame).rgb == render(w, h, 5, None, &opt, frame).rgb, "{opt:?}");
         }
     }
 }
