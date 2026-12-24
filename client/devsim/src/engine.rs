@@ -148,6 +148,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
     let mut cur: Option<Current> = None;
     let mut meter = Meter::default();
     let mut pic: Option<(u64, Picture)> = None;
+    let mut painter = pattern::Painter::default();
     let mut last_input_id: Option<String> = None;
     let mut ann_at = Instant::now();
     let mut mode_at = Instant::now();
@@ -275,7 +276,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
                     let anim = if opt.moving { cap_frame_hint(frame) } else { 0 };
                     let key = pic_serial.wrapping_mul(1_000_003) ^ anim ^ hash_str(id.as_deref().unwrap_or(""));
                     if pic.as_ref().is_none_or(|(k, _)| *k != key) {
-                        pic = Some((key, pattern::render(w, h, src.color_bits, src.palette, &opt, anim as u32)));
+                        pic = Some((key, painter.render(w, h, src.color_bits, src.palette, &opt, anim as u32)));
                     }
                     let p = &pic.as_ref().unwrap().1;
                     let period = cap.next_period(&src, p, key, &cfg, noise);

@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use crate::machines::Scan;
+use crate::machines::{Kind, Scan};
 use crate::pattern::Picture;
 use crate::protocol as proto;
 use crate::signal::{self, LineRef, Source, Tvp};
@@ -186,19 +186,33 @@ impl Capture {
             };
             LineRef { field_line: fl, field: f, abs_odd: abs_odd0 ^ (s % 2 == 1) }
         };
-        // 31kHz で1周期 60万サンプルを超えるので、コアに分けて作る
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-        let per = (lines as usize).div_ceil(threads).max(1);
+        // ★**同じ中身の行は1回だけ作る。** RGB の行の値は絵の行だけで決まり、柄の大半は
+        //   同じ行の繰り返しになる。直前の2行と比べるので市松も拾える。
+        //   雑音を足すときと、副搬送波の位相が行ごとに変わる映像信号では、全部作る
+        let share = src.kind == Kind::Rgb && noise == 0;
+        let mut uniq: Vec<u32> = Vec::new(); // 実際に作るライン
+        let mut same: Vec<usize> = Vec::with_capacity(lines as usize); // ライン → uniq の番号
+        for s in 0..lines {
+            let row = |s: u32| src.picture_row(line_ref(s), pic.h).map(|r| pic.row(r));
+            let found = share.then(|| {
+                let cur = row(s);
+                uniq.iter().enumerate().rev().take(2).find(|(_, u)| row(**u) == cur).map(|(i, _)| i)
+            });
+            same.push(found.flatten().unwrap_or_else(|| { uniq.push(s); uniq.len() - 1 }));
+        }
+        // 31kHz で1周期 60万サンプルを超えるので、多いときはコアに分けて作る
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8)
+            .min(uniq.len().div_ceil(64)).max(1);
+        let per = uniq.len().div_ceil(threads).max(1);
         let seed0 = self.seed;
         self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223) | 1;
-        let mut out: Vec<Vec<[u8; 3]>> = vec![Vec::new(); lines as usize];
+        let mut out: Vec<Vec<[u8; 3]>> = vec![Vec::new(); uniq.len()];
         std::thread::scope(|sc| {
-            for (ci, chunk) in out.chunks_mut(per).enumerate() {
+            for (ci, (chunk, src_lines)) in out.chunks_mut(per).zip(uniq.chunks(per)).enumerate() {
                 let line_ref = &line_ref;
-                sc.spawn(move || {
+                let mut work = move || {
                     let mut seed = seed0 ^ (ci as u32 + 1).wrapping_mul(0x9E37_79B9) | 1;
-                    for (j, row) in chunk.iter_mut().enumerate() {
-                        let s = (ci * per + j) as u32;
+                    for (row, &s) in chunk.iter_mut().zip(src_lines) {
                         let mut v = vec![[0u8; 3]; width];
                         signal::sample_line(src, pic, line_ref(s), tvp, noise, &mut seed, &mut v);
                         // HSYNC の直後 hs_offset までは取り込まない
@@ -206,10 +220,12 @@ impl Capture {
                         v[..hs].fill([0; 3]);
                         *row = v;
                     }
-                });
+                };
+                if threads == 1 { work() } else { sc.spawn(work); }
             }
         });
-        let rows: Vec<Arc<Vec<[u8; 3]>>> = out.into_iter().map(Arc::new).collect();
+        let made: Vec<Arc<Vec<[u8; 3]>>> = out.into_iter().map(Arc::new).collect();
+        let rows: Vec<Arc<Vec<[u8; 3]>>> = same.into_iter().map(|i| made[i].clone()).collect();
         c.key = Some(key);
         c.rows = rows.clone();
         rows
@@ -534,5 +550,38 @@ mod tests {
         // PC-6001 系: 純色は C=1、橙は C=0 の R
         assert_eq!(rgbi_of([255, 0, 0], Palette::Pc6001), 0x9);
         assert_eq!(rgbi_of([0xFF, 0xAE, 0x00], Palette::Pc6001), 0x1);
+    }
+
+    /// 同じ行を使い回しても、1ラインずつ作った値と同じになる(動く物・名前・市松・
+    /// インターレース・映像信号)
+    #[test]
+    fn shared_rows_match_line_by_line() {
+        let ms = machines();
+        let video = ms.iter().find(|m| m.kind == Kind::Composite).unwrap();
+        for (key, mode) in [("x68000", "768x512 31kHz"), ("x68000", "512x512 15kHz インターレース"),
+                            (video.key, video.modes[0].name)] {
+            let mut s = src(key, mode);
+            s.lag_s = signal::lag_of(key);
+            let (w, h) = s.timing.picture_size();
+            let c = cfg(s.timing.htotal.min(2000));
+            for (n, pattern) in [Pattern::Composite, Pattern::Checker].into_iter().enumerate() {
+                let o = Options { pattern, moving: true, caption: "ABC".into() };
+                let p = pattern::render(w, h, s.color_bits, s.palette, &o, 40);
+                let mut cap = Capture::default();
+                for field in 0..2 {
+                    let odd = cap.abs_odd;
+                    let fld = cap.field;
+                    let per = cap.next_period(&s, &p, n as u64, &c, 0);
+                    for r in &per.rows {
+                        let line = r.at_line - 1;
+                        let l = LineRef { field_line: line, field: fld, abs_odd: odd ^ (line % 2 == 1) };
+                        let mut want = vec![[0u8; 3]; r.samples.len()];
+                        signal::sample_line(&s, &p, l, Tvp { pll_divide: c.pll_divide, phase: c.phase }, 0, &mut 1, &mut want);
+                        want[..c.hs_offset as usize].fill([0; 3]);
+                        assert!(*r.samples == want, "{key} {mode} {pattern:?} {field} ライン {line}");
+                    }
+                }
+            }
+        }
     }
 }

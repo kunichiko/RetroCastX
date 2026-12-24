@@ -70,7 +70,7 @@ pub struct LineRef {
 
 impl Source {
     /// その行が絵の何行目か。None はブランキング
-    fn picture_row(&self, l: LineRef, pic_h: u32) -> Option<u32> {
+    pub fn picture_row(&self, l: LineRef, pic_h: u32) -> Option<u32> {
         let t = &self.timing;
         let fields = if t.scan == Scan::Progressive { 1 } else { 2 };
         let field_active = t.vactive / fields;
@@ -116,6 +116,11 @@ pub fn sample_line(
             // ドットの頭から次の頭までに残る割合と、いまのドットの頭での値
             let tau = src.lag_s * t.dotclk_hz;
             let keep = (-1.0 / tau).exp();
+            // ★**サンプルごとに exp と round を呼ばない。** 動く絵は毎フレーム作り直すので、
+            //   31kHz では毎秒 3500万回になり、Windows では送出が信号に追いつかなかった
+            //   (2026-12-24。55.46Hz の信号が 45Hz に落ちた)。残りの割合は掛け算で進める
+            let (step, next_dot) = ((-dots_per_sample / tau).exp(), (1.0 / tau).exp());
+            let mut r = (-d0 / tau).exp();
             let (mut k, mut head) = (0i64, [0.0f64; 3]);
             let dot = |k: i64| -> [f64; 3] {
                 let x = k - t.hstart as i64;
@@ -128,9 +133,12 @@ pub fn sample_line(
                     let c = dot(k);
                     head = std::array::from_fn(|j| c[j] + (head[j] - c[j]) * keep);
                     k += 1;
+                    r *= next_dot;
                 }
-                let (c, r) = (dot(k), (-(d - k as f64) / tau).exp());
-                *o = std::array::from_fn(|j| (c[j] + (head[j] - c[j]) * r).round() as u8);
+                let c = dot(k);
+                // 値は負にならないので、0.5 を足して切り捨てれば四捨五入になる
+                *o = std::array::from_fn(|j| (c[j] + (head[j] - c[j]) * r + 0.5) as u8);
+                r *= step;
             }
         }
         Kind::Rgb => {
@@ -309,6 +317,48 @@ mod tests {
             out[264..266].iter().map(|c| c[1]).max().unwrap()
         }).max().unwrap();
         assert!((150..=170).contains(&peak), "{peak}");
+    }
+
+    /// なまりを掛け算で進めても、サンプルごとに式どおり計算した値と同じになる
+    #[test]
+    fn lag_matches_direct_formula() {
+        let mut s = src("x68000", 0);
+        s.lag_s = lag_of("x68000");
+        let (w, h) = s.timing.picture_size();
+        let mut pic = stripes(&s);
+        for (i, c) in pic.rgb.iter_mut().enumerate() {
+            let v = (i as u32).wrapping_mul(0x9E37_79B9);
+            *c = [(v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8];
+        }
+        assert_eq!(pic.rgb.len(), (w * h) as usize);
+        let t = s.timing.clone();
+        let l = LineRef { field_line: t.vstart + 10, field: 0, abs_odd: false };
+        let row = s.picture_row(l, h).unwrap();
+        let tau = s.lag_s * t.dotclk_hz;
+        for (pll, phase) in [(1104, 0), (1104, 31), (736, 7), (2208, 16), (1000, 3)] {
+            let mut out = vec![[0u8; 3]; pll as usize];
+            sample_line(&s, &pic, l, Tvp { pll_divide: pll, phase }, 0, &mut 1, &mut out);
+            let dps = t.htotal as f64 / pll as f64;
+            let d0 = phase as f64 / 32.0 * dps + DELAY_S * t.dotclk_hz;
+            let dot = |k: i64, j: usize| {
+                let x = k - t.hstart as i64;
+                if (0..w as i64).contains(&x) { pic.get(x as u32, row)[j] as f64 } else { 0.0 }
+            };
+            for (i, o) in out.iter().enumerate() {
+                let d = i as f64 * dps + d0;
+                let k = d.floor() as i64;
+                for j in 0..3 {
+                    // 過ぎたドットの寄与を1つずつ足す(24ドット前なら 0 とみなせる)
+                    let v: f64 = (k - 24..=k).map(|q| {
+                        let left = (-(d - q as f64) / tau).exp();
+                        let gone = if q == k { 0.0 } else { (-(d - (q + 1) as f64) / tau).exp() };
+                        let part = if q == k { 1.0 - left } else { gone - left };
+                        dot(q, j) * part
+                    }).sum();
+                    assert!((o[j] as f64 - v).abs() <= 0.5 + 1e-6, "pll {pll} 位相 {phase} {i}: {} と {v}", o[j]);
+                }
+            }
+        }
     }
 
     #[test]
