@@ -880,9 +880,9 @@ impl Session {
                     }
                 }
             }
-            let base = if u.base.is_empty() { "汎用".to_string() } else { self.profile_label(&u.base) };
-            ui.label(egui::RichText::new(format!(
-                "入力{} {} · 元にした機種 {base}", u.port.number(), u.port.jack())).size(11.0).color(MUTED));
+            ui.label(egui::RichText::new(format!("入力{} {}", u.port.number(), u.port.jack()))
+                .size(11.0).color(MUTED));
+            self.base_machine_ui(ui, u);
             ui.add_space(4.0);
             self.new_machine_inline(ui, "複製して新しい機種");
         }
@@ -936,6 +936,40 @@ impl Session {
                     self.prof_ui.confirm_delete = false;
                 }
             }
+        }
+    }
+
+    /// 元にした機種の選択。替えると、水晶の候補と同期の受け方が替わる
+    fn base_machine_ui(&mut self, ui: &mut egui::Ui, u: &crate::userprof::UserProfile) {
+        let mut pick = None;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("元にした機種").size(11.0).color(MUTED));
+            egui::ComboBox::from_id_salt("base_machine")
+                .selected_text(self.profile_label(&u.base))
+                .width(ui.available_width().min(180.0))
+                .show_ui(ui, |ui| {
+                    let keys = u.port.has_generic().then_some("").into_iter()
+                        .chain(u.port.profiles().map(|p| p.key));
+                    for key in keys {
+                        // いまの端子で選べなくなるものは出さない
+                        if key != u.base && self.with_base(u, key).is_none() {
+                            continue;
+                        }
+                        if ui.selectable_label(key == u.base, self.profile_label(key)).clicked()
+                            && key != u.base
+                        {
+                            pick = Some(key);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "水晶の候補と、同期の受け方などの入力設定を、この機種から借ります。\n\
+                     入力3 の HSYNC に複合同期を入れているときは「アーケード (複合同期)」にします。\n\
+                     替えても、合わせた管面と PLL はそのまま残ります");
+        });
+        if let Some(key) = pick {
+            self.change_user_base(u, key);
         }
     }
 

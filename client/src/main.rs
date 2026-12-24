@@ -3886,6 +3886,60 @@ impl Session {
         self.replace_user_machine(u);
     }
 
+    /// 元にした機種を `base` に替えた写し。いまの端子で選べなくなるものは None。
+    ///
+    /// 管面・PLL はそのまま持つ。元の機種から借りていた回転と、アーケードだけが機種
+    /// ごとに持つゲインは、替えた後も絵が変わらないように、いまの値を書き込む
+    fn with_base(&self, u: &userprof::UserProfile, base: &str) -> Option<userprof::UserProfile> {
+        let mut new = u.clone();
+        new.base = base.to_string();
+        let to = new.base_profile();
+        if (to.is_none() && !(base.is_empty() && u.port.has_generic()))
+            || !new.on_port(self.input_port)
+        {
+            return None;
+        }
+        // 自分の回転を持たなければ、元の機種の既定か、映像モードごとの回転を使っている
+        let default_rotation = |p: Option<&profiles::Profile>| p.and_then(|p| p.default_rotation());
+        if u.rotation.is_none() && !self.rotations.contains_key(&u.key)
+            && default_rotation(u.base_profile()) != default_rotation(to)
+        {
+            new.rotation = Some(self.rotate);
+        }
+        if to.is_some_and(|p| profiles::is_arcade(p.key)) {
+            let port = self.input_port;
+            let owner = profiles::arcade_gain_owner(port, &u.key);
+            // 前にアーケードを元にしていたときの値があれば、それを使う
+            let known = profiles::GAIN_KEYS.iter().any(|&k| u.gains.contains_key(&(port, k))
+                || self.reg_overrides.contains_key(&(owner.clone(), k)));
+            if let Some(p) = self.regs_profile().filter(|_| !known) {
+                new.gains.extend(self.input_regs_with_overrides(p).into_iter()
+                    .filter(|(k, _)| profiles::GAIN_KEYS.contains(k))
+                    .map(|(k, v)| ((port, k), v)));
+            }
+        }
+        Some(new)
+    }
+
+    /// 自分用の機種の、元にした機種(水晶の候補と、同期の受け方などの入力設定)を替える。
+    ///
+    /// ★**スキャンはかけない。** 合わせてある PLL を、新しい元の機種の水晶で上書きして
+    ///   しまう。同期の受け方だけを替えたいときに、合わせ直しになる
+    fn change_user_base(&mut self, u: &userprof::UserProfile, base: &str) {
+        let Some(new) = self.with_base(u, base) else { return };
+        if let Err(e) = userprof::save(&new) {
+            self.toasts.notice(format!("保存できませんでした: {e}"));
+            return;
+        }
+        if let Some(slot) = self.user_profiles.iter_mut().find(|x| x.key == new.key) {
+            *slot = new;
+        }
+        let sends = self.select_input(self.input_port, u.key.clone());
+        for (k, v) in sends {
+            self.send_cfg(k, v);
+        }
+    }
+
     /// 自分用の機種を差し替えて、すぐファイルへ書く
     fn replace_user_machine(&mut self, u: userprof::UserProfile) {
         if let Err(e) = userprof::save(&u) {
@@ -9483,6 +9537,52 @@ mod tests {
         session.user_profiles.push(imported);
         let regs = session.select_input(Rgb21, "u:copy".into());
         assert!(regs.contains(&(protocol::CFG_KEY_COARSE_GAIN_GB, 0x24)));
+    }
+
+    /// 元にした機種を汎用からアーケードに替えると、同期の受け方が4線になり、
+    /// 合わせた管面・PLL・ゲイン・回転は変わらない。戻せば5線に戻る
+    #[test]
+    fn changing_the_base_switches_sync_and_keeps_the_picture() {
+        use profiles::Port::*;
+        let mut cfg = settings::Settings::default();
+        cfg.input_port = Rgb15;
+        let audio = audio_opts(&cfg, &CliOverrides::default());
+        let mut s = Session::new(0, &Default::default(), None, 0, None, None,
+            "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+        let text = "port = rgb15\nbase = \nmon.24v58 = 0.76,0.01,0.9,0.02\nbandpll.24v58 = 800,3\n";
+        let u = userprof::UserProfile::parse(text, "sys24").unwrap();
+        s.user_profiles = vec![u.clone()];
+        let regs = s.select_input(Rgb15, u.key.clone());
+        s.queue_config(regs);
+        s.set_rotation(3);
+        s.queue_config(vec![(protocol::CFG_KEY_GAIN_R, 77)]);
+        let reg = |regs: &[(u16, u32)], k| regs.iter().find(|r| r.0 == k).map(|r| r.1);
+
+        let new = s.with_base(&u, profiles::ARCADE).unwrap();
+        assert_eq!((&new.mon, &new.pll), (&u.mon, &u.pll));
+        s.user_profiles = vec![new.clone()];
+        let regs = s.select_input(Rgb15, u.key.clone());
+        assert_eq!(reg(&regs, protocol::CFG_KEY_SYNC_CTL), Some(0x53));
+        assert_eq!(reg(&regs, protocol::CFG_KEY_RAW_CSYNC), Some(1));
+        assert_eq!(reg(&regs, protocol::CFG_KEY_GAIN_R), Some(77));
+        assert_eq!(s.rotate, 3);
+        // 既定の回転を持つ基板(M72 は 0)に替えても、いまの向きのまま
+        assert_eq!(s.with_base(&u, "arcade_m72").unwrap().rotation, Some(3));
+
+        let back = s.with_base(&new, "").unwrap();
+        s.user_profiles = vec![back];
+        let regs = s.select_input(Rgb15, u.key.clone());
+        assert_eq!(reg(&regs, protocol::CFG_KEY_SYNC_CTL), Some(0x52));
+        assert_eq!(reg(&regs, protocol::CFG_KEY_RAW_CSYNC), Some(0));
+
+        // その端子に無い機種、知らない機種には替えられない
+        assert!(s.with_base(&u, "composite").is_none());
+        assert!(s.with_base(&u, "nothing").is_none());
+        // 入力2 で使っている間は、入力2 で選べなくなる元には替えられない
+        s.user_profiles = vec![new.clone()];
+        s.select_input(Rgb21, u.key.clone());
+        assert!(s.with_base(&new, "").is_none());
+        assert!(s.with_base(&new, "arcade_m72").is_some());
     }
 
     /// コンポジットの管面の初期値が、ビデオデッキの窓(1820サンプル/ラインで

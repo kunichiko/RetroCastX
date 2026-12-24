@@ -406,7 +406,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <thead><tr><th>症状</th><th>考えられること</th><th>試すこと</th></tr></thead>
   <tr><td>入力3 につないだが無信号のまま</td><td>同期が 0.3Vpp 前後で、電圧が足りない</td><td>パターンE: 入力2 につなぐ</td></tr>
   <tr><td>入力2 につないだが同期が取れない</td><td>正極性、または入力2 で未確認の形式(XOR 型 / OR 型)</td><td>パターンC・D: 入力3 の HSYNC に入れる</td></tr>
-  <tr><td>入力3 の HSYNC に複合同期を入れたら、インターレースの映像が1ライン上下に揺れる</td><td>複合同期でない機種(「汎用」など)を選んでいる</td><td>複合同期の機種を選ぶ</td></tr>
+  <tr><td>入力3 の HSYNC に複合同期を入れたら、インターレースの映像が1ライン上下に揺れる</td><td>複合同期でない機種(「汎用」など)を選んでいる</td><td>複合同期の機種を選ぶ。自分用の機種なら、<a href="#tuning-profile">「元にした機種」を替える</a></td></tr>
 </table></div>
 <p>同期の種類としくみの詳しい説明は、<a href="https://github.com/kunichiko/RetroCastX/blob/main/docs/rgb-input-guide.md">入力2・入力3の使い分けについて</a>にあります。</p>
 
@@ -581,6 +581,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h3 id="tuning-profile">機種の設定をファイルに書き出す</h3>
 <p>一覧に無い機種を合わせたら、「機種」ページで自分用の機種として保存できます。「この機種を元に自分用の機種を作る」や「複製して新しい機種」で作り、「ファイルに書き出す…」でテキストファイルにできます。管面や同期を合わせたモードは「カスタム」と表示されます。</p>
 <p>自分用の機種は、設定ファイル(<code>viewer.conf</code>)と同じフォルダの <code>profiles/</code> に置かれ、機種の一覧に ★ 付きで出ます。「自分用の機種のフォルダを開く」でこのフォルダを開けます。</p>
+<p>自分用の機種は、ドットクロックの候補と同期の受け方を「元にした機種」から借りています。あとから替えるときは、「機種」ページの「元にした機種」で選びます。たとえば「汎用」を元に作った機種で、入力3 の HSYNC に複合同期を入れているときは、「アーケード (複合同期)」に替えます。合わせた管面と PLL はそのまま残ります。</p>
 <figure class="shot-page"><img src="img/page-machine.jpg" alt="パネルの「機種」ページ" loading="lazy"><figcaption>「機種」ページ</figcaption></figure>
 <div class="table-wrap"><table>
   <thead><tr><th>OS</th><th>設定ファイルの場所</th></tr></thead>
