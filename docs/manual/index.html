@@ -316,7 +316,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h3 id="open-board">Viewer でボードを開く</h3>
 <p>Viewer を起動すると、LAN 上のボードを探す画面(ランチャー)が出ます。見つかったボードが一覧に表示されるので、クリックすると、そのボードの映像のウィンドウが開きます。</p>
 <ul>
-  <li>一覧には、ボードの名前、前に選んでいた入力と IP アドレス、MAC アドレスとゲートウェアのバージョン(fw)が出ます。</li>
+  <li>一覧には、ボードの名前、前に選んでいた入力と IP アドレス、MAC アドレスとゲートウェアのバージョンが出ます。</li>
   <li>右端の表示は「開く ›」(開ける)、「表示中」(この PC で開いている)、「他の Viewer が使用中」(別の PC などが開いている)のどれかです。1枚のボードは、同時に1つの Viewer でしか見られません。</li>
   <li>前回開いていたボードは、次に起動したとき自動で開き直します。</li>
 </ul>
@@ -625,7 +625,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <!-- ============================================================ -->
 <h2 id="firmware">ゲートウェアを更新する</h2>
 <p>本体の FPGA のゲートウェア(FPGA のファームウェア)は、Chrome か Edge から書き換えられます。追加のソフトは要りません(Windows だけは下の準備が要ります)。Safari と Firefox では書き込めません。</p>
-<p>いま本体に入っているバージョンは、Viewer のボード一覧に「fw 1.2.3」の形で出ます。</p>
+<p>いま本体に入っているバージョンは、Viewer のボード一覧に「ゲートウェア 1.2.3」の形で出ます(Viewer 1.2.4 以前では「fw 1.2.3」)。</p>
 
 <h3 id="firmware-steps">書き込みの手順</h3>
 <ol>
@@ -705,7 +705,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p>次のことを書いていただけると、原因を探しやすくなります。</p>
 <ul>
   <li>つないだ機種と画面モード、使った入力と、Viewer で選んだ機種</li>
-  <li>PC / Mac の OS、Viewer のバージョン、ゲートウェアのバージョン(ランチャーの一覧の「fw」)</li>
+  <li>PC / Mac の OS、Viewer のバージョン、ゲートウェアのバージョン(ランチャーの一覧に出ます)</li>
   <li>「診断」の「映像」に出る数値(解像度、周波数など)。「タイミングチャートを開く」で出る図は PNG で保存して添付できます</li>
   <li>うまく映らない様子のスクリーンショットや写真</li>
 </ul>

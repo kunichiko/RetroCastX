@@ -7399,7 +7399,7 @@ impl Session {
                 });
                 ui.weak(
                     egui::RichText::new(format!(
-                        "  {}  fw {}.{}.{}",
+                        "  {}  ゲートウェア {}.{}.{}",
                         claim::mac_string(&b.mac),
                         (b.fw_version >> 12) & 0xF,
                         (b.fw_version >> 6) & 0x3F,
