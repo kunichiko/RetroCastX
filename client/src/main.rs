@@ -1399,6 +1399,8 @@ impl Drop for TimingSave {
 struct ProfUi {
     /// 新しい機種の名前の入力中(欄を開いているとき Some)
     new_name: Option<String>,
+    /// 名前の欄を開いた直後(1回だけ、見える所まで送って入力できるようにする)
+    new_name_show: bool,
     /// 機種の削除の確認中
     confirm_delete: bool,
     /// 取り込もうとして、同じ名前の機種があったもの
@@ -2985,8 +2987,7 @@ impl Session {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("いまの機種を元に作る").clicked() {
                     self.prof_ui.add_open = false;
-                    self.prof_ui.new_name =
-                        Some(format!("{} (自分用)", self.profile_label(&self.source_profile)));
+                    self.open_new_machine();
                     self.page = panel::Page::Machine;
                 }
                 if userprof::HAS_FILE_DIALOG && ui.button("ファイルから読み込む…").clicked() {
@@ -9537,6 +9538,40 @@ mod tests {
         session.user_profiles.push(imported);
         let regs = session.select_input(Rgb21, "u:copy".into());
         assert!(regs.contains(&(protocol::CFG_KEY_COARSE_GAIN_GB, 0x24)));
+    }
+
+    /// 新しい機種の名前の欄が、いまのモードが既定でなくても出ること。以前は既定の
+    /// モードのときだけ出していて、合わせた機種からは作れなかった
+    #[test]
+    fn new_machine_name_is_shown_whatever_the_mode_state() {
+        fn texts(s: &egui::Shape, out: &mut String) {
+            match s {
+                egui::Shape::Text(t) => { out.push_str(t.galley.text()); out.push('\n'); }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut cfg = settings::Settings::default();
+        cfg.input_port = profiles::Port::Rgb15;
+        let audio = audio_opts(&cfg, &CliOverrides::default());
+        let mut s = Session::new(0, &Default::default(), None, 0, None, None,
+            "invalid".into(), false, 1.0, 1.0, audio, cfg, None);
+        s.switch_input(profiles::Port::Rgb15, "x68000".into());
+        s.mon_key = s.mode_rows()[0].mon_key;
+        for (tuned, want) in [(false, RowState::Default), (true, RowState::Custom)] {
+            if tuned {
+                let r = s.mode_rows().into_iter().find(|r| r.current).unwrap();
+                s.mon_bands.insert((s.geo(), r.mon_key), [0.7, 0.01, 0.8, 0.02]);
+            }
+            let now = s.mode_rows().into_iter().find(|r| r.current).unwrap();
+            assert!(now.state == want);
+            s.open_new_machine();
+            let ctx = egui::Context::default();
+            let mut seen = String::new();
+            let out = ctx.run_ui(Default::default(), |ui| s.machine_page(ui));
+            out.shapes.iter().for_each(|c| texts(&c.shape, &mut seen));
+            assert!(seen.contains("X68000 (自分用)"), "カスタム={tuned}\n{seen}");
+        }
     }
 
     /// 元にした機種を汎用からアーケードに替えると、同期の受け方が4線になり、
