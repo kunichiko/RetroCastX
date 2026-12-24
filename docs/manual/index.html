@@ -176,7 +176,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <div class="hero-text">
     <p class="eyebrow">User Manual</p>
     <h1>RetroCast <span class="x">X</span><small>ユーザーマニュアル</small></h1>
-    <p class="meta">Viewer 1.2.4 / ゲートウェア v1.16.0 / 基板 v1.0<br>最終更新 2026-12-24</p>
+    <p class="meta">Viewer 1.2.5 / ゲートウェア v1.16.0 / 基板 v1.0<br>最終更新 2026-12-24</p>
   </div>
 </header>
 
@@ -325,7 +325,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <h3 id="select-input">入力と機種を選ぶ</h3>
 <p>パネルの「ホーム」で、まず「入力」の4つのボタン(入力1 ビデオ / 入力2 RGB 21ピン / 入力3 RGB 15ピン / 入力4 デジタルRGB)から端子を選び、次に「入力N の機種」でつないだ機種を選びます。一覧に無い機種は「汎用」を、アーケード基板は「アーケード」の一覧から選びます。実機で確かめていない機種を選ぶと「実機では未確認の機種です」と出ます。</p>
-<p>信号が来ると、Viewer が水平周波数から機種を推定して「〜のようです」と知らせます(勝手には切り替えません)。</p>
+<p>信号が来ると、Viewer が水平周波数から機種を推定して「〜のようです」と知らせます(勝手には切り替えません)。自分用の機種を選んでいるときは知らせません。</p>
 <p>端子ボタンの丸印は信号の有無を表します。緑の丸 = あり、灰の丸 = なし、輪 = いまは測れない、です。</p>
 
 <h3 id="quick-scan">簡易スキャンで合わせる</h3>
@@ -582,7 +582,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p>一覧に無い機種を合わせたら、「機種」ページで自分用の機種として保存できます。「この機種を元に自分用の機種を作る」や「複製して新しい機種」で作り、「ファイルに書き出す…」でテキストファイルにできます。管面や同期を合わせたモードは「カスタム」と表示されます。</p>
 <p>自分用の機種は、設定ファイル(<code>viewer.conf</code>)と同じフォルダの <code>profiles/</code> に置かれ、機種の一覧に ★ 付きで出ます。「自分用の機種のフォルダを開く」でこのフォルダを開けます。</p>
 <p>自分用の機種は、ドットクロックの候補と同期の受け方を「元にした機種」から借りています。あとから替えるときは、「機種」ページの「元にした機種」で選びます。たとえば「汎用」を元に作った機種で、入力3 の HSYNC に複合同期を入れているときは、「アーケード (複合同期)」に替えます。合わせた管面と PLL はそのまま残ります。</p>
-<figure class="shot-page"><img src="img/page-machine.jpg" alt="パネルの「機種」ページ" loading="lazy"><figcaption>「機種」ページ</figcaption></figure>
+<figure class="shot-page"><img src="img/page-machine.jpg" alt="パネルの「機種」ページ" loading="lazy"><figcaption>「機種」ページ。自分用の機種を選んでいるところで、「元にした機種」はいちばん下の「この機種」にあります</figcaption></figure>
 <div class="table-wrap"><table>
   <thead><tr><th>OS</th><th>設定ファイルの場所</th></tr></thead>
   <tr><td>macOS</td><td><code>~/.config/retrocastx/viewer.conf</code></td></tr>
