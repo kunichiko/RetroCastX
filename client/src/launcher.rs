@@ -310,7 +310,7 @@ impl Launcher {
                format!("{input} · {}", b.addr),
                egui::FontId::proportional(12.0), MUTED);
         p.text(egui::pos2(x, rect.top() + 57.0), egui::Align2::LEFT_CENTER,
-               format!("{}  fw {}.{}.{}", claim::mac_string(&b.mac),
+               format!("{}  ゲートウェア {}.{}.{}", claim::mac_string(&b.mac),
                        (b.fw_version >> 12) & 0xF, (b.fw_version >> 6) & 0x3F,
                        b.fw_version & 0x3F),
                egui::FontId::monospace(10.0), egui::Color32::from_gray(100));

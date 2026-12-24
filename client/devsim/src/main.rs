@@ -706,7 +706,7 @@ impl App {
         });
         let b = self.sh.board.lock().unwrap();
         let mac: Vec<String> = b.mac.iter().map(|v| format!("{v:02X}")).collect();
-        ui.weak(format!("MAC {}  fw 0x{:04X}  caps 0x{:04X}", mac.join(":"), b.fw_version, b.caps));
+        ui.weak(format!("MAC {}  ゲートウェア 0x{:04X}  caps 0x{:04X}", mac.join(":"), b.fw_version, b.caps));
     }
 
     fn preview_ui(&mut self, ui: &mut egui::Ui) {
