@@ -526,7 +526,9 @@ impl Default for Settings {
             adj_contrast: 1.0,
             adj_gamma: 1.0,
             tune_vbp: 0,
-            tune_hs_offset: 152,
+            // ゲートウェアの既定と同じ 0(ラインの頭から取り込む)。以前は 152 で、設定が
+            // 新しいときに、ボードの値を読む前の PLL の切り替えで送られて絵の左が欠けた
+            tune_hs_offset: 0,
             tune_pll_divide: 1104,
             tune_video_bw: 15,
             tune_phase: 16,
