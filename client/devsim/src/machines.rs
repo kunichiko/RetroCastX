@@ -373,6 +373,18 @@ pub fn machines() -> Vec<Machine> {
             ],
         },
         Machine {
+            key: "system24",
+            label: "SEGA SYSTEM 24",
+            port: Port::Rgb15,
+            kind: Kind::Rgb,
+            modes: vec![
+                // 映像の始まり(横 69・縦 25)は MAME の segas24.cpp のコメントから。
+                // 同期の幅は仮の値
+                m("496x384", t(16.0, 656, 40, 69, 496, 424, 3, 25, 384, Progressive),
+                  8, false, "32MHz/2、656×424(MAME の値)"),
+            ],
+        },
+        Machine {
             key: "composite",
             label: "コンポジット (NTSC)",
             port: Port::Video,

@@ -6617,7 +6617,7 @@ impl Session {
             self.dotclk_ui.div = div;
             self.dotclk_ui.applied = None;
         }
-        match profiles::from_dot_clock(self.input_port, dot * 1e6, fh_hz) {
+        match profiles::from_dot_clock(self.input_port, self.base_profile(), dot * 1e6, fh_hz) {
             Err(e) => { ui.colored_label(theme::AMBER, e); }
             Ok(d) => {
                 let over = if d.oversample > 1 {
