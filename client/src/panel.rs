@@ -731,7 +731,7 @@ impl Session {
     }
 
     /// 機種のページ。上から「いまのモード」「画面モード一覧」「この機種」
-    fn machine_page(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn machine_page(&mut self, ui: &mut egui::Ui) {
         let user = self.current_user_machine();
         // どの機種のページかを一番上に出す
         ui.label(egui::RichText::new(self.profile_label(&self.source_profile)).size(16.0).color(INK));
@@ -766,10 +766,6 @@ impl Session {
             ui.add(egui::Label::new(egui::RichText::new(
                 "「映像」の管面のつまみや「同期の調整」で合わせると、このモードはカスタムになります")
                 .size(11.0).color(MUTED)).wrap());
-            if !is_user {
-                ui.add_space(4.0);
-                self.new_machine_inline(ui, "この機種を元に自分用の機種を作る");
-            }
             return;
         }
         let w = ui.available_width();
@@ -885,6 +881,10 @@ impl Session {
             self.base_machine_ui(ui, u);
             ui.add_space(4.0);
             self.new_machine_inline(ui, "複製して新しい機種");
+        } else {
+            // ★**「いまのモード」の状態で出し分けない。** 以前は既定のモードのときだけ
+            //   出していたので、合わせた機種ほど、名前の欄が出ず作れなかった
+            self.new_machine_inline(ui, "この機種を元に自分用の機種を作る");
         }
         if !MOBILE {
             if ui.button("ファイルに書き出す…").on_hover_text(
@@ -973,6 +973,13 @@ impl Session {
         }
     }
 
+    /// 新しい機種の名前の欄を開く
+    pub(crate) fn open_new_machine(&mut self) {
+        self.prof_ui.new_name =
+            Some(format!("{} (自分用)", self.profile_label(&self.source_profile)));
+        self.prof_ui.new_name_show = true;
+    }
+
     /// 新しい機種の名前を入れる欄(ボタンを押すと開く)
     fn new_machine_inline(&mut self, ui: &mut egui::Ui, button: &str) {
         let Some(mut name) = self.prof_ui.new_name.clone() else {
@@ -980,15 +987,19 @@ impl Session {
                 "いまの機種(と、合わせた管面・PLL)を元に、自分用の機種を作って切り替えます。\n\
                  水晶の候補と入力設定は元の機種のものを使います").clicked()
             {
-                self.prof_ui.new_name =
-                    Some(format!("{} (自分用)", self.profile_label(&self.source_profile)));
+                self.open_new_machine();
             }
             return;
         };
         let mut create = false;
         let mut cancel = false;
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0).hint_text("名前"));
+            let edit = ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0).hint_text("名前"));
+            // ホームの「＋ 追加」から来たときは、欄がページの下の方で見えないことがある
+            if std::mem::take(&mut self.prof_ui.new_name_show) {
+                edit.request_focus();
+                edit.scroll_to_me(Some(egui::Align::Center));
+            }
             create = ui.add_enabled(!name.trim().is_empty(), egui::Button::new("作る")).clicked();
             cancel = ui.button("やめる").clicked();
         });
