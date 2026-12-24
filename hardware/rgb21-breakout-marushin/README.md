@@ -20,9 +20,23 @@
   斜辺角度は写真推測で、実測は内幅45.6mmのみ**
 - 結線は既存踏襲: R 15→DIN8-8 / G 19→7 / B 20→6 / CSYNC 9→3 / 音声L 1→2 / 音声R 5→1 / GND 3,4,7,8,13,14,17,18→4 / FG 21→シールド
 
-## 2枚分割配置（2026-12-24 作成）
-`rgb21_breakout_marushin.kicad_pcb` 1ファイルの中に外形を2つ置き、切り離して使う。
-両基板は同じ三角形外形・同じ相対座標系（外接矩形45.0×26.0mm）で、
+## 2枚分割配置（2026-12-24 作成、同日フォルダ分割）
+基板ごとに独立したKiCadプロジェクトに分ける（くにちこ決定。KiCadは
+1 board file = 1 PCBが基本で、1ファイルに2外形を置くと基板間ネット
+R/G/GND同名のラッツネストが残るため。公式ドキュメントでも
+パネル／複数基板の公式サポートはないと明記されている）:
+
+- `board-a/rgb21_breakout_marushin_a.kicad_pro` + `.kicad_pcb`（奇数列）
+- `board-b/rgb21_breakout_marushin_b.kicad_pro` + `.kicad_pcb`（偶数列）
+- フットプリントライブラリ `rgb21_breakout_marushin.pretty/` は親フォルダで共有し、
+  各 `board-*/fp-lib-table` が `${KIPRJMOD}/../rgb21_breakout_marushin.pretty`
+  を相対参照する。生成スクリプト・kinema `src/`・`lib/` も親フォルダに置く。
+- 基板間インターフェースは J4A/J4B（1=R、2=G、3=GND、2.54mmピッチ1×3）。
+  重ね方向・ピン1の向きは未確定点参照。一緒に発注する場合は
+  A/B個別ファイルを正本にKiKitで面付けパネルを別途生成する
+  （既存 `rgb21-breakout` の `make_panel.py` と同じ流れ。未作成）。
+
+両基板は同じ三角形外形・同じ相対座標系（外接矩形45.0×26.0mm、原点も共通）で、
 ヘッダ位置が一致するので平行に重ねて連結できる。カードエッジ側の配置・配線は
 u／v局所座標、DIN・ヘッダ・FG・タイラップは右ケーブルタブ基準の絶対相対座標。
 **ミニDIN8パッド1-8は、右タブから入るケーブルに真正面を向くよう斜め並びを
@@ -82,7 +96,8 @@ FGは、ヘッダを左へ移して空いた旧ヘッダ位置（33.0, 10.54）�
   3端子のみなので機械強度は前案（1×4）より弱い点に注意。
 - 配線幅 0.35mm（GNDバス 0.5mm、三角形内に収めるため前案より細い）、
   ビア径0.8/穴0.4mm。GNDはベタではなくバス配線。
-- 生成は `tools/make_marushin_board.py`（再実行でPCBと `preview.png` /
+- 生成は `tools/make_marushin_board.py`（再実行で `board-a/`・`board-b/` の
+  PCBと `preview.png` /
   別名 `preview-din-front.png` / `preview-header-left-fg.png` /
   `preview-din-same-face.png` / `preview-fg-direct-header-left-down.png` /
   `preview-cardedge-30deg.png` を上書き生成する。KiCadで手修正したら、
@@ -109,12 +124,18 @@ FGは、ヘッダを左へ移して空いた旧ヘッダ位置（33.0, 10.54）�
   切り欠き（y16.9..19.93、x36.1まで）として多角形に組み込んで解消。
   あわせてタイラップ穴H1のパッド角度90を明記（無いと爪を切断する）。
   `invalid_outline` は0件、公式3Dレンダー（斜め・真上）正常。
-  ただしDRC全体では56件の違反と未接続3件が残る: copper_edge_clearance 21
-  （カードエッジパッドが斜辺に接する設計のため）、clearance 10、
-  shorting_items 7、solder_mask_bridge 6、silk_over_copper 4、
-  lib_footprint_issues 4、lib_footprint_mismatch 3、hole_clearance 1。
-  未接続3件はA-B間（ヘッダ連結前提のR/G/GND）。shorting_items等は
-  発注前に要確認・要修正。
+  当時はDRC全体で56件の違反と未接続3件（A-B間、ヘッダ連結前提の
+  R/G/GND）が残っていた。
+- **フォルダ分割後のDRC**（2026-12-24、KiCad 10.0.9）:
+  基板A 37件・基板B 16件、**未接続は両基板とも0件**
+  （ラッツネスト解消を確認）。内訳は A: copper_edge_clearance 11、
+  clearance 9、solder_mask_bridge 6、shorting_items 4、
+  lib_footprint_issues 2、lib_footprint_mismatch 2、silk_over_copper 2、
+  hole_clearance 1 / B: copper_edge_clearance 10、lib_footprint_issues 2、
+  silk_over_copper 2、clearance 1、lib_footprint_mismatch 1。
+  `invalid_outline` は両基板とも0件。共有ライブラリは相対パスで
+  参照できている（lib_footprint_* は既知のMiniDin8/PinHeader未収録と
+  カードエッジ等の不一致）。shorting_items等は発注前に要確認・要修正。
 
 ## 未確定点（最終調整はくにちこがKiCadで）
 - 突起の正確な幅・位置（2枚の間隔・ヘッダ高さ・基板の重なり方向を決める）
@@ -126,7 +147,7 @@ FGは、ヘッダを左へ移して空いた旧ヘッダ位置（33.0, 10.54）�
   3端子での機械強度が足りるか（タイラップ・FGは基板Aのみ）。
   FGがケーブルタブから離れた旧ヘッダ位置にあるため、シールド編組の
   引き回し長さ・はんだ付け位置が実物で問題ないか
-- 2枚を1ファイルで発注して切り離すか、別々に発注するか（面付け layouts は未作成）
+- 別々に発注するか、KiKitで面付けして一緒に発注するか（面付け layouts は未作成）
 - kinema 回路（src/lib）への2枚分割・ヘッダ反映
 
-JLCPCBへの注文はくにちこの判断なしに行わない。commit/push も未実施。
+JLCPCBへの注文はくにちこの判断なしに行わない。ブランチ `rgb21-breakout-marushin` にpush済み（PRは未作成）。

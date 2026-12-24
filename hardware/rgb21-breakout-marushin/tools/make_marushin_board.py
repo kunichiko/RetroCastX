@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
 """マル信 MRS-671J 向け2枚分割基板の KiCad PCB を生成する。
 
-1つの .kicad_pcb の中に外形を2つ置く:
-  基板A(奇数列 1..21) 左 / 基板B(偶数列 2..20) 右。切り離して使う。
+基板ごとに独立したKiCadプロジェクトに分ける(2026-12-24 くにちこ決定。
+KiCadは1 board file = 1 PCBが基本で、1ファイルに2外形を置くと
+基板間ネット(R/G/GND同名)のラッツネストが残るため):
+  board-a/rgb21_breakout_marushin_a.kicad_pcb (奇数列 1..21)
+  board-b/rgb21_breakout_marushin_b.kicad_pcb (偶数列 2..20)
+各フォルダに .kicad_pro と fp-lib-table(共有ライブラリは
+${KIPRJMOD}/../rgb21_breakout_marushin.pretty を相対参照)を置く。
+生成時は内部座標でA(100,100)/B(152,100)と離して配線・検証し、
+書き出し時にBをAと同じ原点へ平行移動するので、両基板とも
+同じ相対座標系でヘッダ位置が一致する。
 外形は元の rgb21-breakout の三角形(斜めのカードエッジ辺・右の縦辺・
 ケーブル溝の張り出し・底辺)を、マル信シェル内幅45.6mm実測と縦約30mm
 写真推測に合わせ45.0x30.0mmの外接矩形へ縮小した形。両基板は同じ
@@ -32,11 +40,13 @@ pad の at にも角度30を明記。パッド中心は配線端点T(pin,3.3)と
 KiCadでのDRC・実物合わせは未実施(READMEの未確定点参照)。
 """
 import math
+import re
 import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "rgb21_breakout_marushin.kicad_pcb"
+OUT_A = ROOT / "board-a" / "rgb21_breakout_marushin_a.kicad_pcb"
+OUT_B = ROOT / "board-b" / "rgb21_breakout_marushin_b.kicad_pcb"
 
 W, D = 45.0, 26.0          # 外形外接矩形(シェル内幅45.6以内 x 奥行き約26写真推測)
 A = (100.0, 100.0)         # 基板A 外接矩形左上
@@ -347,54 +357,88 @@ HEADER = """(kicad_pcb
 
 def main():
     build_routes()
-    out = [HEADER]
-    for i, name in NETS.items():
-        out.append(f'\t(net {i} "{name}")\n')
-    out.append(gr_rect(A)); out.append(gr_rect(B))
-    out.append(gr_text(A, 14, 24.5, "A odd DIN1-4 B"))
-    out.append(gr_text(B, 14, 24.5, "B even DIN5-8 F"))
-    out.append(footprint("RGB21_CardEdge_Odd", "J1A", A, W / 2, 0,
-                         "Marushin MRS-671J odd row, pads on B.Cu", "smd",
-                         card_edge(A, list(range(1, 22, 2)), "B"), rot=30))
-    out.append(footprint("RGB21_CardEdge_Even", "J1B", B, W / 2, 0,
-                         "Marushin MRS-671J even row, pads on F.Cu", "smd",
-                         card_edge(B, list(range(2, 21, 2)), "F"), rot=30))
-    out.append(footprint("MiniDin8_WirePads_A", "J2A", A, DIN_X, DIN_Y[0],
-                         "mini-DIN8 1-4 B.Cu same side as connector, vertical row", "smd",
-                         din_fp(A, [1, 2, 3, 4], "B"), absolute=True))
-    out.append(footprint("MiniDin8_WirePads_B", "J2B", B, DIN_X, DIN_Y[0],
-                         "mini-DIN8 5-8 F.Cu same side as connector, vertical row", "smd",
-                         din_fp(B, [5, 6, 7, 8], "F"), absolute=True))
+    # フットプリント生成は pads_abs(検証用)にも記録する。
+    # A側はそのまま、B側は内部原点Bで生成して配置座標をA原点へ移す。
+    def shift_b(text):
+        # footprint の (at x y [rot]) のうち配置行(タブ2つ)だけを -52mm
+        def repl(m):
+            x = float(m.group(1)) - (B[0] - A[0])
+            return f"\t\t(at {x:.3f} {m.group(2)}{m.group(3) or ''})"
+        return re.sub(r"\t\t\(at ([\d.]+) ([\d.]+)( \d+)?\)", repl, text)
+
     fg_body = (f'\t\t(pad "1" thru_hole circle (at 0 0) (size 3.5 3.5) '
                f'(drill 1.8) (layers "*.Cu" "*.Mask"){net_ref("FG")} '
                f'(uuid "{u()}"))\n')
     pads_abs.append((A[0] + FG_POS[0], A[1] + FG_POS[1], "FG", "J3"))
-    out.append(footprint("FG_WirePad", "J3", A, FG_POS[0], FG_POS[1],
-                         "shield braid pad at former header position", "through_hole",
-                         fg_body, absolute=True))
+    # pad角度90必須: 無いと穴が縦向きのまま爪を切断する
     tie_body = "".join(
-        f'\t\t(pad "" np_thru_hole oval (at {dx} 0 90)  # pad角度必須: 無いと爪を切断する (size 1.3 3.2) '
+        f'\t\t(pad "" np_thru_hole oval (at {dx} 0 90) (size 1.3 3.2) '
         f'(drill oval 1.3 3.2) (layers "*.Cu" "*.Mask") (uuid "{u()}"))\n'
         for dx in (-2.4, 2.4))
-    out.append(footprint("CableTie_Slots", "H1", A, TIE_POS[0], TIE_POS[1],
-                         "cable tie slots in cable tab", "board_only exclude_from_pos_files exclude_from_bom",
-                         tie_body, rot=90, absolute=True))
-    out.append(footprint("PinHeader_1x3", "J4A", A, HDR_X, HDR_Y[0],
-                         "link A->B: R,G,GND", "through_hole",
-                         header_fp(A, "J4A"), absolute=True))
-    out.append(footprint("PinHeader_1x3", "J4B", B, HDR_X, HDR_Y[0],
-                         "link A->B: R,G,GND", "through_hole",
-                         header_fp(B, "J4B"), absolute=True))
-    for x1, y1, x2, y2, w, layer, net in segments:
-        out.append(f'\t(segment (start {x1:.3f} {y1:.3f}) (end {x2:.3f} {y2:.3f}) '
-                   f'(width {w}) (layer "{layer}") (net {NET_ID[net]}) '
-                   f'(uuid "{u()}"))\n')
-    for x, y, net in vias:
-        out.append(f'\t(via (at {x:.3f} {y:.3f}) (size 0.8) (drill 0.4) '
-                   f'(layers "F.Cu" "B.Cu") (net {NET_ID[net]}) (uuid "{u()}"))\n')
-    out.append(")\n")
-    OUT.write_text("".join(out))
-    print(f"wrote {OUT} segments={len(segments)} vias={len(vias)}")
+    fps_a = [
+        footprint("RGB21_CardEdge_Odd", "J1A", A, W / 2, 0,
+                  "Marushin MRS-671J odd row, pads on B.Cu", "smd",
+                  card_edge(A, list(range(1, 22, 2)), "B"), rot=30),
+        footprint("MiniDin8_WirePads_A", "J2A", A, DIN_X, DIN_Y[0],
+                  "mini-DIN8 1-4 B.Cu same side as connector, vertical row", "smd",
+                  din_fp(A, [1, 2, 3, 4], "B"), absolute=True),
+        footprint("FG_WirePad", "J3", A, FG_POS[0], FG_POS[1],
+                  "shield braid pad at former header position", "through_hole",
+                  fg_body, absolute=True),
+        footprint("CableTie_Slots", "H1", A, TIE_POS[0], TIE_POS[1],
+                  "cable tie slots in cable tab", "board_only exclude_from_pos_files exclude_from_bom",
+                  tie_body, rot=90, absolute=True),
+        footprint("PinHeader_1x3", "J4A", A, HDR_X, HDR_Y[0],
+                  "link A->B: R,G,GND", "through_hole",
+                  header_fp(A, "J4A"), absolute=True),
+    ]
+    fps_b = [shift_b(t) for t in [
+        footprint("RGB21_CardEdge_Even", "J1B", B, W / 2, 0,
+                  "Marushin MRS-671J even row, pads on F.Cu", "smd",
+                  card_edge(B, list(range(2, 21, 2)), "F"), rot=30),
+        footprint("MiniDin8_WirePads_B", "J2B", B, DIN_X, DIN_Y[0],
+                  "mini-DIN8 5-8 F.Cu same side as connector, vertical row", "smd",
+                  din_fp(B, [5, 6, 7, 8], "F"), absolute=True),
+        footprint("PinHeader_1x3", "J4B", B, HDR_X, HDR_Y[0],
+                  "link A->B: R,G,GND", "through_hole",
+                  header_fp(B, "J4B"), absolute=True),
+    ]]
+
+    def write_board(path, label, fps):
+        # 内部座標でA側 x<148.5 / B側 x>=148.5。BはA原点へ平行移動。
+        is_b = label == "B"
+        dx = -(B[0] - A[0]) if is_b else 0.0
+        def mine(x):
+            return (x >= (A[0] + B[0]) / 2 + 22.5) == is_b
+        out = [HEADER]
+        for i, name in NETS.items():
+            out.append(f'\t(net {i} "{name}")\n')
+        out.append(gr_rect(A))
+        out.append(gr_text(A, 14, 24.5,
+                           "A odd DIN1-4 B" if label == "A" else "B even DIN5-8 F"))
+        out.extend(fps)
+        nseg = nvia = 0
+        for x1, y1, x2, y2, w, layer, net in segments:
+            if not mine((x1 + x2) / 2):
+                continue
+            nseg += 1
+            out.append(f'\t(segment (start {x1 + dx:.3f} {y1:.3f}) '
+                       f'(end {x2 + dx:.3f} {y2:.3f}) '
+                       f'(width {w}) (layer "{layer}") (net {NET_ID[net]}) '
+                       f'(uuid "{u()}"))\n')
+        for x, y, net in vias:
+            if not mine(x):
+                continue
+            nvia += 1
+            out.append(f'\t(via (at {x + dx:.3f} {y:.3f}) (size 0.8) (drill 0.4) '
+                       f'(layers "F.Cu" "B.Cu") (net {NET_ID[net]}) (uuid "{u()}"))\n')
+        out.append(")\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(out))
+        print(f"wrote {path} segments={nseg} vias={nvia}")
+
+    write_board(OUT_A, "A", fps_a)
+    write_board(OUT_B, "B", fps_b)
     verify()
     make_preview()
 
