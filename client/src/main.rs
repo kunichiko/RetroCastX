@@ -1670,9 +1670,6 @@ const PANEL_OPACITY: f32 = 0.85;
 const AUTO_PLL_MIN: u32 = 200;
 const AUTO_PLL_MAX: u32 = 2304;
 
-const VRR_UNAVAILABLE: &str = "このモニタは可変リフレッシュにできません。対応しているモニタなら、\n\
-                               モニタ側の設定で Adaptive-Sync / FreeSync をオンにしてください";
-
 struct Session {
     shared: Arc<receiver::Shared>,
     /// 映像の端子ごとに鳴らす系統(bit n = source n)。無い端子は既定(斜め)
@@ -1918,8 +1915,8 @@ struct Session {
     fs_slices: u32,
     /// 低遅延全画面を可変リフレッシュに同期させるか(実験。設定に保存)
     fs_vrr: bool,
-    /// いまのモニタを可変リフレッシュにできそうか(調べた時刻, 結果)
-    vrr_seen: Option<(std::time::Instant, bool)>,
+    /// いまのモニタで同期できない理由(調べた時刻, 理由。None は使えそう)
+    vrr_seen: Option<(std::time::Instant, Option<&'static str>)>,
     /// 低遅延全画面への切り替えが押された(App が起動し直す)
     want_lowlat_fs: bool,
     /// 窓の中心(fullscreen::desktop_point)。低遅延全画面を同じモニタに開く
@@ -4009,9 +4006,9 @@ impl Session {
     ///   (client/README.md の検証)。eframe と同じプロセスで作り直せないので、
     ///   **このアプリを全画面モードで起動し直す。** ESC で抜けるとウィンドウに戻る。
     fn lowlat_fs_ui(&mut self, ui: &mut egui::Ui) {
-        let vrr_ok = self.vrr_available();
+        let vrr_ng = self.vrr_unavailable();
         // 同期が働くときは、描き方も vsync もそちらが決める
-        let vrr_on = self.fs_vrr && vrr_ok;
+        let vrr_on = self.fs_vrr && vrr_ng.is_none();
         ui.horizontal(|ui| {
             let r = ui.add_enabled(self.only_window, egui::Button::new("低遅延全画面"));
             let r = if self.only_window {
@@ -4063,7 +4060,7 @@ impl Session {
             }
         }));
         // 使えないモニタでも、入っているチェックは外せるようにしておく
-        let r = ui.add_enabled(vrr_ok || self.fs_vrr,
+        let r = ui.add_enabled(vrr_ng.is_none() || self.fs_vrr,
             egui::Checkbox::new(&mut self.fs_vrr, "可変リフレッシュに同期(実験)"));
         let about = "FreeSync などのモニタを、映像の垂直周波数の整数倍で動かします\n\
                      (X68000 の 55.46Hz なら4倍の約222Hz)。倍率は自動で選びます。\n\
@@ -4075,33 +4072,33 @@ impl Session {
         } else {
             r.on_hover_text(format!("{about}\n先に OS とモニタの設定で、可変リフレッシュを有効にしてください"))
         };
-        let r = r.on_disabled_hover_text(VRR_UNAVAILABLE);
+        let r = r.on_disabled_hover_text(vrr_ng.unwrap_or_default());
         if r.changed() {
             self.mark_settings_dirty();
         }
-        if self.fs_vrr && !vrr_ok {
-            ui.colored_label(theme::AMBER, VRR_UNAVAILABLE);
+        if let Some(why) = vrr_ng.filter(|_| self.fs_vrr) {
+            ui.colored_label(theme::AMBER, why);
         }
     }
 
-    /// このウィンドウのモニタを可変リフレッシュにできそうか。macOS 以外は調べる手段が
-    /// 無いので、できるものとして扱う
-    fn vrr_available(&mut self) -> bool {
+    /// このウィンドウのモニタで、可変リフレッシュに同期できない理由。macOS 以外は
+    /// 調べる手段が無いので、できるものとして扱う
+    fn vrr_unavailable(&mut self) -> Option<&'static str> {
         #[cfg(target_os = "macos")]
         {
             // モードの一覧を取り直すので、描くたびには調べない
             const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
-            if let Some((_, ok)) = self.vrr_seen.filter(|(t, _)| t.elapsed() < EVERY) {
-                return ok;
+            if let Some((_, ng)) = self.vrr_seen.filter(|(t, _)| t.elapsed() < EVERY) {
+                return ng;
             }
-            let ok = vrr::available(self.monitor_at);
-            self.vrr_seen = Some((std::time::Instant::now(), ok));
-            ok
+            let ng = vrr::unavailable(self.monitor_at);
+            self.vrr_seen = Some((std::time::Instant::now(), ng));
+            ng
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = &self.vrr_seen;
-            true
+            None
         }
     }
 
