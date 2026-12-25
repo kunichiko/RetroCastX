@@ -1,6 +1,6 @@
 name: Viewer Release Build
 
-# Viewer(client/、Rust + eframe)の Mac/Windows/iOS/Android ビルドと配布。
+# Viewer(client/、Rust + eframe)の Mac/Windows/Linux/iOS/Android ビルドと配布。
 #
 #   タグ v1.2.3 を push   → GitHub Release を作り、zip / apk を添付する(macOSは署名+公証)。
 #                          iOS は App Store Connect へ上げる(TestFlight で配れる)
@@ -63,6 +63,7 @@ on:
           - all
           - macos
           - windows
+          - linux
           - ios
           - android
       upload_testflight:
@@ -527,6 +528,96 @@ jobs:
         run: |
           gh release upload "$env:GITHUB_REF_NAME" "..\dist\${{ steps.package.outputs.zip_name }}" --clobber
           gh release upload "$env:GITHUB_REF_NAME" "..\dist\${{ steps.installer.outputs.setup_name }}" --clobber
+
+  # Linux は x86-64 と ARM64 の2系統。どちらもネイティブランナーでビルドする
+  # (クロスビルドや QEMU は使わない)。配布形式はまだ決めていないので、
+  # 成果物は tar.gz をアーティファクトに置くだけで Release へは添付しない。
+  # glibc 互換のため、ビルドは古めの Ubuntu 22.04(glibc 2.35)で固定する。
+  # ubuntu-latest は中身が変わるので配布物には使わない。
+  linux:
+    name: Build Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: [prepare, release]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.platform == 'all' || github.event.inputs.platform == 'linux'
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            client/target
+          key: cargo-linux-${{ matrix.arch }}-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: |
+            cargo-linux-${{ matrix.arch }}-
+
+      # eframe/egui(Wayland/X11)と cpal(ALSA)などのシステム依存。
+      # Ubuntu 26.04 実機でビルドが通った一覧から、CI で不要な
+      # git / curl / フォントを除いたもの
+      - name: Install system dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev libwayland-dev \
+            libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev \
+            libxi-dev libgl1-mesa-dev
+
+      - name: Toolchain info
+        run: |
+          rustc --version
+          cargo --version
+          uname -m
+
+      # macOS/Windows と同じ範囲。ダミーデバイス(devsim)も一緒に試す
+      - name: Test
+        run: cargo test --locked -p retrocastx-viewer -p retrocastx-devsim
+
+      - name: Build
+        run: cargo build --release --locked -p retrocastx-viewer -p retrocastx-devsim
+
+      - name: Package tar.gz
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.app_version }}"
+          STAGE="../dist/RetroCastX"
+          mkdir -p "${STAGE}"
+          # 配布する実行ファイルは製品名にする(Windows の RetroCastX.exe と揃える)
+          cp target/release/retrocastx-viewer "${STAGE}/RetroCastX"
+          # ダミーデバイス。ランチャーの「デバイスシミュレータを起動」が
+          # 同じフォルダから探す(名前は探す側と揃える)
+          cp target/release/retrocastx-devsim "${STAGE}/retrocastx-devsim"
+          cp packaging/linux/README-first.txt "${STAGE}/"
+          TAR_NAME="RetroCastX_linux-${{ matrix.arch }}-${VERSION}.tar.gz"
+          tar -czf "../dist/${TAR_NAME}" -C ../dist RetroCastX
+          echo "tar_name=${TAR_NAME}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: retrocastx-viewer-linux-${{ matrix.arch }}-${{ needs.prepare.outputs.app_version }}-${{ needs.prepare.outputs.build_number }}
+          path: dist/${{ steps.package.outputs.tar_name }}
+          retention-days: 14
+
+      # Release への添付は配布形式(AppImage / .deb 等)が決まるまで入れない
 
   # iOS は Xcode のプロジェクトを持たない(cargo が作る実行ファイルを bundle.sh が
   # .app に入れて署名する)ので、MimicX-app の xcodebuild archive / -exportArchive の
