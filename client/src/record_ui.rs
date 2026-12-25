@@ -7,33 +7,71 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
+use record_os::EXT;
 
-/// 保存先。`set` は設定の値で、空なら「ムービー」の中の RetroCastX
+/// 保存先。`set` は設定の値で、空なら「ムービー」(Windows は「ビデオ」)の中の RetroCastX
 fn dir_of(set: &str) -> PathBuf {
     if !set.is_empty() {
         return set.into();
     }
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Movies/RetroCastX")
+    videos().join("RetroCastX")
+}
+
+/// OS の「ムービー」/「ビデオ」のフォルダ
+#[cfg(target_os = "macos")]
+fn videos() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Movies")
+}
+
+/// 場所は変えられるので、OS に聞く(OneDrive や別のドライブのことがある)
+#[cfg(windows)]
+fn videos() -> PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    // SAFETY: 返った文字列は写してから、決まりどおり CoTaskMemFree で返す
+    let known = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const _));
+            s
+        })
+    };
+    known.map_or_else(
+        || PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Videos"),
+        PathBuf::from)
 }
 
 /// ファイル名に使う、いまの日時(この PC の時刻)
 fn stamp() -> String {
-    // SAFETY: time は現在時刻を返すだけ。localtime_r は渡した t を読み tm に書く
-    let tm = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
+    #[cfg(unix)]
+    let [y, mo, d, h, mi, s] = {
+        // SAFETY: time は現在時刻を返すだけ。localtime_r は渡した t を読み tm に書く
+        let tm = unsafe {
+            let t = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&t, &mut tm);
+            tm
+        };
+        [tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec]
     };
-    format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-            tm.tm_hour, tm.tm_min, tm.tm_sec)
+    #[cfg(windows)]
+    let [y, mo, d, h, mi, s] = {
+        // SAFETY: 渡した SYSTEMTIME に書くだけ
+        let t = unsafe {
+            let mut t = std::mem::zeroed();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+            t
+        };
+        [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond]
+    };
+    format!("{y:04}-{mo:02}-{d:02} {h:02}.{mi:02}.{s:02}")
 }
 
 /// `dir` の中の、まだ無いファイル名(2つの窓で同時に録り始めても重ならないように)
 fn free_path(dir: &Path, base: &str) -> PathBuf {
     (1..).map(|n| match n {
-        1 => dir.join(format!("{base}.mov")),
-        n => dir.join(format!("{base}-{n}.mov")),
+        1 => dir.join(format!("{base}.{EXT}")),
+        n => dir.join(format!("{base}-{n}.{EXT}")),
     }).find(|p| !p.exists()).unwrap()
 }
 
@@ -46,12 +84,13 @@ fn clock_text(ms: u64) -> String {
     }
 }
 
-/// ホームのフォルダを `~` に縮める(表示用)
+/// 表示用の場所。macOS はホームのフォルダを `~` に縮める(Windows には無い書き方)
 fn short(p: &Path) -> String {
-    match std::env::var_os("HOME").and_then(|h| p.strip_prefix(h).ok()) {
-        Some(r) => format!("~/{}", r.display()),
-        None => p.display().to_string(),
+    #[cfg(target_os = "macos")]
+    if let Some(r) = std::env::var_os("HOME").and_then(|h| p.strip_prefix(h).ok()) {
+        return format!("~/{}", r.display());
     }
+    p.display().to_string()
 }
 
 impl Session {
@@ -62,7 +101,7 @@ impl Session {
             .and_then(|()| record::Recorder::start(self.shared.clone(), record::Opts {
                 path: free_path(&dir, &format!("RetroCastX {}", stamp())),
                 size: (self.record_size[0] as u32, self.record_size[1] as u32),
-                codec: record_mac::Codec::Hevc,
+                codec: record_os::Codec::DEFAULT,
             }));
         match started {
             Ok(r) => self.recording = Some(r),
@@ -145,7 +184,7 @@ impl Session {
         ui.horizontal(|ui| {
             let r = panel::tile_button(ui, 110.0, if busy { "録画中" } else { "● 録画を開始" }, busy,
                                        !busy && self.receiving_video())
-                .on_hover_text("仮想CRTの管面と音声を動画(.mov)に録ります。\n\
+                .on_hover_text("仮想CRTの管面と音声を動画に録ります。\n\
                                 コマの間隔は元の信号のまま(55Hz なら 55Hz)です。\n\
                                 パネルや枠は写りません。音量とミュートも関係しません");
             if r.clicked() {
@@ -166,7 +205,7 @@ impl Session {
         ui.horizontal(|ui| {
             theme::label_col(ui, "保存先");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("開く").on_hover_text("保存先を Finder で開きます").clicked()
+                if ui.button("開く").on_hover_text("保存先のフォルダを開きます").clicked()
                     && !userprof::reveal(&dir)
                 {
                     self.toasts.notice("フォルダを開けませんでした");
@@ -219,9 +258,9 @@ mod tests {
     fn names_do_not_collide() {
         let d = std::env::temp_dir().join(format!("rcx-rec-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        assert_eq!(free_path(&d, "a"), d.join("a.mov"));
-        std::fs::write(d.join("a.mov"), b"").unwrap();
-        assert_eq!(free_path(&d, "a"), d.join("a-2.mov"));
+        assert_eq!(free_path(&d, "a"), d.join(format!("a.{EXT}")));
+        std::fs::write(d.join(format!("a.{EXT}")), b"").unwrap();
+        assert_eq!(free_path(&d, "a"), d.join(format!("a-2.{EXT}")));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

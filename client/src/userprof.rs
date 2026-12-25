@@ -354,7 +354,7 @@ pub fn pick_open_path(ctx: &eframe::egui::Context) -> PathPick {
 }
 
 /// フォルダを選ぶダイアログ(録画の保存先)。**メインスレッドから呼ぶ**
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn pick_folder(ctx: &eframe::egui::Context, title: &str, from: &Path) -> PathPick {
     let mut d = rfd::AsyncFileDialog::new().set_title(title);
     // まだ無いフォルダなら、在る所まで上がる

@@ -27,6 +27,15 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     # 配信窓の角丸と縁取りを消す(src/cleanout.rs の square_corners)
     "Win32_Graphics_Dwm",
+    # 録画のファイル名に使う現在の日時(src/record_ui.rs)
+    "Win32_System_SystemInformation",
+] }
+# 管面の録画(src/record_win.rs)。Media Foundation は COM なので、メソッドを呼べる
+# windows の方が要る。版は wgpu / cpal が使っているものに揃える
+windows = { version = "0.62.2", default-features = false, features = [
+    "std", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_LibraryLoader",
+    # 「ビデオ」フォルダの場所
+    "Win32_UI_Shell",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]

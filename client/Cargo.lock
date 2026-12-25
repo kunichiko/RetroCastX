@@ -3095,6 +3095,7 @@ dependencies = [
  "retrocastx-devsim",
  "rfd",
  "socket2",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
  "winresource",
