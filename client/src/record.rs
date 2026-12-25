@@ -1,4 +1,4 @@
-//! 仮想CRTの管面を動画に書く(macOS の試作。音声は record_audio.rs)。
+//! 仮想CRTの管面を動画に書く(macOS と Windows。音声は record_audio.rs)。
 //!
 //! ```text
 //! retrocastx-viewer --record out.mov --record-size 1440x1080 --headless 30
@@ -6,7 +6,7 @@
 //!
 //! 画面には頼らない。受信スレッドが組み立てたフレームを1枚残らず受け取り、
 //! ウィンドウと同じシェーダ(render.rs)で画面外に描いて、OS のエンコーダ
-//! (record_mac.rs)へ渡す。
+//! (record_mac.rs / record_win.rs)へ渡す。
 //!
 //! ★**`Shared::latest_frame` から取らない。** あれは最新の1枚だけなので、描く側が
 //!   遅れた回のフレームが抜ける。表示なら困らないが、録画では抜けがそのまま残る。
@@ -31,7 +31,7 @@ use eframe::wgpu;
 
 use crate::receiver::{FrameTap, Shared, TapAudio, TapFrame};
 use crate::record_audio::Track;
-use crate::record_mac::{Codec, Writer};
+use crate::record_os::{Codec, Writer};
 use crate::render;
 
 /// フレームが届いてから描くまで待つ時間
@@ -101,6 +101,8 @@ struct Clock {
     /// 直近のずれ[秒]。**遅れて届くことはあっても、早く届くことはない**ので、
     /// 最小のものを本当のずれとみなす(音声の record_audio.rs と同じ)
     late: VecDeque<f64>,
+    /// 直前の1枚が黒だったか
+    blank: bool,
 }
 
 impl Clock {
@@ -116,17 +118,28 @@ impl Clock {
     /// ずれを見る枚数(約1秒)と、遅れの側へ動かすのに要る枚数
     const WINDOW: usize = 60;
     const ENOUGH: usize = 30;
+    /// 黒が明けたときに一度に直すのに要る枚数
+    const BACK: usize = 3;
 
     fn new(origin: Instant) -> Self {
-        Self { origin, last: None, fv: 0.0, off: 0, late: VecDeque::new() }
+        Self { origin, last: None, fv: 0.0, off: 0, late: VecDeque::new(), blank: false }
     }
 
     /// `blank` は黒にするフレームか。モードの切り替わりの間は VSYNC が止まることが
     /// あり、番号から時間を測れないので、ずれたらすぐ届いた時刻に合わせる
     fn at(&mut self, idx: u16, arrived: Instant, fv: f64, blank: bool) -> f64 {
         let arr = arrived.saturating_duration_since(self.origin).as_secs_f64();
-        let switched = blank || (fv - self.fv).abs() > self.fv * 0.001;
+        let new_fv = (fv - self.fv).abs() > self.fv * 0.001;
+        let switched = blank || new_fv;
         self.fv = fv;
+        if new_fv {
+            // 前の周期で測ったずれは使えない
+            self.late.clear();
+        }
+        // 切り替わりが終わって絵が戻る1枚。黒の間に測ったずれをここで一度に直す。
+        // 少しずつ直すと、戻った絵がしばらく音から数 ms ずれたままになる
+        let back = self.blank && !blank && self.late.len() >= Self::BACK;
+        self.blank = blank;
         let t = match self.last {
             // 0 秒は `Settle` がこの1枚に合わせて決めてある
             None => 0.0,
@@ -137,7 +150,7 @@ impl Clock {
                 self.off = if err.abs() < Self::SLACK { 0 } else { self.off + 1 };
                 let follow = n > 0 && fv > 1.0 && err.abs() < Self::JUMP
                     && (self.off == 0 || (!switched && self.off < Self::PATIENCE));
-                if n > 0 && fv > 1.0 && err.abs() < Self::JUMP && !switched {
+                if n > 0 && fv > 1.0 && err.abs() < Self::JUMP && !new_fv {
                     self.late.push_back(err);
                     if self.late.len() > Self::WINDOW {
                         self.late.pop_front();
@@ -146,7 +159,9 @@ impl Clock {
                 let min = self.late.iter().copied().fold(f64::INFINITY, f64::min);
                 if follow {
                     let max = Self::PULL_MAX / fv;
-                    let shift = if min < 0.0 || (min.is_finite() && self.late.len() >= Self::ENOUGH) {
+                    let shift = if back {
+                        min.max(t + 0.001 - pred)
+                    } else if min < 0.0 || (min.is_finite() && self.late.len() >= Self::ENOUGH) {
                         (min * Self::PULL).clamp(-max, max)
                     } else {
                         0.0
@@ -434,7 +449,11 @@ struct Tube {
 impl Tube {
     fn new((w, h): (u32, u32)) -> Result<Self, String> {
         // 表示とは別のデバイス。録画の読み出し待ちで表示を止めない
-        let instance = wgpu::Instance::default();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        if let Some(b) = render::preferred_backends() {
+            desc.backends = b;
+        }
+        let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| format!("GPU が使えません: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
@@ -580,6 +599,23 @@ mod tests {
                 (k.at(i, t0 + ms(arr), 50.0, blank) - arr / 1000.0).abs() < 1e-6
             });
             assert_eq!(first, Some(if blank { 1 } else { Clock::PATIENCE as u16 }));
+        }
+    }
+
+    /// 黒の間に付いたずれは、絵が戻る1枚で直す。戻った後は間隔を変えない
+    #[test]
+    fn clock_is_right_when_the_picture_returns() {
+        let t0 = Instant::now();
+        let mut k = Clock::new(t0);
+        k.at(0, t0, 50.0, false);
+        // 切り替わり: 番号は続くが、信号は 30ms 遅れて始まる。届くのは揺れる
+        let arr = |i: u16| i as f64 * 20.0 + 30.0 + [6.0, 0.0, 9.0][i as usize % 3];
+        for i in 1..12 {
+            k.at(i, t0 + ms(arr(i)), 50.0, true);
+        }
+        for i in 12..200 {
+            let t = k.at(i, t0 + ms(arr(i)), 50.0, false);
+            assert!((t - (i as f64 * 0.02 + 0.03)).abs() < 1e-3, "{i}: {t}");
         }
     }
 

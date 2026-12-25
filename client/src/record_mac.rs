@@ -37,7 +37,13 @@ pub enum Codec {
     ProRes4444,
 }
 
+/// 録画のファイルの拡張子
+pub const EXT: &str = "mov";
+
 impl Codec {
+    pub const DEFAULT: Self = Self::Hevc;
+    pub const USAGE: &str = "--record-codec は hevc か prores";
+
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "hevc" => Some(Self::Hevc),

@@ -224,7 +224,7 @@ impl Session {
         self.panel_head(ui);
         self.status_card(ui);
         self.meter_row(ui);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.recording_row(ui);
         self.banners(ui);
         ui.add_space(6.0);
@@ -707,9 +707,9 @@ impl Session {
     }
 
     fn output_summary(&self) -> String {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let rec = format!("録画 {:.0}x{:.0} · ", self.record_size[0], self.record_size[1]);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let rec = "";
         format!("{rec}配信窓 {} · {}",
                 if self.clean_open { "オン" } else { "オフ" },
@@ -1432,8 +1432,8 @@ impl Session {
             self.lowlat_fs_ui(ui);
         });
         ui.add_space(6.0);
-        // 録画はいまは macOS だけ(record.rs)
-        #[cfg(target_os = "macos")]
+        // 録画は macOS と Windows だけ(record.rs)
+        #[cfg(any(target_os = "macos", windows))]
         {
             group(ui, "録画", |ui| {
                 self.record_ui(ui);

@@ -74,14 +74,19 @@ mod profiles;
 mod remote_input;
 mod render;
 mod protocol;
+// 録画の色の変換。使うのは Windows だけだが、試験はどこでも通す
+#[cfg(any(windows, test))]
+mod nv12;
 mod receiver;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod record;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod record_audio;
-#[cfg(target_os = "macos")]
-mod record_mac;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
+#[cfg_attr(target_os = "macos", path = "record_mac.rs")]
+#[cfg_attr(windows, path = "record_win.rs")]
+mod record_os;
+#[cfg(any(target_os = "macos", windows))]
 mod record_ui;
 mod settings;
 mod theme;
@@ -154,10 +159,10 @@ fn main() -> eframe::Result {
     let mut dump_frame: Option<String> = None;
     // 連続Nフレームを番号付きで落とす(フレーム間で変わる現象の追跡用)
     let mut dump_seq: Option<usize> = None;
-    // 管面の録画(record.rs): ファイル、大きさ、形式。いまは macOS だけ
+    // 管面の録画(record.rs): ファイル、大きさ、形式。macOS と Windows
     let mut record: Option<String> = None;
     let mut record_size = "1440x1080".to_string();
-    let mut record_codec = "hevc".to_string();
+    let mut record_codec: Option<String> = None;
     let mut no_vsync = false;
     let mut fullscreen_mode = false;
     let mut fullscreen_vsync = false;
@@ -213,7 +218,7 @@ fn main() -> eframe::Result {
             // UI を出さずに管面を動画に書く。長さは --headless の秒数(無ければ10秒)
             "--record" => record = Some(args.next().expect("--record needs a path (.mov / .mp4)")),
             "--record-size" => record_size = args.next().expect("--record-size needs WxH"),
-            "--record-codec" => record_codec = args.next().expect("--record-codec needs hevc|prores"),
+            "--record-codec" => record_codec = Some(args.next().expect("--record-codec needs a name")),
             "--headless" => {
                 headless_secs = Some(args.next().expect("--headless needs seconds").parse().unwrap())
             }
@@ -351,24 +356,26 @@ fn main() -> eframe::Result {
     ov.apply(&mut cfg);
     let audio = audio_opts(&cfg, &ov);
     if let Some(path) = record {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let opts = record::Opts {
                 path: path.into(),
                 size: record::parse_size(&record_size)
                     .expect("--record-size は 1440x1080 の形で、偶数だけ"),
-                codec: record_mac::Codec::parse(&record_codec)
-                    .expect("--record-codec は hevc か prores"),
+                codec: match &record_codec {
+                    None => record_os::Codec::DEFAULT,
+                    Some(c) => record_os::Codec::parse(c).expect(record_os::Codec::USAGE),
+                },
             };
             let ctx = egui::Context::default();
             let session = Session::new(slot_id, &ctx, None, port, subscribe_to, target_mac, bind,
                                        false, decay, interlace_decay, audio, cfg, None);
             return run_record(session, &ctx, opts, headless_secs.unwrap_or(10));
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (path, record_size, record_codec);
-            eprintln!("録画は macOS だけです");
+            eprintln!("この OS では録画できません");
             std::process::exit(2);
         }
     }
@@ -898,7 +905,7 @@ fn regs_profile_of(port: profiles::Port, key: &str, users: &[userprof::UserProfi
 
 /// UI を出さずに管面を `secs` 秒録画する(record.rs)。モードの追従と管面の決め方は、
 /// 低遅延全画面と同じく Session に任せる
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn run_record(mut session: Session, ctx: &egui::Context, opts: record::Opts, secs: u64)
     -> eframe::Result
 {
@@ -1480,7 +1487,7 @@ enum FileJob {
     /// 機種のプロファイルの取り込み
     ImportProfile,
     /// 録画の保存先のフォルダ
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     RecordDir,
 }
 
@@ -2066,10 +2073,10 @@ struct Session {
     /// 録画(record_ui.rs)。大きさと保存先は設定に残る
     record_size: [f32; 2],
     record_dir: String,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     recording: Option<record::Recorder>,
     /// 最後に録り終えたファイル
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     recorded: Option<std::path::PathBuf>,
     /// タイミングチャートの別ウインドウ(診断ページから開く。timing.rs)
     timing_open: bool,
@@ -2399,9 +2406,9 @@ impl Session {
             clean_size: cfg.clean_size,
             record_size: cfg.record_size,
             record_dir: cfg.record_dir.clone(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             recording: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             recorded: None,
             clean_undecorated: cfg.clean_undecorated,
             timing_open: false,
@@ -2890,7 +2897,7 @@ impl Session {
                 Err(e) => self.toasts.notice(format!("書き出せませんでした: {e}")),
             },
             FileJob::ImportProfile => self.import_profile_from(&path),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             FileJob::RecordDir => {
                 self.record_dir = path.display().to_string();
                 self.mark_settings_dirty();
@@ -7548,9 +7555,9 @@ impl Session {
     /// 中を見ずに分かるように(Dock / タスクバーの一覧にも出る)
     fn window_title(&self) -> String {
         // 録画中はパネルを隠していても分かるように
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let rec = if self.recording.is_some() { "● 録画中 " } else { "" };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let rec = "";
         let mac = match self.board_sel {
             settings::BoardSel::Mac(m) => Some(m),
@@ -8839,7 +8846,7 @@ impl eframe::App for App {
         });
         if !any_visible {
             self.keep_session_windows(ctx);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             self.keep_recording(ctx);
         }
     }
@@ -8929,7 +8936,7 @@ impl App {
                     s.ui(ui);
                 });
                 // 低遅延全画面はアプリを起動し直すので、録画が途中で切れる
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if s.recording.is_some() && std::mem::take(&mut s.want_lowlat_fs) {
                     s.toasts.notice("録画中は低遅延全画面に切り替えられません");
                 }
@@ -8971,7 +8978,7 @@ impl App {
     fn finish_pass(&mut self, ctx: &egui::Context, playing_in_front: bool,
                    mut closed: Vec<u32>, lowlat: Option<Vec<String>>) {
         // 録画中は裏に回っていても眠らせない
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let playing_in_front = playing_in_front
             || self.sessions.iter().any(|s| s.recording.is_some() && s.receiving_video());
         self.awake.set(playing_in_front);
@@ -8998,7 +9005,7 @@ impl Session {
     /// 終了時にも保存する(遅延書込の待ち時間中に閉じても取りこぼさない)
     fn on_close(&mut self) {
         // 録画中なら、残りを書いてファイルを閉じるまで待つ
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.finish_recording();
         if self.dot_scanning() { self.cancel_scan(); }
         self.cancel_gain();
@@ -9098,7 +9105,7 @@ impl Session {
         self.follow_mode();
         self.sync_tune_from_board();
         self.tick_gain(ctx);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.tick_recording();
     }
 
