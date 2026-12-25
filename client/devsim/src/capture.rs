@@ -375,7 +375,7 @@ mod tests {
 
     fn pic(s: &Source, p: Pattern) -> Picture {
         let (w, h) = s.timing.picture_size();
-        pattern::render(w, h, s.color_bits, s.palette, &Options { pattern: p, moving: false, caption: "".into() }, 0)
+        pattern::render(w, h, s.color_bits, s.palette, &Options { pattern: p, moving: false, caption: "".into(), counter: false }, 0)
     }
 
     /// Viewer のパーサで読めて、範囲・スロット・タイムスタンプが規則どおり
@@ -565,7 +565,7 @@ mod tests {
             let (w, h) = s.timing.picture_size();
             let c = cfg(s.timing.htotal.min(2000));
             for (n, pattern) in [Pattern::Composite, Pattern::Checker].into_iter().enumerate() {
-                let o = Options { pattern, moving: true, caption: "ABC".into() };
+                let o = Options { pattern, moving: true, caption: "ABC".into(), counter: false };
                 let p = pattern::render(w, h, s.color_bits, s.palette, &o, 40);
                 let mut cap = Capture::default();
                 for field in 0..2 {
