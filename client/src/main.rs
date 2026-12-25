@@ -341,7 +341,10 @@ fn main() -> eframe::Result {
     if fullscreen_mode {
         let p = fullscreen::FsGeom {
             slices: sync_multiple.unwrap_or(cfg.fullscreen_slices),
-            sync_multiple: sync_multiple.is_some(),
+            sync_multiple: sync_multiple.is_some() || cfg.fullscreen_vrr,
+            // 引数で倍率を指定したらそれに従う。設定(パネルのチェック)からは自動
+            auto_multiple: sync_multiple.is_none() && cfg.fullscreen_vrr,
+            max_hz: None,
             monitor_at,
         };
         fullscreen::run(port, bind, subscribe_to, target_mac, decay, interlace_decay, audio, p,
@@ -1667,6 +1670,9 @@ const PANEL_OPACITY: f32 = 0.85;
 const AUTO_PLL_MIN: u32 = 200;
 const AUTO_PLL_MAX: u32 = 2304;
 
+const VRR_UNAVAILABLE: &str = "このモニタは可変リフレッシュにできません。対応しているモニタなら、\n\
+                               モニタ側の設定で Adaptive-Sync / FreeSync をオンにしてください";
+
 struct Session {
     shared: Arc<receiver::Shared>,
     /// 映像の端子ごとに鳴らす系統(bit n = source n)。無い端子は既定(斜め)
@@ -1910,6 +1916,10 @@ struct Session {
     fs_vsync: bool,
     /// 低遅延全画面で、1フレームを何本の帯に分けて出すか(0 = 分けない。設定に保存)
     fs_slices: u32,
+    /// 低遅延全画面を可変リフレッシュに同期させるか(実験。設定に保存)
+    fs_vrr: bool,
+    /// いまのモニタを可変リフレッシュにできそうか(調べた時刻, 結果)
+    vrr_seen: Option<(std::time::Instant, bool)>,
     /// 低遅延全画面への切り替えが押された(App が起動し直す)
     want_lowlat_fs: bool,
     /// 窓の中心(fullscreen::desktop_point)。低遅延全画面を同じモニタに開く
@@ -2249,6 +2259,8 @@ impl Session {
             deint_rows: None,
             fs_vsync: cfg.fullscreen_vsync,
             fs_slices: cfg.fullscreen_slices,
+            fs_vrr: cfg.fullscreen_vrr,
+            vrr_seen: None,
             want_lowlat_fs: false,
             monitor_at: None,
             only_window: true,
@@ -2788,6 +2800,7 @@ impl Session {
             audio_buffer_ms: self.audio_buffer_ms,
             fullscreen_vsync: self.fs_vsync,
             fullscreen_slices: self.fs_slices,
+            fullscreen_vrr: self.fs_vrr,
             rotate: self.rotate,
             tube_aspect: self.tube_aspect,
             dot_a_milli: self.dot_a_milli,
@@ -3996,6 +4009,9 @@ impl Session {
     ///   (client/README.md の検証)。eframe と同じプロセスで作り直せないので、
     ///   **このアプリを全画面モードで起動し直す。** ESC で抜けるとウィンドウに戻る。
     fn lowlat_fs_ui(&mut self, ui: &mut egui::Ui) {
+        let vrr_ok = self.vrr_available();
+        // 同期が働くときは、描き方も vsync もそちらが決める
+        let vrr_on = self.fs_vrr && vrr_ok;
         ui.horizontal(|ui| {
             let r = ui.add_enabled(self.only_window, egui::Button::new("低遅延全画面"));
             let r = if self.only_window {
@@ -4012,7 +4028,8 @@ impl Session {
             if r.clicked() {
                 self.want_lowlat_fs = true;
             }
-            if ui.checkbox(&mut self.fs_vsync, "vsync")
+            if ui.add_enabled(!vrr_on, egui::Checkbox::new(&mut self.fs_vsync, "vsync"))
+                .on_disabled_hover_text("可変リフレッシュに同期するときは、いつも vsync で出します")
                 .on_hover_text(
                     "モニタのリフレッシュに合わせて出す。画面の途中の継ぎ目\n\
                      (ティアリング)が消える代わりに遅れる。\n\
@@ -4022,7 +4039,7 @@ impl Session {
                 self.mark_settings_dirty();
             }
         });
-        ui.horizontal(|ui| {
+        ui.add_enabled_ui(!vrr_on, |ui| ui.horizontal(|ui| {
             theme::label_col(ui, "描き方");
             let label = |n: u32| if n == 0 { "1フレームずつ".to_string() }
                                  else { format!("{n} 分割") };
@@ -4044,7 +4061,48 @@ impl Session {
             if self.fs_slices != before {
                 self.mark_settings_dirty();
             }
-        });
+        }));
+        // 使えないモニタでも、入っているチェックは外せるようにしておく
+        let r = ui.add_enabled(vrr_ok || self.fs_vrr,
+            egui::Checkbox::new(&mut self.fs_vrr, "可変リフレッシュに同期(実験)"));
+        let about = "FreeSync などのモニタを、映像の垂直周波数の整数倍で動かします\n\
+                     (X68000 の 55.46Hz なら4倍の約222Hz)。倍率は自動で選びます。\n\
+                     遅延がほぼ一定になり、ティアリングも出ません。\n\
+                     ただし平均の遅延は、8分割・vsync なしより大きくなります\n\
+                     (240Hz のモニタの実測で 0.7〜3.8ms)。";
+        let r = if cfg!(target_os = "macos") {
+            r.on_hover_text(format!("{about}\n全画面のあいだだけ、モニタを可変リフレッシュに切り替えます"))
+        } else {
+            r.on_hover_text(format!("{about}\n先に OS とモニタの設定で、可変リフレッシュを有効にしてください"))
+        };
+        let r = r.on_disabled_hover_text(VRR_UNAVAILABLE);
+        if r.changed() {
+            self.mark_settings_dirty();
+        }
+        if self.fs_vrr && !vrr_ok {
+            ui.colored_label(theme::AMBER, VRR_UNAVAILABLE);
+        }
+    }
+
+    /// このウィンドウのモニタを可変リフレッシュにできそうか。macOS 以外は調べる手段が
+    /// 無いので、できるものとして扱う
+    fn vrr_available(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            // モードの一覧を取り直すので、描くたびには調べない
+            const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+            if let Some((_, ok)) = self.vrr_seen.filter(|(t, _)| t.elapsed() < EVERY) {
+                return ok;
+            }
+            let ok = vrr::available(self.monitor_at);
+            self.vrr_seen = Some((std::time::Instant::now(), ok));
+            ok
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = &self.vrr_seen;
+            true
+        }
     }
 
     fn clean_out_ui(&mut self, ui: &mut egui::Ui) {

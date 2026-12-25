@@ -705,9 +705,10 @@ impl Session {
     }
 
     fn output_summary(&self) -> String {
-        format!("配信窓 {} · vsync {}",
+        format!("配信窓 {} · {}",
                 if self.clean_open { "オン" } else { "オフ" },
-                if self.fs_vsync { "あり" } else { "なし" })
+                if self.fs_vrr { "可変リフレッシュ同期" }
+                else if self.fs_vsync { "vsync あり" } else { "vsync なし" })
     }
 
     fn diag_summary(&self) -> String {
