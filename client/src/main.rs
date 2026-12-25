@@ -75,6 +75,14 @@ mod remote_input;
 mod render;
 mod protocol;
 mod receiver;
+#[cfg(target_os = "macos")]
+mod record;
+#[cfg(target_os = "macos")]
+mod record_audio;
+#[cfg(target_os = "macos")]
+mod record_mac;
+#[cfg(target_os = "macos")]
+mod record_ui;
 mod settings;
 mod theme;
 mod timing;
@@ -146,6 +154,10 @@ fn main() -> eframe::Result {
     let mut dump_frame: Option<String> = None;
     // 連続Nフレームを番号付きで落とす(フレーム間で変わる現象の追跡用)
     let mut dump_seq: Option<usize> = None;
+    // 管面の録画(record.rs): ファイル、大きさ、形式。いまは macOS だけ
+    let mut record: Option<String> = None;
+    let mut record_size = "1440x1080".to_string();
+    let mut record_codec = "hevc".to_string();
     let mut no_vsync = false;
     let mut fullscreen_mode = false;
     let mut fullscreen_vsync = false;
@@ -198,6 +210,10 @@ fn main() -> eframe::Result {
             "--dump-frame" => {
                 dump_frame = Some(args.next().expect("--dump-frame needs a path"))
             }
+            // UI を出さずに管面を動画に書く。長さは --headless の秒数(無ければ10秒)
+            "--record" => record = Some(args.next().expect("--record needs a path (.mov / .mp4)")),
+            "--record-size" => record_size = args.next().expect("--record-size needs WxH"),
+            "--record-codec" => record_codec = args.next().expect("--record-codec needs hevc|prores"),
             "--headless" => {
                 headless_secs = Some(args.next().expect("--headless needs seconds").parse().unwrap())
             }
@@ -334,6 +350,28 @@ fn main() -> eframe::Result {
 
     ov.apply(&mut cfg);
     let audio = audio_opts(&cfg, &ov);
+    if let Some(path) = record {
+        #[cfg(target_os = "macos")]
+        {
+            let opts = record::Opts {
+                path: path.into(),
+                size: record::parse_size(&record_size)
+                    .expect("--record-size は 1440x1080 の形で、偶数だけ"),
+                codec: record_mac::Codec::parse(&record_codec)
+                    .expect("--record-codec は hevc か prores"),
+            };
+            let ctx = egui::Context::default();
+            let session = Session::new(slot_id, &ctx, None, port, subscribe_to, target_mac, bind,
+                                       false, decay, interlace_decay, audio, cfg, None);
+            return run_record(session, &ctx, opts, headless_secs.unwrap_or(10));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (path, record_size, record_codec);
+            eprintln!("録画は macOS だけです");
+            std::process::exit(2);
+        }
+    }
     if let Some(secs) = headless_secs {
         return run_headless(port, bind, subscribe_to, target_mac, secs, decay, interlace_decay,
                             audio, dump_frame, dump_seq, cfg.dot_a_milli);
@@ -858,6 +896,49 @@ fn regs_profile_of(port: profiles::Port, key: &str, users: &[userprof::UserProfi
     profiles::regs_profile(port, base_profile_of(port, key, users))
 }
 
+/// UI を出さずに管面を `secs` 秒録画する(record.rs)。モードの追従と管面の決め方は、
+/// 低遅延全画面と同じく Session に任せる
+#[cfg(target_os = "macos")]
+fn run_record(mut session: Session, ctx: &egui::Context, opts: record::Opts, secs: u64)
+    -> eframe::Result
+{
+    let fail = |e: String| -> ! {
+        eprintln!("録画: {e}");
+        std::process::exit(1)
+    };
+    if let Some(e) = &session.rx_error {
+        fail(e.clone());
+    }
+    let path = opts.path.display().to_string();
+    session.tick(ctx);
+    let rec = record::Recorder::start(session.shared.clone(), opts).unwrap_or_else(|e| fail(e));
+    let c = rec.counters.clone();
+    session.recording = Some(rec);
+    let t0 = std::time::Instant::now();
+    let mut shown = 0;
+    while t0.elapsed().as_secs() < secs && session.recording.is_some() {
+        // 周回は低遅延全画面と同じ間隔(fullscreen.rs の TICK)。描き方は tick が渡す
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        session.tick(ctx);
+        if t0.elapsed().as_secs() > shown {
+            shown = t0.elapsed().as_secs();
+            println!("録画 {shown:4}s  {} 枚(黒 {})  捨てた {}  届かなかった {}  1枚の最長 {:.1}ms  音の最大 {}",
+                c.written.load(Ordering::Relaxed), c.black.load(Ordering::Relaxed),
+                c.dropped.load(Ordering::Relaxed), c.missing.load(Ordering::Relaxed),
+                c.worst_us.swap(0, Ordering::Relaxed) as f32 / 1000.0,
+                c.peak.swap(0, Ordering::Relaxed));
+        }
+    }
+    // 途中で失敗していれば tick が片付けて、理由も出している
+    let Some(rec) = session.recording.take() else { std::process::exit(1) };
+    let len = rec.finish().unwrap_or_else(|e| fail(e));
+    session.on_close();
+    println!("OK: {path}  {len:.3} 秒  {} 枚(黒 {})  捨てた {}  届かなかった {}",
+        c.written.load(Ordering::Relaxed), c.black.load(Ordering::Relaxed),
+        c.dropped.load(Ordering::Relaxed), c.missing.load(Ordering::Relaxed));
+    Ok(())
+}
+
 /// GUIなしで受信パイプラインだけ動かし、毎秒統計を出力する(検証・CI用)。
 fn run_headless(
     port: u16,
@@ -1363,6 +1444,33 @@ struct DotClkUi {
     applied: Option<i32>,
 }
 
+/// 大きさの一覧(cleanout::PRESET_GROUPS)から選ぶ欄。配信窓と録画で使う
+fn size_combo(ui: &mut egui::Ui, id: &str, size: &mut [f32; 2]) -> egui::Response {
+    egui::ComboBox::from_id_salt(id)
+        .width(110.0)
+        // 見出し込みで全部が一度に見える高さにする(既定だと縦長が切れる)
+        .height(f32::INFINITY)
+        .selected_text(format!("{:.0}x{:.0}", size[0], size[1]))
+        .show_ui(ui, |ui| {
+            for (group, items) in cleanout::PRESET_GROUPS {
+                // 「── 4:3 横長 ──────」の形の見出し
+                ui.horizontal(|ui| {
+                    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+                    let (r, _) = ui.allocate_exact_size(
+                        egui::vec2(8.0, ui.text_style_height(&egui::TextStyle::Small)),
+                        egui::Sense::hover());
+                    ui.painter().hline(r.x_range(), r.center().y, stroke);
+                    ui.label(egui::RichText::new(*group).small().weak());
+                    ui.add(egui::Separator::default().horizontal());
+                });
+                for (label, s) in *items {
+                    ui.selectable_value(size, *s, *label);
+                }
+            }
+        })
+        .response
+}
+
 /// 開いているダイアログで場所が決まったら、すること
 enum FileJob {
     /// タイミングチャートの保存。`size` は SVG の大きさ
@@ -1371,6 +1479,9 @@ enum FileJob {
     ExportProfile(userprof::UserProfile),
     /// 機種のプロファイルの取り込み
     ImportProfile,
+    /// 録画の保存先のフォルダ
+    #[cfg(target_os = "macos")]
+    RecordDir,
 }
 
 /// タイミングチャートの変換と書き込み。フォントの読み込みや保存先の速さしだいで
@@ -1952,6 +2063,14 @@ struct Session {
     clean_open: bool,
     clean_size: [f32; 2],
     clean_undecorated: bool,
+    /// 録画(record_ui.rs)。大きさと保存先は設定に残る
+    record_size: [f32; 2],
+    record_dir: String,
+    #[cfg(target_os = "macos")]
+    recording: Option<record::Recorder>,
+    /// 最後に録り終えたファイル
+    #[cfg(target_os = "macos")]
+    recorded: Option<std::path::PathBuf>,
     /// タイミングチャートの別ウインドウ(診断ページから開く。timing.rs)
     timing_open: bool,
     /// タイミングチャートを白地で描く(資料に貼る用)
@@ -2278,6 +2397,12 @@ impl Session {
                 .unwrap_or(letterbox::Style::Ruler),
             clean_open: cfg.clean_open,
             clean_size: cfg.clean_size,
+            record_size: cfg.record_size,
+            record_dir: cfg.record_dir.clone(),
+            #[cfg(target_os = "macos")]
+            recording: None,
+            #[cfg(target_os = "macos")]
+            recorded: None,
             clean_undecorated: cfg.clean_undecorated,
             timing_open: false,
             timing_light: false,
@@ -2765,6 +2890,11 @@ impl Session {
                 Err(e) => self.toasts.notice(format!("書き出せませんでした: {e}")),
             },
             FileJob::ImportProfile => self.import_profile_from(&path),
+            #[cfg(target_os = "macos")]
+            FileJob::RecordDir => {
+                self.record_dir = path.display().to_string();
+                self.mark_settings_dirty();
+            }
         }
     }
 
@@ -2814,6 +2944,8 @@ impl Session {
             clean_open: self.clean_open,
             clean_size: self.clean_size,
             clean_undecorated: self.clean_undecorated,
+            record_size: self.record_size,
+            record_dir: self.record_dir.clone(),
             show_advanced: self.show_advanced,
             led_control: self.led_control,
             leds: self.leds.clone(),
@@ -4134,39 +4266,16 @@ impl Session {
                 self.clean_undecorated = nodec;
                 self.mark_settings_dirty();
             }
-            let sel = format!("{:.0}x{:.0}", self.clean_size[0], self.clean_size[1]);
-            egui::ComboBox::from_id_salt("clean_size")
-                .width(110.0)
-                // 見出し込みで全部が一度に見える高さにする(既定だと縦長が切れる)
-                .height(f32::INFINITY)
-                .selected_text(sel)
-                .show_ui(ui, |ui| {
-                    for (group, items) in cleanout::PRESET_GROUPS {
-                        // 「── 4:3 横長 ──────」の形の見出し
-                        ui.horizontal(|ui| {
-                            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2(8.0, ui.text_style_height(&egui::TextStyle::Small)),
-                                egui::Sense::hover());
-                            ui.painter().hline(r.x_range(), r.center().y, stroke);
-                            ui.label(egui::RichText::new(*group).small().weak());
-                            ui.add(egui::Separator::default().horizontal());
-                        });
-                        for (label, size) in *items {
-                            let cur = self.clean_size == *size;
-                            if ui.selectable_label(cur, *label).clicked() && !cur {
-                                self.clean_size = *size;
-                                self.mark_settings_dirty();
-                            }
-                        }
-                    }
-                })
-                .response
+            let before = self.clean_size;
+            size_combo(ui, "clean_size", &mut self.clean_size)
                 .on_hover_text(
                     "ウィンドウの内寸。**映像の解像度が変わっても変えません**。\n\
                      変えると OBS 側のソースサイズが動いて配信が崩れるためです。\n\
                      中の映像はアスペクトを保って収め、余りは黒で埋めます。\n\
                      縦画面のゲームを回転して映すときは「4:3 縦長」から選んでください。");
+            if self.clean_size != before {
+                self.mark_settings_dirty();
+            }
         });
     }
 
@@ -7438,6 +7547,11 @@ impl Session {
     /// 窓のタイトル。**ボードの名前を出す。** どの窓がどのボードかを、窓の
     /// 中を見ずに分かるように(Dock / タスクバーの一覧にも出る)
     fn window_title(&self) -> String {
+        // 録画中はパネルを隠していても分かるように
+        #[cfg(target_os = "macos")]
+        let rec = if self.recording.is_some() { "● 録画中 " } else { "" };
+        #[cfg(not(target_os = "macos"))]
+        let rec = "";
         let mac = match self.board_sel {
             settings::BoardSel::Mac(m) => Some(m),
             _ => self.claimed(),
@@ -7447,8 +7561,8 @@ impl Session {
                 .map_or_else(|| claim::mac_string(&m), |b| b.name.clone())
         });
         match name {
-            Some(n) => format!("{n} — RetroCast X"),
-            None => "RetroCast X".to_string(),
+            Some(n) => format!("{rec}{n} — RetroCast X"),
+            None => format!("{rec}RetroCast X"),
         }
     }
 
@@ -8725,6 +8839,8 @@ impl eframe::App for App {
         });
         if !any_visible {
             self.keep_session_windows(ctx);
+            #[cfg(target_os = "macos")]
+            self.keep_recording(ctx);
         }
     }
 
@@ -8812,6 +8928,11 @@ impl App {
                     s.only_window = only_window;
                     s.ui(ui);
                 });
+                // 低遅延全画面はアプリを起動し直すので、録画が途中で切れる
+                #[cfg(target_os = "macos")]
+                if s.recording.is_some() && std::mem::take(&mut s.want_lowlat_fs) {
+                    s.toasts.notice("録画中は低遅延全画面に切り替えられません");
+                }
                 if std::mem::take(&mut s.want_lowlat_fs) && only_window {
                     let mac = *s.shared.claimed.lock().unwrap();
                     // ★**番号を渡す。** 全画面は管面や音量をその番号の設定から読む
@@ -8849,6 +8970,10 @@ impl App {
     /// 窓を出し終えたあとの後始末(スリープ抑止・閉じた窓・低遅延全画面への移行)
     fn finish_pass(&mut self, ctx: &egui::Context, playing_in_front: bool,
                    mut closed: Vec<u32>, lowlat: Option<Vec<String>>) {
+        // 録画中は裏に回っていても眠らせない
+        #[cfg(target_os = "macos")]
+        let playing_in_front = playing_in_front
+            || self.sessions.iter().any(|s| s.recording.is_some() && s.receiving_video());
         self.awake.set(playing_in_front);
         for s in &mut self.sessions {
             // モバイルの「一覧へ」
@@ -8872,6 +8997,9 @@ impl App {
 impl Session {
     /// 終了時にも保存する(遅延書込の待ち時間中に閉じても取りこぼさない)
     fn on_close(&mut self) {
+        // 録画中なら、残りを書いてファイルを閉じるまで待つ
+        #[cfg(target_os = "macos")]
+        self.finish_recording();
         if self.dot_scanning() { self.cancel_scan(); }
         self.cancel_gain();
         // 押しっぱなしのキーを実機に残さない。ここで送らないと操作不能になる
@@ -8970,6 +9098,8 @@ impl Session {
         self.follow_mode();
         self.sync_tune_from_board();
         self.tick_gain(ctx);
+        #[cfg(target_os = "macos")]
+        self.tick_recording();
     }
 
     fn ui(&mut self, root: &mut egui::Ui) {

@@ -112,7 +112,7 @@ fn group<R>(ui: &mut egui::Ui, title: &str,
 }
 
 /// 案の `.qbtn`。`on` は押し込まれている(ベゼル表示中など)
-fn tile_button(ui: &mut egui::Ui, w: f32, text: &str, on: bool, enabled: bool) -> egui::Response {
+pub(crate) fn tile_button(ui: &mut egui::Ui, w: f32, text: &str, on: bool, enabled: bool) -> egui::Response {
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 30.0), sense);
     if ui.is_rect_visible(rect) {
@@ -224,6 +224,8 @@ impl Session {
         self.panel_head(ui);
         self.status_card(ui);
         self.meter_row(ui);
+        #[cfg(target_os = "macos")]
+        self.recording_row(ui);
         self.banners(ui);
         ui.add_space(6.0);
         let foot_h = if MOBILE { 0.0 } else { 22.0 };
@@ -705,7 +707,11 @@ impl Session {
     }
 
     fn output_summary(&self) -> String {
-        format!("配信窓 {} · {}",
+        #[cfg(target_os = "macos")]
+        let rec = format!("録画 {:.0}x{:.0} · ", self.record_size[0], self.record_size[1]);
+        #[cfg(not(target_os = "macos"))]
+        let rec = "";
+        format!("{rec}配信窓 {} · {}",
                 if self.clean_open { "オン" } else { "オフ" },
                 if self.fs_vrr { "可変リフレッシュ同期" }
                 else if self.fs_vsync { "vsync あり" } else { "vsync なし" })
@@ -1426,6 +1432,14 @@ impl Session {
             self.lowlat_fs_ui(ui);
         });
         ui.add_space(6.0);
+        // 録画はいまは macOS だけ(record.rs)
+        #[cfg(target_os = "macos")]
+        {
+            group(ui, "録画", |ui| {
+                self.record_ui(ui);
+            });
+            ui.add_space(6.0);
+        }
         group(ui, "配信(OBS 用)", |ui| {
             self.clean_out_ui(ui);
         });

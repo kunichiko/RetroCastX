@@ -976,6 +976,10 @@ text 2 (Apache-2.0 の標準の本文)
 license Zlib OR Apache-2.0 OR MIT
 repo https://github.com/madsmtm/objc2
 text 2 (Apache-2.0 の標準の本文)
+@pkg objc2-av-foundation 0.3.2
+license Zlib OR Apache-2.0 OR MIT
+repo https://github.com/madsmtm/objc2
+text 2 (Apache-2.0 の標準の本文)
 @pkg objc2-avf-audio 0.3.2
 license Zlib OR Apache-2.0 OR MIT
 repo https://github.com/madsmtm/objc2
@@ -1016,6 +1020,14 @@ text 151 (MIT の標準の本文)
 license MIT
 repo https://github.com/madsmtm/objc2
 text 152 (MIT の標準の本文)
+@pkg objc2-core-media 0.3.2
+license Zlib OR Apache-2.0 OR MIT
+repo https://github.com/madsmtm/objc2
+text 2 (Apache-2.0 の標準の本文)
+@pkg objc2-core-video 0.3.2
+license Zlib OR Apache-2.0 OR MIT
+repo https://github.com/madsmtm/objc2
+text 2 (Apache-2.0 の標準の本文)
 @pkg objc2-encode 4.1.0
 license MIT
 repo https://github.com/madsmtm/objc2
