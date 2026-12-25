@@ -284,13 +284,16 @@ impl Writer {
         }).map_err(|e| e.message())
     }
 
-    /// BGRA を1枚書く。`t` は動画の先頭からの時刻[秒]
-    pub fn append(&mut self, bgra: &[u8], stride: usize, t: f64) -> Result<(), String> {
+    /// NV12(1行 `stride` バイト。nv12.rs)を1枚書く。`t` は動画の先頭からの時刻[秒]
+    pub fn append(&mut self, nv12: &[u8], stride: usize, t: f64) -> Result<(), String> {
         let (w, h) = self.size;
         let t = ticks(t);
         self.flush(t)?;
-        let s = self.mf.sample(w * h * 3 / 2, t, |out| crate::nv12::convert(bgra, stride, w, h, out))
-            .map_err(|e| e.message())?;
+        let s = self.mf.sample(w * h * 3 / 2, t, |out| {
+            for (o, r) in out.chunks_exact_mut(w).zip(nv12.chunks(stride)) {
+                o.copy_from_slice(&r[..w]);
+            }
+        }).map_err(|e| e.message())?;
         self.held = Some((s, t));
         Ok(())
     }
