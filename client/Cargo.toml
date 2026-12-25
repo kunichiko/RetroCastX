@@ -55,10 +55,26 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
 # 全画面で Metal の HUD を出し入れするため(CAMetalLayer.developerHUDProperties は
 # NSDictionary で渡す。src/metal_present.rs)
 objc2-foundation = { version = "0.3", default-features = false, features = [
-    "std", "NSDictionary", "NSString",
+    "std", "NSDictionary", "NSString", "NSError", "NSURL", "NSValue",
     # About 画面のビルド番号(Info.plist の CFBundleVersion。src/about.rs)
     "NSBundle",
 ] }
+
+# 管面の録画(src/record_mac.rs)。圧縮と MOV / MP4 への書き出しは OS に任せる
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVVideoSettings",
+    "objc2-core-media", "objc2-core-video", "block2",
+] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioSettings"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = [
+    "std", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime",
+    "objc2-core-audio-types",
+] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+    "std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferPool", "CVReturn",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFString"] }
 
 # プロファイルのファイルの保存・開くダイアログ(src/userprof.rs)。iOS / Android には
 # 無いので、デスクトップの2つだけに入れる(Linux はダイアログの代わりに書類フォルダへ)

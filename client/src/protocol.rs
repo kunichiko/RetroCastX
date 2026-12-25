@@ -118,6 +118,15 @@ pub struct Mode {
 }
 
 impl Mode {
+    /// 垂直周波数[Hz]。1フレームの組があれば、mHz に丸める前の値(1〜2ppm)
+    pub fn fv_exact(&self) -> f64 {
+        if self.frame_clocks != 0 && self.sys_clk_hz != 0 {
+            self.sys_clk_hz as f64 * self.frame_vsyncs.max(1) as f64 / self.frame_clocks as f64
+        } else {
+            self.vfreq_mhz_x1000 as f64 / 1000.0
+        }
+    }
+
     /// 末尾の組から fH・fV・dotclk を出し直す。組が無ければ何もしない
     /// (1秒窓で測った値のまま)。
     ///

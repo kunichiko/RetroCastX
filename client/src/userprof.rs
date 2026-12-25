@@ -353,6 +353,17 @@ pub fn pick_open_path(ctx: &eframe::egui::Context) -> PathPick {
     PathPick::wait(ctx, d.pick_file())
 }
 
+/// フォルダを選ぶダイアログ(録画の保存先)。**メインスレッドから呼ぶ**
+#[cfg(target_os = "macos")]
+pub fn pick_folder(ctx: &eframe::egui::Context, title: &str, from: &Path) -> PathPick {
+    let mut d = rfd::AsyncFileDialog::new().set_title(title);
+    // まだ無いフォルダなら、在る所まで上がる
+    if let Some(dir) = from.ancestors().find(|d| d.is_dir()) {
+        d = d.set_directory(dir);
+    }
+    PathPick::wait(ctx, d.pick_folder())
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn documents_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;

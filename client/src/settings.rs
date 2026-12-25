@@ -347,6 +347,10 @@ pub struct Settings {
     /// クリーン出力ウィンドウの内寸。**モード切替では変えない**。
     /// 変えると OBS 側のソースサイズが動いて配信が破綻する。
     pub clean_size: [f32; 2],
+    /// 録画の動画の画素数。一覧は配信窓と同じ(cleanout::PRESET_GROUPS)
+    pub record_size: [f32; 2],
+    /// 録画の保存先のフォルダ。空なら「ムービー」の中の RetroCastX
+    pub record_dir: String,
     /// 低遅延全画面で present をリフレッシュに合わせるか(`--vsync`)
     pub fullscreen_vsync: bool,
     /// 低遅延全画面で、1フレームを何本の帯に分けて届いたそばから出すか(0 = 分けない)。
@@ -575,6 +579,8 @@ impl Default for Settings {
             clean_open: false,
             clean_size: default_clean_size(),
             clean_undecorated: true,
+            record_size: [1440.0, 1080.0],
+            record_dir: String::new(),
             show_advanced: false,
             fullscreen_vsync: false,
             fullscreen_slices: DEFAULT_FULLSCREEN_SLICES,
@@ -995,6 +1001,14 @@ impl Settings {
                         s.clean_size = [a[0], a[1]];
                     }
                 }
+                // 一覧にある大きさだけ。エンコーダが受けない値(奇数など)を入れない
+                "record_size" => {
+                    let a: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if let Some((_, p)) = crate::cleanout::presets().find(|(_, p)| p[..] == a[..]) {
+                        s.record_size = *p;
+                    }
+                }
+                "record_dir" => s.record_dir = v.to_string(),
                 "filter" => { if let Ok(x) = v.parse::<u32>() { s.filter = x.min(2) } }
                 k if k.starts_with("dots@") => {
                     let Some((owner, pll)) = k[5..].rsplit_once('.') else { continue };
@@ -1224,6 +1238,8 @@ impl Settings {
              clean_open = {}\n\
              clean_size = {:.0},{:.0}\n\
              clean_undecorated = {}\n\
+             record_size = {:.0},{:.0}\n\
+             record_dir = {}\n\
              show_advanced = {}\n\
              fullscreen_vsync = {}\n\
              fullscreen_slices = {}\n\
@@ -1280,6 +1296,8 @@ impl Settings {
             self.clean_open,
             self.clean_size[0], self.clean_size[1],
             self.clean_undecorated,
+            self.record_size[0], self.record_size[1],
+            self.record_dir,
             self.show_advanced,
             self.fullscreen_vsync,
             self.fullscreen_slices,
@@ -1646,5 +1664,22 @@ mod tests {
             Settings::path_for_slot(2).file_name().unwrap(),
             "viewer-2.conf"
         );
+    }
+
+    /// 録画の大きさと保存先が残る。一覧に無い大きさは既定のまま
+    #[test]
+    fn record_settings_round_trip() {
+        let mut a = Settings::default();
+        a.record_size = [810.0, 1080.0];
+        a.record_dir = "/Volumes/録画 用/a=b".into();
+        let dir = std::env::temp_dir().join(format!("rcx-record-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("viewer.conf");
+        a.save_to(&path);
+        let b = Settings::parse(&std::fs::read_to_string(&path).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(b.record_size, a.record_size);
+        assert_eq!(b.record_dir, a.record_dir);
+        assert_eq!(Settings::parse("record_size = 1441,1080\n").record_size, [1440.0, 1080.0]);
     }
 }

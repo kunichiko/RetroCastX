@@ -69,6 +69,12 @@ impl MixCtl {
         self.mask.load(Ordering::Relaxed) as u8
     }
 
+    /// 鳴らす系統ならその音量、鳴らさないなら None
+    pub fn gain_of(&self, source: u8) -> Option<f32> {
+        let s = source as usize;
+        (s < N_SOURCES && self.mask() & (1 << s) != 0).then(|| self.gains()[s])
+    }
+
     fn gains(&self) -> [f32; N_SOURCES] {
         self.gain_bits.each_ref().map(|b| f32::from_bits(b.load(Ordering::Relaxed)))
     }

@@ -794,6 +794,35 @@ fn mode_log_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("RCX_MODE_LOG").is_some())
 }
 
+/// 完成したフレームを1枚残らず受け取る口(録画。record.rs)。
+///
+/// ★**受信スレッドは待たない。** 相手が詰まっていれば捨てて数える
+pub struct FrameTap {
+    pub tx: std::sync::mpsc::SyncSender<TapFrame>,
+    pub dropped: Arc<AtomicU64>,
+}
+
+/// `Shared::audio_tap` に流す音声の1パケット(録画。record_audio.rs)
+pub struct TapAudio {
+    pub source: u8,
+    pub rate: u32,
+    /// 系統ごとの音量(`MixCtl`)
+    pub gain: f32,
+    /// s16le の L/R
+    pub samples: Vec<u8>,
+    /// 届いた時刻(最後のサンプルを取り込んだ直後)
+    pub at: Instant,
+}
+
+/// `FrameTap` に流す1枚
+pub struct TapFrame {
+    pub frame: Arc<CompletedFrame>,
+    /// 最初のラインが届いた時刻
+    pub at: Instant,
+    /// そのときの垂直周波数[Hz]。分からなければ 0
+    pub fv: f64,
+}
+
 #[derive(Default)]
 pub struct Shared {
     /// ドット復元(1タップ逆フィルタ)の係数 a ×1000。0 = 無効。
@@ -810,6 +839,10 @@ pub struct Shared {
     /// 機種から毎フレーム書く(詳細は assembler の palette)
     pub palette: std::sync::atomic::AtomicU8,
     frame: Mutex<Option<Arc<CompletedFrame>>>,
+    /// 録画中だけ入る(`FrameTap`)
+    pub frame_tap: Mutex<Option<FrameTap>>,
+    /// 録画中だけ入る。鳴らす系統の音声を、再生器を通さずに渡す
+    pub audio_tap: Mutex<Option<std::sync::mpsc::SyncSender<TapAudio>>>,
     /// 1フレームを何本の帯に分けて渡すか(0 = 分けない)。低遅延全画面が書く
     /// (assembler の `slices`)。帯は `slices_q` に積み、frame と同じく repaint で知らせる
     pub slices: AtomicU32,
@@ -1092,8 +1125,15 @@ pub fn spawn(
 }
 
 /// 受信スレッドで AUDIO パケットを再生バッファへ積む。
-fn push_audio(shared: &Shared, pkt: &[u8]) {
+fn push_audio(shared: &Shared, pkt: &[u8], at: Instant) {
     let Ok(Packet::Audio(a)) = proto::parse(pkt) else { return };
+    if let Some(tap) = shared.audio_tap.lock().unwrap().as_ref() {
+        if let Some(gain) = shared.mix.gain_of(a.source) {
+            // 録画が詰まっていれば捨てる(受信を待たせない)
+            let _ = tap.try_send(TapAudio {
+                source: a.source, rate: a.rate_hz, gain, samples: a.samples.to_vec(), at });
+        }
+    }
     let feed = shared.audio_feed.lock().unwrap();
     let Some(feed) = feed.as_ref() else { return };
     // ★**全系統を再生器へ渡す。** ボードは audio_enable_mask の既定 0b1111 で
@@ -1153,7 +1193,7 @@ fn rx_thread(
                 //   溜め(約80ms)が尽きる。パケット自体は組立側へも渡す
                 //   (seq は映像と共通なので、渡さないと lost に数えられる)。
                 if n >= 3 && buf[2] == proto::TYPE_AUDIO {
-                    push_audio(&stop, &buf[..n]);
+                    push_audio(&stop, &buf[..n], rx_t);
                 }
                 if let Err(e) = tx.try_send((buf, n, addr.ip(), rx_t, ifindex)) {
                     // キューが満杯 = 組立側が遅れている。捨てて受信を続ける。
@@ -2063,7 +2103,15 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if let Some(stamps) = frame.stamps.as_mut() {
                 stamps.published = Instant::now();
             }
-            let old = latest.replace(Arc::new(frame));
+            let frame = Arc::new(frame);
+            if let Some(tap) = shared.frame_tap.lock().unwrap().as_ref() {
+                let at = frame.stamps.as_ref().map_or_else(Instant::now, |s| s.first);
+                let fv = asm.mode.as_ref().map_or(0.0, |m| m.fv_exact());
+                if tap.tx.try_send(TapFrame { frame: frame.clone(), at, fv }).is_err() {
+                    tap.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            let old = latest.replace(frame);
             shared.frame_gen.fetch_add(1, Ordering::Release);
             drop(latest);
             let us = t_wait.elapsed().as_micros() as u64;
