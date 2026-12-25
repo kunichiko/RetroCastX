@@ -329,6 +329,17 @@ impl ApplicationHandler for App {
                         let attrs = Window::default_attributes()
                             .with_title("RetroCast X (fullscreen)")
                             .with_fullscreen(Some(Fullscreen::Borderless(monitor)));
+                        // ★**メニューバーとDockを完全に隠す。** winit の既定(自動で隠す)だと、
+                        //   全画面に入った後もメニューバーとウィンドウの枠が上に重なって
+                        //   しばらく残ることがある(17秒ほど残った例あり)。見た目だけでなく、
+                        //   その間 macOS は直接表示をやめて合成に戻すので遅れも増える
+                        //   (帯→画面 8〜10ms → 3.5ms、実測)。上端にカーソルを持って
+                        //   いってもメニューは出なくなる。抜けるのは ESC か ⌘F
+                        #[cfg(target_os = "macos")]
+                        let attrs = {
+                            use winit::platform::macos::WindowAttributesExtMacOS;
+                            attrs.with_borderless_game(true)
+                        };
                         match crate::appicon::winit_icon() {
                             Some(icon) => attrs.with_window_icon(Some(icon)),
                             None => attrs,
