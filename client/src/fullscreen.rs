@@ -96,6 +96,17 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
         }
     }
 
+    // 整数倍同期は vsync が前提。可変リフレッシュのモードが無ければ固定のまま続ける
+    // (同期はしないが、映りはする)
+    let vsync = vsync || params.sync_multiple;
+    if params.sync_multiple {
+        eprintln!("fullscreen: {} 倍同期(実験)", params.slices);
+        #[cfg(target_os = "macos")]
+        let _ = crate::vrr::enter(params.monitor_at);
+        #[cfg(not(target_os = "macos"))]
+        eprintln!("--sync-multiple: モードを切り替えるのは macOS だけ。先に可変リフレッシュにしておくこと");
+    }
+
     // 鳴らす系統と音量は receiver::spawn が AudioOpts から MixCtl へ入れる
     let event_loop = EventLoop::new().unwrap();
     let shared_at_exit = shared.clone();
@@ -147,6 +158,13 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
 pub struct FsGeom {
     /// 1フレームを何本の帯に分けて、届いたそばから出すか(0 = フレーム全体だけ)
     pub slices: u32,
+    /// 実験(`--sync-multiple N`): 帯が届くたびに vsync で1回だけ present し、
+    /// 可変リフレッシュのモニタを信号の `slices` 倍に同期させる。
+    ///
+    /// ★**タイマーは使わない。** 帯の届く時刻が信号そのものなので、位相は勝手に合う。
+    ///   同じ絵を出し直す present を混ぜると1フレームあたりの走査が増えてずれるので、
+    ///   フレーム全体が閉じただけのとき(帯で全部描いてある)は present しない
+    pub sync_multiple: bool,
     /// どのモニタに開くか。パネルから入ったときの Viewer の窓の中心
     /// (`--monitor-at`、単位は [`desktop_point`])。無ければメインモニタ
     pub monitor_at: Option<(i32, i32)>,
@@ -642,6 +660,95 @@ fn bright_at(rgba: &[u8], w: usize, y0: usize, row: usize) -> bool {
     })
 }
 
+/// 帯が届いてから、それを載せた present が画面に出るまでの計測。
+///
+/// present が捨てられたら、その帯は次に出た present で画面に出たとみなす。
+/// `RCX_PRESENT_CSV=パス` なら <パス>.band.csv に1本ずつ書く。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct BandMeter {
+    t_origin: Instant,
+    /// まだ画面に出ていない帯: (届いた時刻, 先頭行, 載せた present)
+    waiting: Vec<(Instant, usize, Option<u64>)>,
+    ms: Vec<f64>,
+    shown_at: Vec<Instant>,
+    dropped: u32,
+    csv: Option<std::io::BufWriter<std::fs::File>>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl BandMeter {
+    fn new(t_origin: Instant) -> Self {
+        use std::io::Write;
+        let mut csv = std::env::var("RCX_PRESENT_CSV").ok()
+            .and_then(|p| std::fs::File::create(format!("{p}.band.csv")).ok())
+            .map(std::io::BufWriter::new);
+        if let Some(w) = csv.as_mut() {
+            let _ = writeln!(w, "rx_ms,y0,present_id,presented_ms");
+        }
+        Self { t_origin, waiting: Vec::new(), ms: Vec::new(), shown_at: Vec::new(),
+               dropped: 0, csv }
+    }
+
+    fn arrived(&mut self, t: Instant, y0: usize) {
+        // 画面に出た時刻が取れない環境や、窓が隠れている間に溜め続けない
+        if self.waiting.len() >= 256 {
+            self.waiting.clear();
+        }
+        self.waiting.push((t, y0, None));
+    }
+
+    fn presented(&mut self, id: u64) {
+        for b in self.waiting.iter_mut().filter(|b| b.2.is_none()) {
+            b.2 = Some(id);
+        }
+    }
+
+    fn shown(&mut self, id: u64, at: Option<Instant>) {
+        let Some(at) = at else {
+            self.dropped += 1;
+            return;
+        };
+        self.shown_at.push(at);
+        let (ms, csv, t0) = (&mut self.ms, &mut self.csv, self.t_origin);
+        self.waiting.retain(|&(rx, y0, pid)| {
+            if !pid.is_some_and(|pid| pid <= id) {
+                return true;
+            }
+            ms.push(at.saturating_duration_since(rx).as_secs_f64() * 1000.0);
+            if let Some(w) = csv.as_mut() {
+                use std::io::Write;
+                let f = |x: Instant| x.saturating_duration_since(t0).as_secs_f64() * 1000.0;
+                let _ = writeln!(w, "{:.3},{y0},{id},{:.3}", f(rx), f(at));
+            }
+            false
+        });
+    }
+
+    /// 前回からの集計を1行で(帯が1本も出ていなければ None)
+    fn describe(&mut self) -> Option<String> {
+        if self.ms.is_empty() || self.shown_at.len() < 3 {
+            return None;
+        }
+        self.shown_at.sort();
+        let d: Vec<f64> = self.shown_at.windows(2)
+            .map(|w| w[1].duration_since(w[0]).as_secs_f64() * 1000.0).collect();
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let m = mean(&d);
+        let sd = mean(&d.iter().map(|x| (x - m) * (x - m)).collect::<Vec<_>>()).sqrt();
+        let line = format!(
+            "帯→画面 平均 {:.2}ms 最大 {:.2}ms | 表示 {:.1}回/秒 間隔 {m:.2}ms σ{sd:.2} 捨て {}",
+            mean(&self.ms), self.ms.iter().cloned().fold(0.0, f64::max), 1000.0 / m, self.dropped);
+        self.ms.clear();
+        self.shown_at.drain(..self.shown_at.len() - 1);
+        self.dropped = 0;
+        if let Some(w) = self.csv.as_mut() {
+            use std::io::Write;
+            let _ = w.flush(); // 全画面は exit で抜けるので、毎秒書き出しておく
+        }
+        Some(line)
+    }
+}
+
 fn render_thread(
     mut gpu: Gpu,
     shared: Arc<receiver::Shared>,
@@ -737,6 +844,11 @@ fn render_thread(
         let _ = writeln!(w, "src,rx_ms,written_ms,submit_ms,presented_ms");
     }
     let mut top_bright = false;
+    // 直近2フレームで帯を何本描いたか(整数倍同期で、フレーム全体を出し直すか決める)
+    let mut bands_of = [(0u16, 0u32); 2];
+    let mut last_present = Instant::now();
+    // 帯が届いてから画面に出るまでの計測
+    let mut bands = BandMeter::new(t_origin);
     // 明るくなったがまだ present していないもの: (帯/全体, 届いた, 書いた)
     let mut white_pending: Option<(&'static str, Option<Instant>, Instant)> = None;
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
@@ -767,6 +879,8 @@ fn render_thread(
             gpu.surface.configure(&gpu.device, &gpu.config);
         }
 
+        // まだ画面に出していない行をテクスチャに書いたか
+        let mut wrote = false;
         // 今回拾ったフレームの時刻(present したら計測に回す)
         let mut picked: Option<(crate::latency::FrameStamps, Instant)> = None;
         if fresh {
@@ -822,6 +936,9 @@ fn render_thread(
                     slice_at = None;
                 }
                 last_full = Some(frame.frame_idx);
+                // 帯が揃っていれば全部の行がもう出ている。欠けたとき・帯に分けない
+                // 信号(YC8)のときだけ、フレーム全体で出す
+                wrote |= !bands_of.iter().any(|&(f, n)| f == frame.frame_idx && n >= geom.slices);
                 if y0 < h {
                     write_rows(&gpu.queue, tex, w, y0,
                                &frame.rgba[(y0 * w * 4) as usize..]);
@@ -847,6 +964,12 @@ fn render_thread(
                 }
                 let end = sl.y0 + sl.rgba.len() / (sl.width * 4);
                 write_rows(&gpu.queue, tex, *tw, sl.y0 as u32, &sl.rgba);
+                wrote = true;
+                if bands_of[0].0 != sl.frame_idx {
+                    bands_of = [(sl.frame_idx, 0), bands_of[0]];
+                }
+                bands_of[0].1 += 1;
+                bands.arrived(sl.t, sl.y0);
                 if white_csv.is_some() && (sl.y0..end).contains(&(WHITE_ROW as usize)) {
                     let b = bright_at(&sl.rgba, sl.width, sl.y0, WHITE_ROW as usize);
                     if b && !top_bright {
@@ -881,6 +1004,9 @@ fn render_thread(
                 );
                 intervals.clear();
             }
+            if let Some(line) = bands.describe() {
+                eprintln!("{line}");
+            }
             let snap = meter.take();
             if snap.frames > 0 {
                 let frame_ms = shared.mode.lock().unwrap().as_ref()
@@ -899,6 +1025,7 @@ fn render_thread(
         #[cfg(target_os = "macos")]
         if let Some(p) = presenter.as_ref() {
             for (id, presented) in p.drain() {
+                bands.shown(id, presented);
                 if let (Some((src, rx, wr)), Some(w)) =
                     (white_inflight.remove(&id), white_csv.as_mut())
                 {
@@ -971,8 +1098,10 @@ fn render_thread(
         //   1フレームずつより遅くなった(平均 65 → 125ms、実測)。出さない間に
         //   届いた帯はテクスチャへ書くだけにしておけば、次のリフレッシュには
         //   その時点でいちばん新しい行まで入った1枚が渡る
+        //   整数倍同期では待たない。帯の間隔がモニタの最短間隔とほぼ同じかそれより
+        //   長く、溜まらない(溜まるほど大きい N は選ばない)
         #[cfg(target_os = "macos")]
-        if geom.slices > 0 && presenter.is_some()
+        if geom.slices > 0 && !geom.sync_multiple && presenter.is_some()
             && in_flight.values().any(|v| v.2.elapsed() < Duration::from_millis(50))
         {
             if picked.is_some() {
@@ -985,6 +1114,13 @@ fn render_thread(
             picked = carry_pick.take();
         }
         owed = false;
+        // 整数倍同期: 新しい行が無ければ出さない。信号が途切れたときや黒画面のために、
+        // 間が空いたら出し直す
+        if geom.sync_multiple && !wrote && last_present.elapsed() < Duration::from_millis(200) {
+            carry_pick = picked;
+            continue;
+        }
+        last_present = Instant::now();
 
         let Some((_, bind, _, _)) = texture.as_ref() else { continue };
 
@@ -1075,6 +1211,7 @@ fn render_thread(
         if let (Some(a), Some(p)) = (acquired.take(), presenter.as_mut()) {
             let id = p.present(a);
             in_flight.insert(id, (picked, t_acq_dur, Instant::now()));
+            bands.presented(id);
             if let Some(wp) = white_pending.take() {
                 white_inflight.insert(id, wp);
             }
@@ -1136,5 +1273,29 @@ mod monitor_tests {
         let mons = [((0, 0), (1920, 1080), 1.0), ((-2560, 0), (2560, 1440), 1.0)];
         assert_eq!(monitor_containing((-960, 540), &mons), Some(1));
         assert_eq!(monitor_containing((960, 540), &mons), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod band_meter_tests {
+    use super::*;
+
+    /// 捨てられた present に載っていた帯は、次に出た present の時刻で数える
+    #[test]
+    fn dropped_present_moves_band_to_next() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut b = BandMeter { t_origin: t0, waiting: Vec::new(), ms: Vec::new(),
+                                shown_at: Vec::new(), dropped: 0, csv: None };
+        b.arrived(at(0), 0);
+        b.presented(1);
+        b.arrived(at(4), 128);
+        b.presented(2);
+        b.arrived(at(8), 256); // まだ present していない
+        b.shown(1, None);
+        assert!(b.ms.is_empty());
+        b.shown(2, Some(at(10)));
+        assert_eq!(b.ms, vec![10.0, 6.0]);
+        assert_eq!((b.dropped, b.waiting.len()), (1, 1));
     }
 }

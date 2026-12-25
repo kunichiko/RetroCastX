@@ -85,6 +85,8 @@ mod modeswitch;
 mod meter;
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 mod touch;
+#[cfg(target_os = "macos")]
+mod vrr;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -147,6 +149,7 @@ fn main() -> eframe::Result {
     let mut no_vsync = false;
     let mut fullscreen_mode = false;
     let mut fullscreen_vsync = false;
+    let mut sync_multiple: Option<u32> = None;
     let mut return_window = false;
     let mut photo_lat_high = false;
     let mut monitor_at: Option<(i32, i32)> = None;
@@ -206,6 +209,17 @@ fn main() -> eframe::Result {
             // 全画面で present をモニタのリフレッシュに合わせる。画面の途中の継ぎ目
             // (ティアリング)が消える代わりに遅れる(60Hz で +約22ms、120Hz 以上なら小さい)
             "--vsync" => fullscreen_vsync = true,
+            // 実験: 全画面を信号の垂直周波数の N 倍で可変リフレッシュのモニタに同期させる
+            // (fullscreen.rs。X68000 の 55.45Hz × 4 = 221.8Hz)。元の引数として
+            // 引き継がれるので、ウィンドウ表示に付けて起動すれば ⌘F の全画面にも効く
+            "--sync-multiple" => {
+                sync_multiple = args.next().and_then(|v| v.parse().ok())
+                    .filter(|v| (1..=8).contains(v));
+                if sync_multiple.is_none() {
+                    eprintln!("--sync-multiple は 1〜8 の整数(例: 4)");
+                    std::process::exit(2);
+                }
+            }
             // 全画面を ESC で抜けたらウィンドウ表示で起動し直す(パネルから入ったとき)
             "--return-window" => return_window = true,
             // 表示遅延のセンサーが光ると High(パネルの設定を全画面へ渡す)
@@ -325,7 +339,11 @@ fn main() -> eframe::Result {
                             audio, dump_frame, dump_seq, cfg.dot_a_milli);
     }
     if fullscreen_mode {
-        let p = fullscreen::FsGeom { slices: cfg.fullscreen_slices, monitor_at };
+        let p = fullscreen::FsGeom {
+            slices: sync_multiple.unwrap_or(cfg.fullscreen_slices),
+            sync_multiple: sync_multiple.is_some(),
+            monitor_at,
+        };
         fullscreen::run(port, bind, subscribe_to, target_mac, decay, interlace_decay, audio, p,
                         fullscreen_vsync, return_window, photo_lat_high, cfg, slot_id); // 戻らない
     }
