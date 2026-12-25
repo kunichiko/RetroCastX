@@ -34,7 +34,9 @@ use crate::render;
 #[allow(clippy::too_many_arguments)]
 pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Option<[u8; 6]>, decay: f32,
            interlace_decay: f32,
-           audio: receiver::AudioOpts, params: FsGeom, vsync: bool,
+           audio: receiver::AudioOpts,
+           #[cfg_attr(not(target_os = "macos"), allow(unused_mut))] mut params: FsGeom,
+           vsync: bool,
            return_window: bool, photo_lat_high: bool,
            cfg: crate::settings::Settings, slot_id: u32) -> ! {
     // Metal の HUD(⌘I で出し入れ)。HUD は Metal を初期化するときに環境変数を見て
@@ -98,14 +100,26 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
 
     // 整数倍同期は vsync が前提。可変リフレッシュのモードが無ければ固定のまま続ける
     // (同期はしないが、映りはする)
-    let vsync = vsync || params.sync_multiple;
     if params.sync_multiple {
-        eprintln!("fullscreen: {} 倍同期(実験)", params.slices);
+        if params.auto_multiple {
+            eprintln!("fullscreen: 整数倍同期(実験、倍率は自動)");
+        } else {
+            eprintln!("fullscreen: {} 倍同期(実験)", params.slices);
+        }
         #[cfg(target_os = "macos")]
-        let _ = crate::vrr::enter(params.monitor_at);
+        match crate::vrr::enter(params.monitor_at) {
+            Some(r) => params.max_hz = Some(1.0 / r.min),
+            // パネルから選んだときは、ふだんの描き方(分割と vsync の設定)に戻す
+            None if params.auto_multiple => {
+                params.sync_multiple = false;
+                params.auto_multiple = false;
+            }
+            None => {}
+        }
         #[cfg(not(target_os = "macos"))]
-        eprintln!("--sync-multiple: モードを切り替えるのは macOS だけ。先に可変リフレッシュにしておくこと");
+        eprintln!("整数倍同期: モードを切り替えるのは macOS だけ。先に可変リフレッシュにしておくこと");
     }
+    let vsync = vsync || params.sync_multiple;
 
     // 鳴らす系統と音量は receiver::spawn が AudioOpts から MixCtl へ入れる
     let event_loop = EventLoop::new().unwrap();
@@ -152,6 +166,17 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
     std::process::exit(0);
 }
 
+/// 整数倍同期の倍率。垂直周波数の N 倍がモニタの上限に収まる、いちばん大きい N(1〜8)。
+///
+/// ★**上限から 2% 空ける。** ちょうど上限だと(60Hz × 4 = 240Hz)、帯が少しでも
+///   早く届いたときに次の走査まで待たされ、遅れが溜まっていく
+fn auto_multiple(vfreq: f64, max_hz: Option<f64>) -> u32 {
+    match max_hz {
+        Some(max) if vfreq > 1.0 => ((max / 1.02 / vfreq) as u32).clamp(1, 8),
+        _ => 1,
+    }
+}
+
 /// 全画面の表示だけの設定。幾何(管面・回転・フィルタ)と受信スレッドへの設定は
 /// Session が持つ(`Live` で描画スレッドへ渡す)
 #[derive(Clone)]
@@ -165,6 +190,12 @@ pub struct FsGeom {
     ///   同じ絵を出し直す present を混ぜると1フレームあたりの走査が増えてずれるので、
     ///   フレーム全体が閉じただけのとき(帯で全部描いてある)は present しない
     pub sync_multiple: bool,
+    /// 倍率を信号とモニタから選ぶ([`auto_multiple`])。モードが変わったら選び直す。
+    /// 同期できないモニタでは `slices` をふだんの分割数として使う
+    pub auto_multiple: bool,
+    /// モニタの上限のリフレッシュ [Hz]。macOS は切り替えた後の幅から、ほかは
+    /// 窓を開いたモニタから入れる
+    pub max_hz: Option<f64>,
     /// どのモニタに開くか。パネルから入ったときの Viewer の窓の中心
     /// (`--monitor-at`、単位は [`desktop_point`])。無ければメインモニタ
     pub monitor_at: Option<(i32, i32)>,
@@ -340,6 +371,8 @@ impl ApplicationHandler for App {
         if let Some(m) = &monitor {
             eprintln!("fullscreen: on monitor {:?}", m.name().unwrap_or_default());
         }
+        let monitor_hz = monitor.as_ref().and_then(|m| m.refresh_rate_millihertz())
+            .map(|mhz| mhz as f64 / 1000.0);
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -382,7 +415,10 @@ impl ApplicationHandler for App {
         let gpu = Gpu::new(window, self.vsync);
         let (shared, rx) = self.shared.take().unwrap();
         let size = self.size.clone();
-        let p = self.params.clone();
+        let mut p = self.params.clone();
+        if p.max_hz.is_none() {
+            p.max_hz = monitor_hz;
+        }
         let hud = self.hud.clone();
         let live = self.live.clone();
         std::thread::spawn(move || render_thread(gpu, shared, rx, size, p, live, hud));
@@ -787,7 +823,9 @@ fn render_thread(
     #[cfg(not(target_os = "macos"))]
     let _ = &hud;
     // 届いたラインから順に描く(帯)。受信側に分け方を伝える
-    shared.slices.store(geom.slices, Ordering::Relaxed);
+    // 倍率が自動のときは、信号の垂直周波数が分かるまで1本(フレーム全体)
+    let mut n_slices = if geom.auto_multiple { 1 } else { geom.slices };
+    shared.slices.store(n_slices, Ordering::Relaxed);
     // 帯を描いたフレームと、そのフレームで描き終えた行の末尾。
     // ★**フレーム全体は「次のフレームの先頭」が届いて初めて閉じるので、
     //   次のフレームの帯より後に来ることがある。** そのまま全部書くと、描いた
@@ -870,6 +908,18 @@ fn render_thread(
         let generation = shared.frame_gen.load(Ordering::Acquire);
         let fresh = generation != seen_gen;
 
+        if geom.auto_multiple {
+            let vfreq = shared.mode.lock().unwrap().as_ref()
+                .map_or(0.0, |m| m.vfreq_mhz_x1000 as f64 / 1000.0);
+            let n = auto_multiple(vfreq, geom.max_hz);
+            if n != n_slices {
+                eprintln!("整数倍同期: {vfreq:.2}Hz × {n}(モニタの上限 {:.1}Hz)",
+                          geom.max_hz.unwrap_or(0.0));
+                n_slices = n;
+                shared.slices.store(n_slices, Ordering::Relaxed);
+            }
+        }
+
         // リサイズ反映
         let packed = size.load(Ordering::Relaxed);
         let (sw, sh) = ((packed >> 32) as u32, packed as u32);
@@ -938,7 +988,7 @@ fn render_thread(
                 last_full = Some(frame.frame_idx);
                 // 帯が揃っていれば全部の行がもう出ている。欠けたとき・帯に分けない
                 // 信号(YC8)のときだけ、フレーム全体で出す
-                wrote |= !bands_of.iter().any(|&(f, n)| f == frame.frame_idx && n >= geom.slices);
+                wrote |= !bands_of.iter().any(|&(f, n)| f == frame.frame_idx && n >= n_slices);
                 if y0 < h {
                     write_rows(&gpu.queue, tex, w, y0,
                                &frame.rgba[(y0 * w * 4) as usize..]);
@@ -1101,7 +1151,7 @@ fn render_thread(
         //   整数倍同期では待たない。帯の間隔がモニタの最短間隔とほぼ同じかそれより
         //   長く、溜まらない(溜まるほど大きい N は選ばない)
         #[cfg(target_os = "macos")]
-        if geom.slices > 0 && !geom.sync_multiple && presenter.is_some()
+        if n_slices > 0 && !geom.sync_multiple && presenter.is_some()
             && in_flight.values().any(|v| v.2.elapsed() < Duration::from_millis(50))
         {
             if picked.is_some() {
@@ -1281,6 +1331,17 @@ mod band_meter_tests {
     use super::*;
 
     /// 捨てられた present に載っていた帯は、次に出た present の時刻で数える
+    #[test]
+    fn auto_multiple_stays_under_monitor_limit() {
+        assert_eq!(auto_multiple(55.46, Some(240.0)), 4); // X68000 31kHz
+        assert_eq!(auto_multiple(61.46, Some(240.0)), 3); // X68000 15kHz。4倍は 246Hz
+        assert_eq!(auto_multiple(60.0, Some(240.0)), 3); // 4倍はちょうど上限
+        assert_eq!(auto_multiple(55.46, Some(120.0)), 2); // ProMotion
+        assert_eq!(auto_multiple(61.46, Some(60.0)), 1); // 足りなくても1は出す
+        assert_eq!(auto_multiple(0.0, Some(240.0)), 1); // 信号がまだ分からない
+        assert_eq!(auto_multiple(55.46, None), 1);
+    }
+
     #[test]
     fn dropped_present_moves_band_to_next() {
         let t0 = Instant::now();

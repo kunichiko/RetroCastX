@@ -121,6 +121,55 @@ unsafe fn switch_to(id: u32, mode: CfRef) -> bool {
     }
 }
 
+/// 重複する解像度のものも含めた、すべてのモード(CFArray。呼び出し側が CFRelease する)
+unsafe fn all_modes(id: u32) -> CfRef {
+    unsafe {
+        let (keys, vals) = ([kCGDisplayShowDuplicateLowResolutionModes], [kCFBooleanTrue]);
+        let opt = CFDictionaryCreate(std::ptr::null(), keys.as_ptr(), vals.as_ptr(), 1,
+                                     &raw const kCFTypeDictionaryKeyCallBacks,
+                                     &raw const kCFTypeDictionaryValueCallBacks);
+        let all = CGDisplayCopyAllDisplayModes(id, opt);
+        CFRelease(opt);
+        all
+    }
+}
+
+/// `m` が `cur` と同じ大きさ・同じ上限レートの、別のモードか
+unsafe fn is_twin(m: CfRef, cur: CfRef) -> bool {
+    unsafe {
+        let shape = |m: CfRef| (CGDisplayModeGetWidth(m), CGDisplayModeGetHeight(m),
+                                CGDisplayModeGetPixelWidth(m), CGDisplayModeGetPixelHeight(m),
+                                CGDisplayModeGetRefreshRate(m).round() as i64);
+        shape(m) == shape(cur)
+            && CGDisplayModeGetIODisplayModeID(m) != CGDisplayModeGetIODisplayModeID(cur)
+    }
+}
+
+/// 可変リフレッシュにできそうか(切り替えはしない。パネルの表示用)。
+/// 切り替えずに言えるのは「候補のモードがある」までなので、[`enter`] が None を
+/// 返すことはありうる
+pub fn available(monitor_at: Option<(i32, i32)>) -> bool {
+    let id = display_at(monitor_at);
+    if range_of(id).is_some_and(|r| r.is_variable()) {
+        return true;
+    }
+    unsafe {
+        let cur = CGDisplayCopyDisplayMode(id);
+        if cur.is_null() {
+            return false;
+        }
+        let all = all_modes(id);
+        let mut found = false;
+        if !all.is_null() {
+            found = (0..CFArrayGetCount(all))
+                .any(|i| is_twin(CFArrayGetValueAtIndex(all, i), cur));
+            CFRelease(all);
+        }
+        CFRelease(cur);
+        found
+    }
+}
+
 /// 可変リフレッシュのモードにする。既に可変ならそのまま。戻り値は切り替え後の幅
 /// (可変にできなければ None で、元のモードのまま)。
 ///
@@ -137,24 +186,13 @@ pub fn enter(monitor_at: Option<(i32, i32)>) -> Option<Range> {
         if cur.is_null() {
             return None;
         }
-        let shape = |m: CfRef| (CGDisplayModeGetWidth(m), CGDisplayModeGetHeight(m),
-                                CGDisplayModeGetPixelWidth(m), CGDisplayModeGetPixelHeight(m),
-                                CGDisplayModeGetRefreshRate(m).round() as i64);
-        let (keys, vals) = ([kCGDisplayShowDuplicateLowResolutionModes], [kCFBooleanTrue]);
-        let opt = CFDictionaryCreate(std::ptr::null(), keys.as_ptr(), vals.as_ptr(), 1,
-                                     &raw const kCFTypeDictionaryKeyCallBacks,
-                                     &raw const kCFTypeDictionaryValueCallBacks);
-        let all = CGDisplayCopyAllDisplayModes(id, opt);
-        CFRelease(opt);
+        let all = all_modes(id);
         let mut found = None;
         let mut switched = false;
         if !all.is_null() {
             for i in 0..CFArrayGetCount(all) {
                 let m = CFArrayGetValueAtIndex(all, i);
-                if shape(m) != shape(cur)
-                    || CGDisplayModeGetIODisplayModeID(m) == CGDisplayModeGetIODisplayModeID(cur)
-                    || !switch_to(id, m)
-                {
+                if !is_twin(m, cur) || !switch_to(id, m) {
                     continue;
                 }
                 switched = true;

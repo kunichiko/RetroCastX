@@ -352,6 +352,9 @@ pub struct Settings {
     /// 低遅延全画面で、1フレームを何本の帯に分けて届いたそばから出すか(0 = 分けない)。
     /// 既定は `DEFAULT_FULLSCREEN_SLICES`
     pub fullscreen_slices: u32,
+    /// 低遅延全画面を、信号の整数倍で可変リフレッシュのモニタに同期させるか(実験)。
+    /// 倍率は自動。使えないモニタでは `fullscreen_slices` と `fullscreen_vsync` に従う
+    pub fullscreen_vrr: bool,
     /// ボードのLEDを Viewer から設定するか。false ならボードの既定に任せる
     pub led_control: bool,
     /// ボードのLEDの設定。**ボードには残らない**(電源で既定に戻る)ので、
@@ -498,6 +501,7 @@ mod audio_route_tests {
         s.audio_routes.insert(Port::Rgb15, 1 << 2);
         s.audio_gains = [1.0, 0.8, 1.2, 0.5];
         s.audio_mask = 0b0100;
+        s.fullscreen_vrr = true;
         let dir = std::env::temp_dir().join(format!("rcx-audio-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("viewer.conf");
@@ -507,6 +511,9 @@ mod audio_route_tests {
         assert_eq!(r.audio_routes, s.audio_routes);
         assert_eq!(r.audio_gains, s.audio_gains);
         assert_eq!(r.audio_mask, 0b0100);
+        assert!(r.fullscreen_vrr);
+        // 前の版の設定には項目が無い。勝手にオンにしない
+        assert!(!Settings::parse("fullscreen_slices = 8\n").fullscreen_vrr);
     }
 }
 
@@ -571,6 +578,7 @@ impl Default for Settings {
             show_advanced: false,
             fullscreen_vsync: false,
             fullscreen_slices: DEFAULT_FULLSCREEN_SLICES,
+            fullscreen_vrr: false,
             led_control: true,
             leds: Default::default(),
             filter: 2,
@@ -961,6 +969,7 @@ impl Settings {
                     }
                 }
                 "fullscreen_vsync" => s.fullscreen_vsync = v == "true",
+                "fullscreen_vrr" => s.fullscreen_vrr = v == "true",
                 "fullscreen_slices" => {
                     s.fullscreen_slices = v.parse().unwrap_or(DEFAULT_FULLSCREEN_SLICES).min(32)
                 }
@@ -1218,6 +1227,7 @@ impl Settings {
              show_advanced = {}\n\
              fullscreen_vsync = {}\n\
              fullscreen_slices = {}\n\
+             fullscreen_vrr = {}\n\
              led_control = {}\n\
              leds = {}\n\
              led_idle = {}\n",
@@ -1273,6 +1283,7 @@ impl Settings {
             self.show_advanced,
             self.fullscreen_vsync,
             self.fullscreen_slices,
+            self.fullscreen_vrr,
             self.led_control,
             self.leds.format(),
             self.leds.idle.key(),
