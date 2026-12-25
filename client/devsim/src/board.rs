@@ -121,7 +121,7 @@ impl Board {
                 | proto::CAP_FRAME_CLOCKS | proto::CAP_DRGB,
             regs: HashMap::new(),
             inputs: [None, None, None, None],
-            picture: Options { pattern: crate::pattern::Pattern::Composite, moving: true, caption: String::new() },
+            picture: Options { pattern: crate::pattern::Pattern::Composite, moving: true, caption: String::new(), counter: false },
             pic_gen: 1,
             noise: 0,
             loss_pct: 0.0,

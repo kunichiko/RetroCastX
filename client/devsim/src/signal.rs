@@ -276,7 +276,7 @@ mod tests {
 
     fn stripes(s: &Source) -> Picture {
         let (w, h) = s.timing.picture_size();
-        let o = Options { pattern: Pattern::DotStripes, moving: false, caption: String::new() };
+        let o = Options { pattern: Pattern::DotStripes, moving: false, caption: String::new(), counter: false };
         pattern::render(w, h, s.color_bits, s.palette, &o, 0)
     }
 
@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn blanking_is_black_and_active_is_where_timing_says() {
         let s = src("x68000", 0);
-        let o = Options { pattern: Pattern::White, moving: false, caption: String::new() };
+        let o = Options { pattern: Pattern::White, moving: false, caption: String::new(), counter: false };
         let (w, h) = s.timing.picture_size();
         let pic = pattern::render(w, h, 5, None, &o, 0);
         let mut out = vec![[0u8; 3]; 1104];
@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn composite_levels() {
         let s = src("composite", 0);
-        let o = Options { pattern: Pattern::Black, moving: false, caption: String::new() };
+        let o = Options { pattern: Pattern::Black, moving: false, caption: String::new(), counter: false };
         let (w, h) = s.timing.picture_size();
         let pic = pattern::render(w, h, 8, None, &o, 0);
         let mut out = vec![[0u8; 3]; 1820];

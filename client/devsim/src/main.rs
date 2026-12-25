@@ -42,6 +42,7 @@ struct Args {
     cycle_modes: Vec<usize>,
     name: Option<String>,
     mac: Option<[u8; 6]>,
+    counter: bool,
 }
 
 fn parse_port(s: &str) -> Option<Port> {
@@ -55,13 +56,15 @@ fn parse_port(s: &str) -> Option<Port> {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { port: protocol::DEFAULT_PORT, headless: false, inputs: Vec::new(), cycle: None, cycle_modes: Vec::new(), name: None, mac: None };
+    let mut a = Args { port: protocol::DEFAULT_PORT, headless: false, inputs: Vec::new(), cycle: None, cycle_modes: Vec::new(), name: None, mac: None, counter: false };
     let mut it = std::env::args().skip(1);
     while let Some(s) = it.next() {
         let mut val = || it.next().ok_or(format!("{s} に値がありません"));
         match s.as_str() {
             "--port" => a.port = val()?.parse().map_err(|e| format!("--port: {e}"))?,
             "--headless" => a.headless = true,
+            // フレームの番号を絵に入れる(録画の重複・抜けを tools/count_frames.py で数える)
+            "--counter" => a.counter = true,
             "--name" => a.name = Some(val()?),
             // 複数のダミーを同じ LAN に置くときは MAC を変える(Viewer は MAC でボードを区別する)
             "--mac" => {
@@ -98,7 +101,7 @@ fn parse_args() -> Result<Args, String> {
                 std::process::exit(0);
             }
             "-h" | "--help" => {
-                println!("使い方: retrocastx-devsim [--headless] [--input 端子=機種[:番号]]... [--cycle 秒 [--cycle-modes 0,1]] [--port N] [--name 名前] [--mac AA:BB:..] [--list]");
+                println!("使い方: retrocastx-devsim [--headless] [--input 端子=機種[:番号]]... [--cycle 秒 [--cycle-modes 0,1]] [--port N] [--name 名前] [--mac AA:BB:..] [--counter] [--list]");
                 std::process::exit(0);
             }
             _ => return Err(format!("知らない引数: {s}")),
@@ -134,6 +137,7 @@ fn main() {
         b.set_name("devsim");
     }
     b.picture.caption = "on".into();
+    b.picture.counter = args.counter;
     if let Some(mac) = args.mac {
         b.mac = mac;
     }

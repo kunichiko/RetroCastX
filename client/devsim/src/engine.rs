@@ -154,6 +154,8 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
     let mut mode_at = Instant::now();
     let mut mode_sent: Option<(u32, u32)> = None;
     let mut audio_at = Instant::now();
+    // `--counter` のときに鳴らす合図の始まり
+    let mut beep: Option<Instant> = None;
     let tunes = AUDIO_SOURCES.map(|s| spawn_tune(s.2));
     let mut buf = vec![0u8; 2048];
     let mut out_pkts: Vec<Vec<u8>> = Vec::new();
@@ -283,6 +285,11 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
                     gen_time += started.elapsed();
                     sent_time += Duration::from_secs_f64(period.lines as f64 * period.line_s);
                     update_preview(&sh, &period, &cfg);
+                    // 1つ前のフレームで決めておく。この処理は送り残しがあると遅れるので、
+                    // 当のフレームで決めると合図の頭が欠けることがある
+                    if opt.counter && anim % BEEP_EVERY == BEEP_EVERY - 1 {
+                        beep = Some(t0 + Duration::from_secs_f64(period.lines as f64 * period.line_s * 1.5));
+                    }
                     cur = Some(Current { period, t0, next: 0, cfg });
                 }
                 None => {
@@ -337,17 +344,23 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
             if !subscribed {
                 continue;
             }
-            let (mask, tone, ports) = {
+            let (mask, tone, ports, counter) = {
                 let b = sh.board.lock().unwrap();
                 let ports: Vec<bool> = AUDIO_SOURCES.iter().map(|s| b.input(s.1).is_some()).collect();
-                (b.reg(0x0001), b.tone, ports)
+                (b.reg(0x0001), b.tone, ports, b.picture.counter)
             };
             for (i, &(src, _, _)) in AUDIO_SOURCES.iter().enumerate() {
                 if mask & (1 << src) == 0 {
                     continue;
                 }
                 // 鳴らさない間は取り出さない(曲はそこで待ち、戻したとき続きから鳴る)
-                let pcm = if tone && ports[i] { tunes[i].try_recv().ok() } else { None };
+                let pcm = if !(tone && ports[i]) {
+                    None
+                } else if counter {
+                    Some(beep_pcm(audio_at - Duration::from_millis(10), beep))
+                } else {
+                    tunes[i].try_recv().ok()
+                };
                 let p = audio_packet(src, frame, &mut seq, pcm.as_ref());
                 send(&sock, &sh, &p, dest.unwrap(), &mut st_pkts, &mut st_bytes);
             }
@@ -547,6 +560,28 @@ fn update_preview(sh: &Shared, period: &Period, cfg: &CapCfg) {
 
 /// 音声1パケットぶんの PCM(左右交互)
 type Pcm = [i16; AUDIO_N * 2];
+
+/// `--counter` のとき、番号がこの倍数のフレームに合わせて合図の音を出す
+const BEEP_EVERY: u64 = 64;
+
+/// 合図の音(1kHz、30ms)。`at` から 5ms ぶん。録画の音ずれを測るためのもので、
+/// 始まりは番号が `BEEP_EVERY` の倍数のフレームを画面の半分まで送った瞬間
+/// (tools/count_frames.py が、絵の番号と突き合わせる)
+fn beep_pcm(at: Instant, beep: Option<Instant>) -> Pcm {
+    let mut pcm = [0i16; AUDIO_N * 2];
+    let Some(b) = beep else { return pcm };
+    let from = match at.checked_duration_since(b) {
+        Some(d) => d.as_secs_f64(),
+        None => -b.duration_since(at).as_secs_f64(),
+    };
+    for (i, lr) in pcm.chunks_exact_mut(2).enumerate() {
+        let t = from + i as f64 / AUDIO_RATE as f64;
+        if (0.0..0.03).contains(&t) {
+            lr.fill(((t * 1000.0 * std::f64::consts::TAU).cos() * 16000.0) as i16);
+        }
+    }
+    pcm
+}
 
 /// 曲を先に作っておくスレッドを立てる。
 /// ★**送出スレッドで計算しない。** 映像のラインを送る合間が短く、曲の計算を挟むと

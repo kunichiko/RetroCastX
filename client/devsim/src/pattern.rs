@@ -94,6 +94,8 @@ pub struct Options {
     pub moving: bool,
     /// 左上に機種とモードの名前を書く
     pub caption: String,
+    /// フレームの番号を白黒の升で描く(録画の重複・抜けを数える。`counter`)
+    pub counter: bool,
 }
 
 const BARS: [[u8; 3]; 8] = [
@@ -194,6 +196,9 @@ fn overlay(p: &mut Picture, w: u32, h: u32, to_machine: impl Fn([u8; 3]) -> [u8;
         let y0 = tri(frame * 2, span_y);
         p.fill(x0, y0, x0 + s, y0 + s, to_machine([255, 128, 0]));
     }
+    if opt.counter {
+        counter(p, frame as u16);
+    }
     if !opt.caption.is_empty() {
         // ★**暗い下地の帯に白で書く。** 下の柄(白いカラーバーなど)にそのまま白で
         //   書くと読めない。帯は黒ではなく濃紺にして、絵の黒い部分とも区別できるようにする
@@ -203,6 +208,24 @@ fn overlay(p: &mut Picture, w: u32, h: u32, to_machine: impl Fn([u8; 3]) -> [u8;
         let bw = (n * 6 * scale).min(w.saturating_sub(x0 + 6 * scale));
         p.fill(x0 - pad, y0 - pad, x0 + bw + pad, y0 + 7 * scale + pad, to_machine([16, 24, 64]));
         text(p, x0, y0, &opt.caption, scale, to_machine([255, 255, 255]));
+    }
+}
+
+/// 番号を16個の升(左が上位、白=1)で描く。両端は必ず白なので、読む側は明るい列の
+/// 両端から升の位置を割り出せる(拡大や切り出しに依らない)。下の段は白黒を逆にして
+/// あり、上の段と合わなければ1枚の中に2つのフレームが混ざっている。
+fn counter(p: &mut Picture, n: u16) {
+    let (w, h) = (p.w, p.h);
+    let y = |k: u32| h * k / 20;
+    p.fill(0, y(7), w, y(13), [0; 3]);
+    let (x0, cell) = (w / 10, w * 8 / 10 / 18);
+    for (row, inv) in [(8, 0u16), (10, 0xffff)] {
+        let bits = n ^ inv;
+        for i in 0..18 {
+            if i == 0 || i == 17 || bits >> (16 - i) & 1 == 1 {
+                p.fill(x0 + i * cell, y(row), x0 + (i + 1) * cell, y(row + 2), [255; 3]);
+            }
+        }
     }
 }
 
@@ -388,7 +411,7 @@ mod tests {
     /// デジタルRGB の機種のカラーバーは、色の表の色をすべて含む
     #[test]
     fn digital_bars_cover_palette() {
-        let o = Options { pattern: Pattern::ColorBars, moving: false, caption: String::new() };
+        let o = Options { pattern: Pattern::ColorBars, moving: false, caption: String::new(), counter: false };
         for pal in Palette16::ALL {
             let p = render(640, 200, 8, Some(pal), &o, 0);
             let mut set: Vec<[u8; 3]> = p.rgb.clone();
@@ -401,7 +424,7 @@ mod tests {
     #[test]
     fn every_pattern_renders_at_odd_sizes() {
         for pat in Pattern::ALL {
-            let o = Options { pattern: pat, moving: true, caption: "X68000 768x512".into() };
+            let o = Options { pattern: pat, moving: true, caption: "X68000 768x512".into(), counter: false };
             for (w, h) in [(1, 1), (7, 3), (256, 192), (1490, 240)] {
                 let p = render(w, h, 5, None, &o, 123);
                 assert_eq!(p.rgb.len(), (w * h) as usize);
@@ -413,7 +436,7 @@ mod tests {
     #[test]
     fn painter_reuses_background_without_trace() {
         let mut keep = Painter::default();
-        let o = |pattern, moving| Options { pattern, moving, caption: "ABC".into() };
+        let o = |pattern, moving| Options { pattern, moving, caption: "ABC".into(), counter: false };
         for (w, h, opt, frame) in [
             (768, 512, o(Pattern::Composite, true), 1), (768, 512, o(Pattern::Composite, true), 60),
             (768, 512, o(Pattern::Composite, false), 61), (768, 512, o(Pattern::Grid, true), 62),
