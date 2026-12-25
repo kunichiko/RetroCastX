@@ -140,7 +140,8 @@ def main(path):
         runs.append(cur)
     for r in runs:
         if len(r) > 30:
-            n = (r[-1][0] - r[0][0]) & 0xFFFF
+            # 番号は 16bit(55Hz なら約20分で1周)なので、1コマずつ足す
+            n = sum((b[0] - a[0]) & 0xFFFF for a, b in zip(r, r[1:]))
             print(f"  {r[0][1]:7.3f}〜{r[-1][1]:7.3f} 秒: {len(r)} コマ  {n / (r[-1][1] - r[0][1]):.4f} Hz")
     if step:
         print(f"コマの間隔 中央値 {statistics.median(step):.3f}  最小 {min(step):.3f}  最大 {max(step):.3f} ms")
