@@ -176,7 +176,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <div class="hero-text">
     <p class="eyebrow">User Manual</p>
     <h1>RetroCast <span class="x">X</span><small>ユーザーマニュアル</small></h1>
-    <p class="meta">Viewer 1.2.5 / ゲートウェア v1.16.0 / 基板 v1.0<br>最終更新 2026-12-25</p>
+    <p class="meta">Viewer 1.3.0 / ゲートウェア v1.16.0 / 基板 v1.0<br>最終更新 2026-12-25</p>
   </div>
 </header>
 
@@ -201,7 +201,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <h3 id="features">できること</h3>
 <ul>
-  <li>元の機種のリフレッシュレートのまま表示することを目指しています。Mac の低遅延全画面では、Viewer が X68000 の 55.46Hz の間隔で表示を要求していることまでは確かめました。ディスプレイが実際にその周期で表示しているかは、まだ確かめていません。Windows も未確認です。</li>
+  <li>元の機種のリフレッシュレートのまま表示することを目指しています。Mac では、可変リフレッシュ(FreeSync)対応の 240Hz の外部モニタで、X68000 の 55.46Hz にそろえて表示できることを確かめました(<a href="#fullscreen-vrr">実験的な設定</a>が必要です)。Mac の内蔵ディスプレイではそろいません。Windows と Linux は未確認です。</li>
   <li>画面モードが変わるとボードから Viewer に通知されるので、ゲーム中に解像度が切り替わっても表示が追従するようになっています。</li>
   <li>本体はフレームバッファを持たず、1ライン単位で送信するので、変換器でよくある1フレーム分の遅延がありません。映像と一緒に音声も送れます。</li>
 </ul>
@@ -299,7 +299,15 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p>ボードがしばらく見つからないと、Viewer がファイアウォールの設定を調べ、許可されていなければ「ファイアウォールで許可する」ボタンを出します。押すと管理者の確認(UAC)が出て、プライベートとパブリックの両方のネットワークで許可します。Windows 自身の許可の確認ダイアログは出ないので、このボタンを使ってください。</p>
 
 <h3 id="install-linux">Linux</h3>
-<p>Linux 向けの配布物はまだありません。ソースからビルドする方法は <a href="https://github.com/kunichiko/RetroCastX/blob/main/client/README.md">client/README.md</a> にあります。</p>
+<p>Viewer 1.3.0 から配布しています。x86-64 版(<code>RetroCastX_linux-x86_64-&lt;バージョン&gt;.tar.gz</code>)と ARM64 版(<code>RetroCastX_linux-aarch64-&lt;バージョン&gt;.tar.gz</code>)があります。どちらか分からないときは、<code>uname -m</code> で確かめてください。展開して、中の <code>RetroCastX</code> を実行します。インストールは要りません。</p>
+<p>次のものが必要です。</p>
+<ul>
+  <li>glibc 2.35 以降の Linux(Ubuntu 22.04 以降に相当)</li>
+  <li>ALSA(libasound2)と、Wayland または X11</li>
+  <li>OpenGL か Vulkan に対応した GPU ドライバ</li>
+  <li>日本語フォント(fonts-noto-cjk など)。無いと文字が□になります</li>
+</ul>
+<div class="note">Linux 版では、録画とキー転送は使えません。スリープの抑止も未対応なので、見ている間に画面が消えるときは OS の設定を変えてください。低遅延全画面の遅延は、まだ測っていません。</div>
 
 <!-- ============================================================ -->
 <h2 id="quickstart">つないで映す</h2>
@@ -487,6 +495,8 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <ul>
   <li>Viewer のウィンドウが1つだけのときに使えます(入るときにウィンドウを全部閉じて起動し直すため)。</li>
   <li>パネルは出ません。<kbd>S</kbd>(スキャン)、<kbd>F</kbd>(大きさを合わせる)、<kbd>⌘</kbd>+<kbd>L</kbd>(遅延の計測)は使えます。</li>
+  <li>macOS では、カーソルを画面の上端に持っていってもメニューバーは出ません(Viewer 1.3.0 以降)。</li>
+  <li>通知などが全画面の上に重なっている間は、遅延が増えることがあります。気になるときは、集中モードなどで通知を止めてください。</li>
   <li>macOS の通常の全画面表示(緑のボタン)は OS の画面合成を経由するため、遅延が大きくなります。遅延を減らしたいときは低遅延全画面を使ってください。</li>
 </ul>
 <p>「出力・連携」の設定で、描き方を変えられます。</p>
@@ -494,10 +504,24 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li><b>描き方</b>: 1フレームずつ、または 2 / 4 / 8 / 16 分割。分割すると、受信した部分から順に描画するので遅延が減ります。</li>
   <li><b>vsync</b>: ディスプレイの更新に合わせて描画するので、ティアリング(画面の上下で映像がずれて見える現象)が出なくなります。そのかわり 60Hz のディスプレイで遅延が約 22ms 増えます。</li>
 </ul>
-<p class="todo">VRR モニタでの見え方は、実機で確かめてから書く。</p>
+<h4 id="fullscreen-vrr">可変リフレッシュに同期(実験)</h4>
+<p>FreeSync などの可変リフレッシュに対応した外部モニタを、映像の垂直周波数の整数倍で動かします(Viewer 1.3.0 以降)。X68000 の 55.46Hz を上限 240Hz のモニタに出すときは、4倍の約 222Hz になります。倍率は自動で選び、画面モードが変わったら選び直します。</p>
+<ol>
+  <li>モニタ側の設定で、Adaptive-Sync や FreeSync をオンにします。</li>
+  <li>Viewer のウィンドウを、そのモニタに移します。</li>
+  <li>「出力・連携」の「可変リフレッシュに同期(実験)」をオンにして、低遅延全画面に入ります。</li>
+</ol>
+<ul>
+  <li><b>良くなること</b>: 表示の間隔と遅延がほぼ一定になり、ティアリングも出にくくなります。</li>
+  <li><b>遅延</b>: 平均の遅延は、8 分割・vsync なしのほうが小さくなります。240Hz のモニタで測ったときの差は、画面の位置によって 0.7〜3.8ms でした。遅延を最小にしたいときは、オフのまま使ってください。</li>
+  <li><b>Mac の内蔵ディスプレイ</b>: 任意の周波数にはそろわないので、選べません。</li>
+  <li><b>macOS</b>: 低遅延全画面の間だけ、モニタを可変リフレッシュに切り替えます。抜けると元に戻ります。</li>
+  <li><b>Windows / Linux</b>: 先に OS の設定でも可変リフレッシュを有効にしてください。動作はまだ確かめていません。</li>
+</ul>
+<p>オンの間は、「描き方」と「vsync」は選べません。</p>
 
 <h3 id="viewer-record">録画(macOS / Windows)</h3>
-<p>映像と音声を動画ファイルに録画できます(Viewer 1.2.5 より後の版)。元の信号のコマを、元の間隔のまま記録します。55.46Hz の信号なら 55.46Hz の動画になり、60Hz に合わせるためにコマを重ねたり間引いたりしません。</p>
+<p>映像と音声を動画ファイルに録画できます(Viewer 1.3.0 以降)。元の信号のコマを、元の間隔のまま記録します。55.46Hz の信号なら 55.46Hz の動画になり、60Hz に合わせるためにコマを重ねたり間引いたりしません。</p>
 <ol>
   <li>「出力・連携」の「録画」で、動画の大きさを選びます。最初は 1440×1080 です。縦画面は「4:3 縦長」から選びます。</li>
   <li>「● 録画を開始」を押します。始めの約1秒は記録されません。</li>
