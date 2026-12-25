@@ -176,7 +176,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <div class="hero-text">
     <p class="eyebrow">User Manual</p>
     <h1>RetroCast <span class="x">X</span><small>ユーザーマニュアル</small></h1>
-    <p class="meta">Viewer 1.2.5 / ゲートウェア v1.16.0 / 基板 v1.0<br>最終更新 2026-12-24</p>
+    <p class="meta">Viewer 1.2.5 / ゲートウェア v1.16.0 / 基板 v1.0<br>最終更新 2026-12-25</p>
   </div>
 </header>
 
@@ -212,7 +212,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li><b>入力3</b>: RGB15ピン(X68000、PC-98、VGA 互換機など)</li>
   <li><b>入力4</b>: デジタルRGB(自作ケーブルでつなぐ)</li>
 </ul>
-<p>このほか、OBS などの配信ソフトに取り込むためのウィンドウを開いたり(<a href="#viewer-obs">配信</a>)、何台もの RetroCast X を LAN につないで切り替えたり(<a href="#viewer-multi">複数のボードを使う</a>)できます。</p>
+<p>このほか、映像と音声を動画に録画したり(<a href="#viewer-record">録画</a>)、OBS などの配信ソフトに取り込むためのウィンドウを開いたり(<a href="#viewer-obs">配信</a>)、何台もの RetroCast X を LAN につないで切り替えたり(<a href="#viewer-multi">複数のボードを使う</a>)できます。</p>
 
 <h3 id="whats-in-box">同梱物と用意するもの</h3>
 <p>同梱物は次のとおりです。</p>
@@ -451,7 +451,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td>音声</td><td>入力ごとに再生する音声、音量、出力先(<a href="#audio">音声</a>)</td></tr>
   <tr><td>通信</td><td>伝送形式・間引きなど、通信量の調整</td></tr>
   <tr><td>ボード</td><td>接続の状態、ボードの名前と IP(個体設定)、LED の設定</td></tr>
-  <tr><td>出力・連携</td><td>ウィンドウの操作、低遅延全画面、配信(OBS 用)、MimicX へのキー転送(macOS)</td></tr>
+  <tr><td>出力・連携</td><td>ウィンドウの操作、低遅延全画面、<a href="#viewer-record">録画</a>(macOS / Windows)、配信(OBS 用)、MimicX へのキー転送(macOS)</td></tr>
   <tr><td>同期の調整(上級)</td><td>映らない・ずれるときの調整。ドットクロック、位相、フルスキャン</td></tr>
   <tr><td>診断</td><td>解像度・周波数などの数値、受信の統計、タイミングチャート、表示遅延の計測</td></tr>
 </table></div>
@@ -496,6 +496,32 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 </ul>
 <p class="todo">VRR モニタでの見え方は、実機で確かめてから書く。</p>
 
+<h3 id="viewer-record">録画(macOS / Windows)</h3>
+<p>映像と音声を動画ファイルに録画できます(Viewer 1.2.5 より後の版)。元の信号のコマを、元の間隔のまま記録します。55.46Hz の信号なら 55.46Hz の動画になり、60Hz に合わせるためにコマを重ねたり間引いたりしません。</p>
+<ol>
+  <li>「出力・連携」の「録画」で、動画の大きさを選びます。最初は 1440×1080 です。縦画面は「4:3 縦長」から選びます。</li>
+  <li>「● 録画を開始」を押します。始めの約1秒は記録されません。</li>
+  <li>「停止」を押すと終わります。録画中は、パネルのどのページにも録画時間と「停止」が出ます。パネルを隠していても、ウィンドウのタイトルに「● 録画中」と出ます。</li>
+</ol>
+<figure class="shot-page"><img src="img/page-output.jpg" alt="録画中の「出力・連携」ページ。上に録画時間と「停止」が出ている" loading="lazy"><figcaption>「出力・連携」ページ(録画中)。録画していないときは、「録画中」のボタンが「● 録画を開始」になります</figcaption></figure>
+<div class="table-wrap"><table>
+  <thead><tr><th></th><th>macOS</th><th>Windows</th></tr></thead>
+  <tr><td>最初の保存先</td><td>ホームの <code>Movies/RetroCastX</code></td><td>「ビデオ」フォルダの中の <code>RetroCastX</code></td></tr>
+  <tr><td>形式</td><td>HEVC の <code>.mov</code></td><td>H.264 の <code>.mp4</code></td></tr>
+</table></div>
+<p>保存先は「変更…」で変えられ、「開く」でフォルダを開けます。ファイル名には、録画を始めた日時が付きます。</p>
+<ul>
+  <li><b>写るもの</b>: 管面の映像だけです。パネルと筐体の枠は写りません。</li>
+  <li><b>音声</b>: 「音声」で再生するように選んでいる音声が入ります。全体の音量とミュートは録画に影響しないので、ミュートしたままでも音声は入ります。音声ごとの音量は録画にも効きます。</li>
+  <li><b>画面モードの切り替え</b>: 録画中に解像度や周波数が変わっても、1本の動画のまま続きます。切り替わりの間は黒い画面になります。</li>
+  <li><b>ほかの作業</b>: ウィンドウを最小化しても、ほかのウィンドウの裏に回しても録画は続きます。録画中は低遅延全画面に切り替えられません。</li>
+  <li><b>ファイルの大きさ</b>: 映像の内容で変わります。Mac で X68000 の画面を 1440×1080 で録画したときは、1分あたり約 140〜180MB でした。</li>
+</ul>
+<p>「抜け」と出たときは、PC / Mac の処理が追いつかず、その数のコマを記録できていません。動画の大きさを小さくしてみてください。</p>
+<div class="warn">Windows では、録画の途中で Viewer が強制終了したり PC の電源が切れたりすると、その回のファイルは再生できません。必ず「停止」を押すか、Viewer を普通に終了してください。</div>
+<div class="note">Windows の N エディションでは、録画に Microsoft の「メディア機能パック」が必要です。Windows での録画は試験用の信号で確かめた段階で、実機の映像ではまだ確かめていません。</div>
+<div class="note">動画編集ソフトや動画サイトで 60fps などに変換されると、同じコマが重なって動きが滑らかでなくなることがあります。</div>
+
 <h3 id="viewer-obs">配信(OBS)</h3>
 <p>「出力・連携」の「配信(OBS 用)」で「別窓」をオンにすると、映像だけを表示するウィンドウが開きます。パネルや枠は写りません。このウィンドウを OBS で取り込みます。</p>
 <ol>
@@ -507,7 +533,6 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>「枠なし」でタイトルバーを消せます(最初から入っています)。</li>
   <li>ウィンドウの大きさはプルダウンで選びます。映像の解像度が変わってもウィンドウの大きさは変わりません。縦画面は「4:3 縦長」を選びます。</li>
 </ul>
-<figure class="shot-page"><img src="img/page-output.jpg" alt="パネルの「出力・連携」ページ" loading="lazy"><figcaption>「出力・連携」ページ。低遅延全画面の設定、配信(OBS 用)、リモート入力</figcaption></figure>
 
 <h3 id="viewer-multi">複数のボードを使う</h3>
 <p>RetroCast X を何台もハブにつないでおけば、ケーブルを差し替えずに、PC の側で見たいボードを選んで映せます。</p>
