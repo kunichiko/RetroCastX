@@ -530,8 +530,8 @@ jobs:
           gh release upload "$env:GITHUB_REF_NAME" "..\dist\${{ steps.installer.outputs.setup_name }}" --clobber
 
   # Linux は x86-64 と ARM64 の2系統。どちらもネイティブランナーでビルドする
-  # (クロスビルドや QEMU は使わない)。配布形式はまだ決めていないので、
-  # 成果物は tar.gz をアーティファクトに置くだけで Release へは添付しない。
+  # (クロスビルドや QEMU は使わない)。配布形式は当面 tar.gz で、
+  # タグビルドでは Release へ添付する(AppImage / .deb は需要を見てから)。
   # glibc 互換のため、ビルドは古めの Ubuntu 22.04(glibc 2.35)で固定する。
   # ubuntu-latest は中身が変わるので配布物には使わない。
   linux:
@@ -617,7 +617,11 @@ jobs:
           path: dist/${{ steps.package.outputs.tar_name }}
           retention-days: 14
 
-      # Release への添付は配布形式(AppImage / .deb 等)が決まるまで入れない
+      - name: Upload to GitHub Release
+        if: needs.prepare.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" "../dist/${{ steps.package.outputs.tar_name }}" --clobber
 
   # iOS は Xcode のプロジェクトを持たない(cargo が作る実行ファイルを bundle.sh が
   # .app に入れて署名する)ので、MimicX-app の xcodebuild archive / -exportArchive の
