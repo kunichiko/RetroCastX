@@ -107,7 +107,14 @@ pub fn run(port: u16, bind: String, subscribe_to: Option<String>, target_mac: Op
             eprintln!("fullscreen: {} 倍同期(実験)", params.slices);
         }
         #[cfg(target_os = "macos")]
-        match crate::vrr::enter(params.monitor_at) {
+        let range = if params.auto_multiple && crate::vrr::is_builtin(params.monitor_at) {
+            eprintln!("vrr: 内蔵ディスプレイは信号に同期できないので、ふだんの描き方で出す");
+            None
+        } else {
+            crate::vrr::enter(params.monitor_at)
+        };
+        #[cfg(target_os = "macos")]
+        match range {
             Some(r) => params.max_hz = Some(1.0 / r.min),
             // パネルから選んだときは、ふだんの描き方(分割と vsync の設定)に戻す
             None if params.auto_multiple => {
@@ -1274,7 +1281,9 @@ fn render_thread(
             }
         }
 
-        if fresh {
+        // 帯で出すときは、出した回数ぶん数える。フレーム全体が閉じた回だけだと、
+        // 出ているのに「no presents」や 0.1Hz と書いてしまう
+        if fresh || n_slices > 0 {
             let now = Instant::now();
             if let Some(prev) = last_paint {
                 intervals.push((now - prev).as_secs_f64() * 1000.0);

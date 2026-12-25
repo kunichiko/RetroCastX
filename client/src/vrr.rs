@@ -21,6 +21,7 @@ type CfRef = *const c_void;
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGMainDisplayID() -> u32;
+    fn CGDisplayIsBuiltin(id: u32) -> u32;
     fn CGGetDisplaysWithPoint(p: CgPoint, max: u32, out: *mut u32, count: *mut u32) -> i32;
     fn CGDisplayCopyDisplayMode(id: u32) -> CfRef;
     fn CGDisplayCopyAllDisplayModes(id: u32, options: CfRef) -> CfRef;
@@ -145,11 +146,30 @@ unsafe fn is_twin(m: CfRef, cur: CfRef) -> bool {
     }
 }
 
-/// 可変リフレッシュにできそうか(切り替えはしない。パネルの表示用)。
-/// 切り替えずに言えるのは「候補のモードがある」までなので、[`enter`] が None を
-/// 返すことはありうる
-pub fn available(monitor_at: Option<(i32, i32)>) -> bool {
-    let id = display_at(monitor_at);
+/// 内蔵ディスプレイか。
+///
+/// ★**内蔵の ProMotion は「可変 24〜120Hz」と名乗るが、任意の周波数には合わない。**
+///   55.45Hz × 2 で present しても 120Hz の刻みのままで、間隔は 8.3ms が 92%、
+///   16.7ms が 8% になる(実測)。平均の回数だけ見ると合っているように見える
+pub fn is_builtin(monitor_at: Option<(i32, i32)>) -> bool {
+    unsafe { CGDisplayIsBuiltin(display_at(monitor_at)) != 0 }
+}
+
+/// 信号に同期できないと分かっているなら、その理由(切り替えはしない。パネルの表示用)。
+/// 切り替えずに言えるのは「候補のモードがある」までなので、None でも [`enter`] が
+/// 失敗することはありうる
+pub fn unavailable(monitor_at: Option<(i32, i32)>) -> Option<&'static str> {
+    if is_builtin(monitor_at) {
+        return Some("内蔵ディスプレイは映像に同期できません。\n\
+                     対応する外部モニタに移すと使えます");
+    }
+    (!has_variable_mode(display_at(monitor_at))).then_some(
+        "このモニタは可変リフレッシュにできません。対応しているモニタなら、\n\
+         モニタ側の設定で Adaptive-Sync / FreeSync をオンにしてください")
+}
+
+/// 可変リフレッシュのモードになっているか、その候補があるか
+fn has_variable_mode(id: u32) -> bool {
     if range_of(id).is_some_and(|r| r.is_variable()) {
         return true;
     }
