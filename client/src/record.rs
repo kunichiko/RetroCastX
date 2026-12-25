@@ -442,6 +442,9 @@ struct Tube {
     queue: wgpu::Queue,
     blit: render::EguiBlit,
     target: wgpu::Texture,
+    /// Windows のエンコーダには NV12 で渡す
+    #[cfg(windows)]
+    nv12: crate::nv12::Nv12,
     buf: wgpu::Buffer,
     stride: u32,
 }
@@ -458,7 +461,7 @@ impl Tube {
             .map_err(|e| format!("GPU が使えません: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
             .map_err(|e| format!("GPU が使えません: {e}"))?;
-        // エンコーダへ渡す並び(BGRA)で描く。値は表示用の 8bit をそのまま通す
+        // エンコーダへ渡す並び(BGRA。Windows はこの後 NV12 にする)で描く。値は表示用の 8bit をそのまま通す
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let blit = render::EguiBlit::new(&device, format);
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -468,17 +471,24 @@ impl Tube {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let stride = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        // NV12 は1画素 1.5 バイト(明るさ h 行と色差 h/2 行)、BGRA は 4 バイト
+        let (row, rows) = if cfg!(windows) { (w, h * 3 / 2) } else { (w * 4, h) };
+        let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("record"),
-            size: stride as u64 * h as u64,
+            size: stride as u64 * rows as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Ok(Self { device, queue, blit, target, buf, stride })
+        Ok(Self {
+            #[cfg(windows)]
+            nv12: crate::nv12::Nv12::new(&device, &target),
+            device, queue, blit, target, buf, stride,
+        })
     }
 
     /// 1枚描く。None なら黒
@@ -512,6 +522,9 @@ impl Tube {
                 rp.draw(0..3, 0..1);
             }
         }
+        #[cfg(windows)]
+        self.nv12.encode(&mut enc, &self.buf, self.stride);
+        #[cfg(not(windows))]
         enc.copy_texture_to_buffer(self.target.as_image_copy(), wgpu::TexelCopyBufferInfo {
             buffer: &self.buf,
             layout: wgpu::TexelCopyBufferLayout {
