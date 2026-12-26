@@ -1478,6 +1478,19 @@ fn size_combo(ui: &mut egui::Ui, id: &str, size: &mut [f32; 2]) -> egui::Respons
         .response
 }
 
+/// 映像と `size` の縦横の向きが逆のとき、黒い帯が出ることと、揃えるボタンを出す。
+/// 「回転」は映像の向きだけを変え、窓と動画の大きさは変えないので気付きにくい。
+/// 勝手には変えない(OBS に置いたソースの大きさが動く)
+fn direction_hint(ui: &mut egui::Ui, aspect: egui::Vec2, what: &str, size: &mut [f32; 2]) {
+    let Some(to) = cleanout::matching_size(aspect, *size) else { return };
+    let (video, now, bars) = if to[1] > to[0] { ("縦長", "横長", "左右") } else { ("横長", "縦長", "上下") };
+    ui.label(egui::RichText::new(format!("映像は{video}、{what}は{now}なので、{bars}に黒い帯が出ます"))
+        .size(11.5).color(theme::AMBER));
+    if ui.button(format!("{video}の {:.0}x{:.0} にする", to[0], to[1])).clicked() {
+        *size = to;
+    }
+}
+
 /// 開いているダイアログで場所が決まったら、すること
 enum FileJob {
     /// タイミングチャートの保存。`size` は SVG の大きさ
@@ -4242,6 +4255,7 @@ impl Session {
     }
 
     fn clean_out_ui(&mut self, ui: &mut egui::Ui) {
+        let before = self.clean_size;
         ui.horizontal(|ui| {
             // 配信用のクリーン出力。UIもベゼルも無い別ウィンドウを出す。
             // 行のラベルはセクション名と重複するので置かない。
@@ -4270,17 +4284,20 @@ impl Session {
                 self.clean_undecorated = nodec;
                 self.mark_settings_dirty();
             }
-            let before = self.clean_size;
             size_combo(ui, "clean_size", &mut self.clean_size)
                 .on_hover_text(
                     "ウィンドウの内寸。**映像の解像度が変わっても変えません**。\n\
                      変えると OBS 側のソースサイズが動いて配信が崩れるためです。\n\
                      中の映像はアスペクトを保って収め、余りは黒で埋めます。\n\
                      縦画面のゲームを回転して映すときは「4:3 縦長」から選んでください。");
-            if self.clean_size != before {
-                self.mark_settings_dirty();
-            }
         });
+        if self.clean_open && self.receiving_video() {
+            let aspect = cleanout::display_aspect(self.shown_tube_aspect(), self.rotate);
+            direction_hint(ui, aspect, "配信窓", &mut self.clean_size);
+        }
+        if self.clean_size != before {
+            self.mark_settings_dirty();
+        }
     }
 
     /// CONFIG をボードへ送る。未確認の送信として記録し、設定も保存する。

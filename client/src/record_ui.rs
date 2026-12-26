@@ -189,6 +189,7 @@ impl Session {
     /// 「出力・連携」の「録画」
     pub(crate) fn record_ui(&mut self, ui: &mut egui::Ui) {
         let busy = self.recording.is_some();
+        let before = self.record_size;
         ui.horizontal(|ui| {
             if let Some(rec) = &self.recording {
                 let r = panel::tile_button(ui, 110.0, "■ 録画を停止", true, !rec.stopping());
@@ -204,17 +205,21 @@ impl Session {
             {
                 self.start_recording();
             }
-            let before = self.record_size;
             ui.add_enabled_ui(!busy, |ui| {
                 size_combo(ui, "record_size", &mut self.record_size)
                     .on_hover_text("動画の画素数。映像の解像度が途中で変わっても、この大きさのまま\n\
                                     管面を収めます(余りは黒)。\n\
                                     縦画面のゲームは「4:3 縦長」から選んでください");
             });
-            if self.record_size != before {
-                self.mark_settings_dirty();
-            }
         });
+        // 録画中は大きさを変えられないので出さない
+        if !busy && self.receiving_video() {
+            let aspect = cleanout::display_aspect(self.shown_tube_aspect(), self.rotate);
+            direction_hint(ui, aspect, "動画", &mut self.record_size);
+        }
+        if self.record_size != before {
+            self.mark_settings_dirty();
+        }
         // ボタンのすぐ下。録画中は状態、録り終えたらそのファイル名
         if self.recording.is_some() {
             ui.horizontal(|ui| self.recording_status(ui));
