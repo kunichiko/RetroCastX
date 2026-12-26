@@ -45,8 +45,9 @@ const TITLE: &str = "RetroCastX 配信出力";
 /// ★**縦長は縦画面のアーケードを90°/270°回転で映すとき用。** 高さは 1080 までに
 ///   留める。Windows は既定で窓の大きさを画面の大きさまでに抑える
 ///   (WM_GETMINMAXINFO の ptMaxTrackSize)ので、フルHDの画面ではそれより背の
-///   高い窓は決めたサイズにならない(9:16 の 1080x1920 などを置かないのは
-///   そのため。実機では未確認)。
+///   高い窓は決めたサイズにならない、と考えて 9:16 の 1080x1920 などは置いていない。
+///   ただし枠なしの窓は縮まなかった(フルHD・等倍の Windows で 1215x1620 が
+///   そのまま開いた。2026-12-26)。枠ありでは未確認。
 pub const PRESET_GROUPS: &[(&str, &[(&str, [f32; 2])])] = &[
     ("4:3 横長", &[
         ("1440x1080", [1440.0, 1080.0]),
@@ -92,6 +93,28 @@ pub fn display_aspect(aspect: f32, rotate: u32) -> egui::Vec2 {
     } else {
         egui::vec2(aspect, 1.0)
     }
+}
+
+/// 映像(表示比 `aspect`)と `size` の縦横の向きが逆なら、向きを揃えた大きさを返す。
+///
+/// 高さが同じものを優先し、無ければ縦横を入れ替えたもの、それも無ければ高さの近い
+/// ものにする。16:9 のような横に広い窓は、縦画面の左右を空けておくために選ぶので
+/// 数えない。映像がほぼ正方形のときも、どちらでも大差ないので数えない
+pub fn matching_size(aspect: egui::Vec2, size: [f32; 2]) -> Option<[f32; 2]> {
+    let video = aspect.x / aspect.y;
+    let portrait = if video < 0.95 { true } else if video > 1.05 { false } else { return None };
+    let window = size[0] / size[1];
+    if window >= 1.5 || (window < 1.0) == portrait {
+        return None;
+    }
+    let group = if portrait { "4:3 縦長" } else { "4:3 横長" };
+    let (_, items) = PRESET_GROUPS.iter().find(|(g, _)| *g == group)?;
+    let far = |s: &[f32; 2]| {
+        if s[1] == size[1] { -2.0 }
+        else if *s == [size[1], size[0]] { -1.0 }
+        else { (s[1] - size[1]).abs() }
+    };
+    items.iter().map(|(_, s)| *s).min_by(|a, b| far(a).total_cmp(&far(b)))
 }
 
 /// 与えられた領域に、比を保った最大の矩形を中央寄せで置く。
@@ -353,6 +376,25 @@ mod tests {
     fn default_size_is_a_4_3_preset() {
         assert!(presets().any(|(_, s)| *s == DEFAULT_SIZE), "既定が一覧に無い");
         assert!((DEFAULT_SIZE[0] / DEFAULT_SIZE[1] - 4.0 / 3.0).abs() < 1e-6, "既定が 4:3 でない");
+    }
+
+    /// 映像と窓の向きが逆のときだけ、向きを揃えた大きさを勧める
+    #[test]
+    fn suggests_a_size_only_when_the_direction_differs() {
+        let tall = display_aspect(4.0 / 3.0, 1);
+        let wide = display_aspect(4.0 / 3.0, 0);
+        for (from, to) in [([1440.0, 1080.0], [810.0, 1080.0]), ([1024.0, 768.0], [768.0, 1024.0]),
+                           ([960.0, 720.0], [540.0, 720.0]), ([640.0, 480.0], [480.0, 640.0])] {
+            assert_eq!(matching_size(tall, from), Some(to));
+            assert_eq!(matching_size(wide, to), Some(from));
+            assert_eq!(matching_size(wide, from), None);
+            assert_eq!(matching_size(tall, to), None);
+        }
+        // 一覧に無い、保存済みの大きさでも選べる
+        assert_eq!(matching_size(tall, [1000.0, 750.0]), Some([540.0, 720.0]));
+        // 16:9 と、ほぼ正方形の映像では勧めない
+        assert_eq!(matching_size(tall, [1920.0, 1080.0]), None);
+        assert_eq!(matching_size(egui::vec2(1.0, 1.0), [960.0, 720.0]), None);
     }
 
     /// 90度回転では縦横が入れ替わること。
