@@ -144,8 +144,8 @@ impl Session {
         }
     }
 
-    /// 録画中だけ、どのページでも出す行(時間と「停止」)
-    pub(crate) fn recording_row(&mut self, ui: &mut egui::Ui) {
+    /// 録画の時間と大きさ、抜けたコマの数。録画していなければ何も出さない
+    fn recording_status(&self, ui: &mut egui::Ui) {
         let Some(r) = &self.recording else { return };
         let c = &r.counters;
         let ms = c.len_ms.load(Ordering::Relaxed);
@@ -160,20 +160,28 @@ impl Session {
                 mb => format!("● 録画中 {}  {mb} MB", clock_text(ms)),
             }
         };
+        ui.label(egui::RichText::new(text).size(13.0).color(theme::AMBER));
         let lost = c.dropped.load(Ordering::Relaxed);
+        if lost > 0 {
+            ui.label(egui::RichText::new(format!("抜け {lost}")).size(11.0).color(theme::AMBER))
+                .on_hover_text("この PC の処理が追いつかず、録れなかったコマの数。\n\
+                                大きさを小さくすると減ります");
+        }
+    }
+
+    /// 録画中に、「出力・連携」以外のページの上に出す行。「出力・連携」では録画ボタンが
+    /// そのまま停止になり、状態もその下に出るので、ここには出さない
+    pub(crate) fn recording_row(&mut self, ui: &mut egui::Ui) {
+        if self.page == panel::Page::Output { return }
+        let Some(r) = &self.recording else { return };
         ui.add_space(4.0);
         let row = egui::vec2(ui.available_width(), 30.0);
         ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if panel::tile_button(ui, 64.0, "停止", true, !r.stopping()).clicked() {
+            if panel::tile_button(ui, 88.0, "録画を停止", true, !r.stopping()).clicked() {
                 r.stop();
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(text).size(13.0).color(theme::AMBER));
-                if lost > 0 {
-                    ui.label(egui::RichText::new(format!("抜け {lost}")).size(11.0).color(theme::AMBER))
-                        .on_hover_text("この PC の処理が追いつかず、録れなかったコマの数。\n\
-                                        大きさを小さくすると減ります");
-                }
+                self.recording_status(ui);
             });
         });
     }
@@ -182,12 +190,18 @@ impl Session {
     pub(crate) fn record_ui(&mut self, ui: &mut egui::Ui) {
         let busy = self.recording.is_some();
         ui.horizontal(|ui| {
-            let r = panel::tile_button(ui, 110.0, if busy { "録画中" } else { "● 録画を開始" }, busy,
-                                       !busy && self.receiving_video())
+            if let Some(rec) = &self.recording {
+                let r = panel::tile_button(ui, 110.0, "■ 録画を停止", true, !rec.stopping());
+                // 開始をダブルクリックしたときの2回目で止めない
+                if r.clicked() && !r.double_clicked() {
+                    rec.stop();
+                }
+            } else if panel::tile_button(ui, 110.0, "● 録画を開始", false, self.receiving_video())
                 .on_hover_text("仮想CRTの管面と音声を動画に録ります。\n\
                                 コマの間隔は元の信号のまま(55Hz なら 55Hz)です。\n\
-                                パネルや枠は写りません。音量とミュートも関係しません");
-            if r.clicked() {
+                                パネルや枠は写りません。音量とミュートも関係しません")
+                .clicked()
+            {
                 self.start_recording();
             }
             let before = self.record_size;
@@ -201,6 +215,14 @@ impl Session {
                 self.mark_settings_dirty();
             }
         });
+        // ボタンのすぐ下。録画中は状態、録り終えたらそのファイル名
+        if self.recording.is_some() {
+            ui.horizontal(|ui| self.recording_status(ui));
+        } else if let Some(p) = &self.recorded {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            ui.add(egui::Label::new(egui::RichText::new(format!("直前: {name}")).size(11.0).weak())
+                .truncate());
+        }
         let dir = dir_of(&self.record_dir);
         ui.horizontal(|ui| {
             theme::label_col(ui, "保存先");
@@ -220,11 +242,6 @@ impl Session {
                 });
             });
         });
-        if let Some(p) = &self.recorded {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            ui.add(egui::Label::new(egui::RichText::new(format!("直前: {name}")).size(11.0).weak())
-                .truncate());
-        }
     }
 }
 
@@ -345,15 +362,17 @@ mod tests {
         for round in 0..2 {
             click(&mut s, &mut frame, "● 録画を開始");
             assert!(s.recording.is_some());
-            // 別のページでも止められる
-            s.page = panel::Page::Audio;
+            // 1回目は同じボタンで、2回目は別のページの上の行で止める
+            if round == 1 {
+                s.page = panel::Page::Audio;
+            }
             let t = std::time::Instant::now();
             while t.elapsed().as_secs() < 3 {
                 frame(&mut s, vec![]);
             }
             let shapes = frame(&mut s, vec![]);
             assert!(find(&shapes, "● 録画中 0:0").is_some());
-            click(&mut s, &mut frame, "停止");
+            click(&mut s, &mut frame, "録画を停止");
             let t = std::time::Instant::now();
             while s.recording.is_some() {
                 assert!(t.elapsed().as_secs() < 5, "閉じ終わらない");
