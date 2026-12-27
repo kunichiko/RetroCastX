@@ -1476,7 +1476,7 @@ impl Session {
             if !MOBILE {
                 ui.add_space(4.0);
                 let has_mode = self.shared.mode.lock().unwrap().is_some();
-                let text = if self.timing_open { "タイミングチャートを閉じる" } else { "タイミングチャートを開く" };
+                let text = if self.timing_open { "タイミングチャートを閉じる" } else { "タイミングチャートを開く…" };
                 let r = ui.add_enabled(has_mode, egui::Button::new(text))
                     .on_hover_text("いまの映像の同期と有効映像の範囲、仮想CRTの管面を\n\
                                     図と表で出します(別ウインドウ。SVG / PNG で保存できます)");
@@ -1767,6 +1767,23 @@ impl Session {
                 }
             }
         });
+        if !MOBILE {
+            // ★**合わせるのは別ウインドウで。** スライダーは幅と位置が絡み合い、
+            //   少し動かしただけで大きく動くので合わせにくかった(tube_adjust.rs)
+            ui.horizontal(|ui| {
+                let text = if self.tube_adjust.open { "管面の調整を閉じる" } else { "管面の調整を開く…" };
+                if ui.button(text)
+                    .on_hover_text("上下左右の端を1つずつ動かして、映す範囲を合わせます")
+                    .clicked()
+                {
+                    self.tube_adjust.open = !self.tube_adjust.open;
+                }
+            });
+            if self.tube_time_based {
+                let m = self.mon;
+                ui.weak(format!("H幅 {:.3}  H位置 {:.3}  V幅 {:.3}  V位置 {:.3}", m[0], m[1], m[2], m[3]));
+            }
+        }
         if self.tube_time_based {
             // 実CRTのH幅/H位置/V幅/V位置つまみに相当する。スライダーにして
             // 「回して合わせる」操作にしている。
@@ -1775,38 +1792,40 @@ impl Session {
             // しまい、「幾何は同期信号だけで決まる」という原則が崩れる。実CRTの
             // H位置もモードごとに一度合わせる固定値であって、絵に追従はしない。
             // 帯域ごとに保存されるので一度合わせれば以後は再現される。
-            let mut ch = false;
-            theme::align_sliders(ui);
-            ui.horizontal(|ui| {
-                theme::label_col(ui, "H幅");
-                ch |= ui.add(mon_slider(&mut self.mon[0], 0.2..=2.0))
-                    .on_hover_text("1HSYNC周期のうち管面に出る割合。\n\
-                                    1.0で帰線期間まで全部見える")
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                theme::label_col(ui, "H位置");
-                ch |= ui.add(mon_slider(&mut self.mon[1], -0.5..=0.5))
-                    .on_hover_text("右へ動かすと絵が右へ動く。\n\
-                                    信号は左右非対称(バックポーチが長い)なので、\n\
-                                    0だと絵が右に寄る(負の値で左へ戻す)")
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                theme::label_col(ui, "V幅");
-                ch |= ui.add(mon_slider(&mut self.mon[2], 0.2..=2.0))
-                    .on_hover_text("1VSYNC周期のうち管面に出る割合")
-                    .changed();
-            });
-            ui.horizontal(|ui| {
-                theme::label_col(ui, "V位置");
-                ch |= ui.add(mon_slider(&mut self.mon[3], -0.5..=0.5))
-                    .on_hover_text("右へ動かすと絵が下へ動く")
-                    .changed();
-            });
-            if ch {
-                self.fit_full_next = false;
-                self.mark_settings_dirty();
+            if MOBILE {
+                let mut ch = false;
+                theme::align_sliders(ui);
+                ui.horizontal(|ui| {
+                    theme::label_col(ui, "H幅");
+                    ch |= ui.add(mon_slider(&mut self.mon[0], 0.2..=2.0))
+                        .on_hover_text("1HSYNC周期のうち管面に出る割合。\n\
+                                        1.0で帰線期間まで全部見える")
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    theme::label_col(ui, "H位置");
+                    ch |= ui.add(mon_slider(&mut self.mon[1], -0.5..=0.5))
+                        .on_hover_text("右へ動かすと絵が右へ動く。\n\
+                                        信号は左右非対称(バックポーチが長い)なので、\n\
+                                        0だと絵が右に寄る(負の値で左へ戻す)")
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    theme::label_col(ui, "V幅");
+                    ch |= ui.add(mon_slider(&mut self.mon[2], 0.2..=2.0))
+                        .on_hover_text("1VSYNC周期のうち管面に出る割合")
+                        .changed();
+                });
+                ui.horizontal(|ui| {
+                    theme::label_col(ui, "V位置");
+                    ch |= ui.add(mon_slider(&mut self.mon[3], -0.5..=0.5))
+                        .on_hover_text("右へ動かすと絵が下へ動く")
+                        .changed();
+                });
+                if ch {
+                    self.fit_full_next = false;
+                    self.mark_settings_dirty();
+                }
             }
             // 有効映像が管面のどれだけを占めるか。モードごとに違って当然で、
             // 15kHzはラインの0.842を占めるので大きく、31kHzは0.696なので小さい
@@ -1831,7 +1850,7 @@ impl Session {
                     ui.weak(format!("有効映像は管面の {fw:.0}% x {fh:.0}%"));
                 }
             }
-        } else {
+        } else if MOBILE {
             ui.horizontal(|ui| {
                 ui.monospace("H位置");
                 let mut c = (self.window[0] + self.window[1]) * 0.5;
@@ -2172,15 +2191,16 @@ impl Session {
                     dots.inverse = settings::default_dot_a();
                 }
                 if ui
-                    .add_enabled(*enabled, egui::Button::new("軽減量を調整…"))
+                    .add_enabled(*enabled, egui::Button::new("軽減量の調整を開く…"))
                     .clicked()
                 {
                     self.tail_trial.open = true;
                 }
-                if native && *enabled {
-                    ui.monospace(format!("左 {:.3}  右 {:.3}", dots.inverse as f32 / 1000., dots.native_right as f32/1000.));
-                }
             });
+            // ボタンの右に置くと、パネルの幅では数値の途中で折り返す
+            if native && *enabled {
+                ui.monospace(format!("左 {:.3}  右 {:.3}", dots.inverse as f32 / 1000., dots.native_right as f32/1000.));
+            }
             ui.small(if native {
                 "等倍用・ドット復元がオフでも使えます。"
             } else {
@@ -2267,7 +2287,7 @@ impl Session {
         for (label, full) in [("90%", false), ("100%", true)] {
             let button = match tile_width {
                 Some(w) => tile_button(ui, w, label, false, true),
-                None => ui.button(label),
+                None => ui.button(format!("{label}で合わせる")),
             };
             if button.on_hover_text(format!(
                 "映像を管面の {label} に合わせ、中央に配置します。\nF キーで 90% と 100% を切り替えられます。"
@@ -2278,7 +2298,7 @@ impl Session {
     }
 
     /// 「画に合わせる」
-    fn fit_button_ui(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn fit_button_ui(&mut self, ui: &mut egui::Ui) {
         // 縦倍率(と 4:3 / 1.0 / integer scaling)は撤去した。表示の形は
         // 管面が決めるので、ドット数に対する倍率という概念が要らない。
         // 512x256 も 768x512 も、管面を 4:3 にすれば同じ形で映る。
