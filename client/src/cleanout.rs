@@ -55,7 +55,7 @@ pub const PRESET_GROUPS: &[(&str, &[(&str, [f32; 2])])] = &[
         ("960x720", [960.0, 720.0]),
         ("640x480", [640.0, 480.0]),
     ]),
-    ("4:3 縦長", &[
+    ("3:4 縦長", &[
         ("810x1080", [810.0, 1080.0]),
         ("768x1024", [768.0, 1024.0]),
         ("540x720", [540.0, 720.0]),
@@ -107,7 +107,7 @@ pub fn matching_size(aspect: egui::Vec2, size: [f32; 2]) -> Option<[f32; 2]> {
     if window >= 1.5 || (window < 1.0) == portrait {
         return None;
     }
-    let group = if portrait { "4:3 縦長" } else { "4:3 横長" };
+    let group = if portrait { "3:4 縦長" } else { "4:3 横長" };
     let (_, items) = PRESET_GROUPS.iter().find(|(g, _)| *g == group)?;
     let far = |s: &[f32; 2]| {
         if s[1] == size[1] { -2.0 }
@@ -354,14 +354,18 @@ mod tests {
     #[test]
     fn preset_groups_match_their_names() {
         for (group, items) in PRESET_GROUPS {
-            let (w, h) = if group.starts_with("4:3") { (4.0, 3.0) } else { (16.0, 9.0) };
+            let (w, h) = match group.split(' ').next() {
+                Some("4:3") => (4.0, 3.0),
+                Some("3:4") => (3.0, 4.0),
+                Some("16:9") => (16.0, 9.0),
+                other => panic!("{group}: 知らない比 {other:?}"),
+            };
             let portrait = group.ends_with("縦長");
             for (label, s) in *items {
                 assert_eq!(*label, format!("{:.0}x{:.0}", s[0], s[1]), "表記と値が違う");
                 assert!(s[1] <= 1080.0, "{label}: 高さ1080超はフルHDの画面に収まらない");
-                let (long, short) = if portrait { (s[1], s[0]) } else { (s[0], s[1]) };
                 assert_eq!(portrait, s[1] > s[0], "{group} に {label} は向きが違う");
-                assert!((long / short - w / h).abs() < 1e-6, "{group} に {label} は比が違う");
+                assert!((s[0] / s[1] - w / h).abs() < 1e-6, "{group} に {label} は比が違う");
                 if portrait {
                     let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(s[0], s[1]));
                     let r = fit_centered(area, display_aspect(4.0 / 3.0, 1));

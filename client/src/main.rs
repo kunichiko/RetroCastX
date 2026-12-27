@@ -4289,7 +4289,7 @@ impl Session {
                     "ウィンドウの内寸。**映像の解像度が変わっても変えません**。\n\
                      変えると OBS 側のソースサイズが動いて配信が崩れるためです。\n\
                      中の映像はアスペクトを保って収め、余りは黒で埋めます。\n\
-                     縦画面のゲームを回転して映すときは「4:3 縦長」から選んでください。");
+                     縦画面のゲームを回転して映すときは「3:4 縦長」から選んでください。");
         });
         if self.clean_open && self.receiving_video() {
             let aspect = cleanout::display_aspect(self.shown_tube_aspect(), self.rotate);
