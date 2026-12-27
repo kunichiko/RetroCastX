@@ -5,11 +5,11 @@
    "params": {
     "length": 116,
     "width": 116,
-    "height": 7,
+    "height": 10,
     "center": [
      0,
      0,
-     3.5
+     5
     ],
     "body_name": "SpacerJig",
     "name": "Plate"
@@ -22,22 +22,22 @@
      [
       58,
       58,
-      3.5
+      5
      ],
      [
       -58,
       58,
-      3.5
+      5
      ],
      [
       58,
       -58,
-      3.5
+      5
      ],
      [
       -58,
       -58,
-      3.5
+      5
      ]
     ],
     "radius": 4,
@@ -49,11 +49,11 @@
    "params": {
     "length": 100.6,
     "width": 100.6,
-    "height": 3.2,
+    "height": 6,
     "center": [
      0,
      0,
-     5.6
+     7
     ],
     "operation": "cut",
     "name": "BoardRecess"
@@ -64,11 +64,11 @@
    "params": {
     "length": 64.6,
     "width": 7.7,
-    "height": 3.4,
+    "height": 6.2,
     "center": [
      0,
      54.15,
-     5.7
+     6.9
     ],
     "operation": "cut",
     "name": "FrameOpenTop"
@@ -79,11 +79,11 @@
    "params": {
     "length": 64.6,
     "width": 7.7,
-    "height": 3.4,
+    "height": 6.2,
     "center": [
      0,
      -54.15,
-     5.7
+     6.9
     ],
     "operation": "cut",
     "name": "FrameOpenBottom"
@@ -94,11 +94,11 @@
    "params": {
     "length": 7.7,
     "width": 64.6,
-    "height": 3.4,
+    "height": 6.2,
     "center": [
      -54.15,
      0,
-     5.7
+     6.9
     ],
     "operation": "cut",
     "name": "FrameOpenLeft"
@@ -109,43 +109,57 @@
    "params": {
     "length": 7.7,
     "width": 83.0,
-    "height": 3.4,
+    "height": 6.2,
     "center": [
      54.15,
      -0.5,
-     5.7
+     6.9
     ],
     "operation": "cut",
     "name": "FrameOpenRight"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "solid.cylinder",
    "params": {
-    "diameter": 6.3,
-    "top_diameter": 9,
-    "height": 0.8,
+    "diameter": 8,
+    "height": 3.2,
     "base": [
      -45,
      45,
-     3.2
+     4
+    ],
+    "operation": "join",
+    "name": "Boss1"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 7.8,
+    "height": 0.5,
+    "base": [
+     -45,
+     45,
+     6.7
     ],
     "operation": "cut",
-    "name": "GrooveCone1"
+    "name": "DimpleCone1"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
     "diameter": 6.3,
-    "height": 0.8,
+    "height": 0.5,
     "base": [
      -45,
      45,
-     2.4
+     6.2
     ],
     "operation": "cut",
-    "name": "GrooveSeat1"
+    "name": "DimpleSeat1"
    }
   },
   {
@@ -157,7 +171,7 @@
     "base": [
      -45,
      45,
-     2.4
+     6.2
     ],
     "operation": "join",
     "name": "PinRoot1"
@@ -171,7 +185,7 @@
     "base": [
      -45,
      45,
-     2.7
+     6.5
     ],
     "operation": "join",
     "name": "PinShaft1"
@@ -186,39 +200,53 @@
     "base": [
      -45,
      45,
-     3.3
+     7.1
     ],
     "operation": "join",
     "name": "PinTip1"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "solid.cylinder",
    "params": {
-    "diameter": 6.3,
-    "top_diameter": 9,
-    "height": 0.8,
+    "diameter": 8,
+    "height": 3.2,
     "base": [
      45,
      45,
-     3.2
+     4
+    ],
+    "operation": "join",
+    "name": "Boss2"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 7.8,
+    "height": 0.5,
+    "base": [
+     45,
+     45,
+     6.7
     ],
     "operation": "cut",
-    "name": "GrooveCone2"
+    "name": "DimpleCone2"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
     "diameter": 6.3,
-    "height": 0.8,
+    "height": 0.5,
     "base": [
      45,
      45,
-     2.4
+     6.2
     ],
     "operation": "cut",
-    "name": "GrooveSeat2"
+    "name": "DimpleSeat2"
    }
   },
   {
@@ -230,7 +258,7 @@
     "base": [
      45,
      45,
-     2.4
+     6.2
     ],
     "operation": "join",
     "name": "PinRoot2"
@@ -244,7 +272,7 @@
     "base": [
      45,
      45,
-     2.7
+     6.5
     ],
     "operation": "join",
     "name": "PinShaft2"
@@ -259,39 +287,53 @@
     "base": [
      45,
      45,
-     3.3
+     7.1
     ],
     "operation": "join",
     "name": "PinTip2"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "solid.cylinder",
    "params": {
-    "diameter": 6.3,
-    "top_diameter": 9,
-    "height": 0.8,
+    "diameter": 8,
+    "height": 3.2,
     "base": [
      -45,
      -10,
-     3.2
+     4
+    ],
+    "operation": "join",
+    "name": "Boss3"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 7.8,
+    "height": 0.5,
+    "base": [
+     -45,
+     -10,
+     6.7
     ],
     "operation": "cut",
-    "name": "GrooveCone3"
+    "name": "DimpleCone3"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
     "diameter": 6.3,
-    "height": 0.8,
+    "height": 0.5,
     "base": [
      -45,
      -10,
-     2.4
+     6.2
     ],
     "operation": "cut",
-    "name": "GrooveSeat3"
+    "name": "DimpleSeat3"
    }
   },
   {
@@ -303,7 +345,7 @@
     "base": [
      -45,
      -10,
-     2.4
+     6.2
     ],
     "operation": "join",
     "name": "PinRoot3"
@@ -317,7 +359,7 @@
     "base": [
      -45,
      -10,
-     2.7
+     6.5
     ],
     "operation": "join",
     "name": "PinShaft3"
@@ -332,39 +374,53 @@
     "base": [
      -45,
      -10,
-     3.3
+     7.1
     ],
     "operation": "join",
     "name": "PinTip3"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "solid.cylinder",
    "params": {
-    "diameter": 6.3,
-    "top_diameter": 9,
-    "height": 0.8,
+    "diameter": 8,
+    "height": 3.2,
     "base": [
      45,
      -10,
-     3.2
+     4
+    ],
+    "operation": "join",
+    "name": "Boss4"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 7.8,
+    "height": 0.5,
+    "base": [
+     45,
+     -10,
+     6.7
     ],
     "operation": "cut",
-    "name": "GrooveCone4"
+    "name": "DimpleCone4"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
     "diameter": 6.3,
-    "height": 0.8,
+    "height": 0.5,
     "base": [
      45,
      -10,
-     2.4
+     6.2
     ],
     "operation": "cut",
-    "name": "GrooveSeat4"
+    "name": "DimpleSeat4"
    }
   },
   {
@@ -376,7 +432,7 @@
     "base": [
      45,
      -10,
-     2.4
+     6.2
     ],
     "operation": "join",
     "name": "PinRoot4"
@@ -390,7 +446,7 @@
     "base": [
      45,
      -10,
-     2.7
+     6.5
     ],
     "operation": "join",
     "name": "PinShaft4"
@@ -405,39 +461,53 @@
     "base": [
      45,
      -10,
-     3.3
+     7.1
     ],
     "operation": "join",
     "name": "PinTip4"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "solid.cylinder",
    "params": {
-    "diameter": 6.3,
-    "top_diameter": 9,
-    "height": 0.8,
+    "diameter": 8,
+    "height": 3.2,
     "base": [
      -20,
      -45,
-     3.2
+     4
+    ],
+    "operation": "join",
+    "name": "Boss5"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 7.8,
+    "height": 0.5,
+    "base": [
+     -20,
+     -45,
+     6.7
     ],
     "operation": "cut",
-    "name": "GrooveCone5"
+    "name": "DimpleCone5"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
     "diameter": 6.3,
-    "height": 0.8,
+    "height": 0.5,
     "base": [
      -20,
      -45,
-     2.4
+     6.2
     ],
     "operation": "cut",
-    "name": "GrooveSeat5"
+    "name": "DimpleSeat5"
    }
   },
   {
@@ -449,7 +519,7 @@
     "base": [
      -20,
      -45,
-     2.4
+     6.2
     ],
     "operation": "join",
     "name": "PinRoot5"
@@ -463,7 +533,7 @@
     "base": [
      -20,
      -45,
-     2.7
+     6.5
     ],
     "operation": "join",
     "name": "PinShaft5"
@@ -478,39 +548,53 @@
     "base": [
      -20,
      -45,
-     3.3
+     7.1
     ],
     "operation": "join",
     "name": "PinTip5"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "solid.cylinder",
    "params": {
-    "diameter": 6.3,
-    "top_diameter": 9,
-    "height": 0.8,
+    "diameter": 8,
+    "height": 3.2,
     "base": [
      20,
      -45,
-     3.2
+     4
+    ],
+    "operation": "join",
+    "name": "Boss6"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 7.8,
+    "height": 0.5,
+    "base": [
+     20,
+     -45,
+     6.7
     ],
     "operation": "cut",
-    "name": "GrooveCone6"
+    "name": "DimpleCone6"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
     "diameter": 6.3,
-    "height": 0.8,
+    "height": 0.5,
     "base": [
      20,
      -45,
-     2.4
+     6.2
     ],
     "operation": "cut",
-    "name": "GrooveSeat6"
+    "name": "DimpleSeat6"
    }
   },
   {
@@ -522,7 +606,7 @@
     "base": [
      20,
      -45,
-     2.4
+     6.2
     ],
     "operation": "join",
     "name": "PinRoot6"
@@ -536,7 +620,7 @@
     "base": [
      20,
      -45,
-     2.7
+     6.5
     ],
     "operation": "join",
     "name": "PinShaft6"
@@ -551,39 +635,53 @@
     "base": [
      20,
      -45,
-     3.3
+     7.1
     ],
     "operation": "join",
     "name": "PinTip6"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "solid.cylinder",
    "params": {
-    "diameter": 6.3,
-    "top_diameter": 9,
-    "height": 0.8,
+    "diameter": 8,
+    "height": 3.2,
     "base": [
      -45,
      -45,
-     3.2
+     4
+    ],
+    "operation": "join",
+    "name": "Boss7"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 7.8,
+    "height": 0.5,
+    "base": [
+     -45,
+     -45,
+     6.7
     ],
     "operation": "cut",
-    "name": "GrooveCone7"
+    "name": "DimpleCone7"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
     "diameter": 6.3,
-    "height": 0.8,
+    "height": 0.5,
     "base": [
      -45,
      -45,
-     2.4
+     6.2
     ],
     "operation": "cut",
-    "name": "GrooveSeat7"
+    "name": "DimpleSeat7"
    }
   },
   {
@@ -595,7 +693,7 @@
     "base": [
      -45,
      -45,
-     2.4
+     6.2
     ],
     "operation": "join",
     "name": "PinRoot7"
@@ -609,7 +707,7 @@
     "base": [
      -45,
      -45,
-     2.7
+     6.5
     ],
     "operation": "join",
     "name": "PinShaft7"
@@ -624,39 +722,53 @@
     "base": [
      -45,
      -45,
-     3.3
+     7.1
     ],
     "operation": "join",
     "name": "PinTip7"
    }
   },
   {
-   "command": "solid.cone",
+   "command": "solid.cylinder",
    "params": {
-    "diameter": 6.3,
-    "top_diameter": 9,
-    "height": 0.8,
+    "diameter": 8,
+    "height": 3.2,
     "base": [
      45,
      -45,
-     3.2
+     4
+    ],
+    "operation": "join",
+    "name": "Boss8"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 7.8,
+    "height": 0.5,
+    "base": [
+     45,
+     -45,
+     6.7
     ],
     "operation": "cut",
-    "name": "GrooveCone8"
+    "name": "DimpleCone8"
    }
   },
   {
    "command": "solid.cylinder",
    "params": {
     "diameter": 6.3,
-    "height": 0.8,
+    "height": 0.5,
     "base": [
      45,
      -45,
-     2.4
+     6.2
     ],
     "operation": "cut",
-    "name": "GrooveSeat8"
+    "name": "DimpleSeat8"
    }
   },
   {
@@ -668,7 +780,7 @@
     "base": [
      45,
      -45,
-     2.4
+     6.2
     ],
     "operation": "join",
     "name": "PinRoot8"
@@ -682,7 +794,7 @@
     "base": [
      45,
      -45,
-     2.7
+     6.5
     ],
     "operation": "join",
     "name": "PinShaft8"
@@ -697,7 +809,7 @@
     "base": [
      45,
      -45,
-     3.3
+     7.1
     ],
     "operation": "join",
     "name": "PinTip8"
@@ -912,7 +1024,7 @@
    "params": {
     "plane": "XY",
     "name": "MarkTop",
-    "offset": 7
+    "offset": 10
    }
   },
   {
