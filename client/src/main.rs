@@ -98,6 +98,7 @@ mod modeswitch;
 mod meter;
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 mod touch;
+mod tube_adjust;
 #[cfg(target_os = "macos")]
 mod vrr;
 
@@ -2090,6 +2091,8 @@ struct Session {
     recorded: Option<std::path::PathBuf>,
     /// タイミングチャートの別ウインドウ(診断ページから開く。timing.rs)
     timing_open: bool,
+    /// 管面の調整ウインドウ(tube_adjust.rs)
+    tube_adjust: tube_adjust::State,
     /// タイミングチャートを白地で描く(資料に貼る用)
     timing_light: bool,
     /// 次に同期パルスの測定値を問い合わせる時刻
@@ -2422,6 +2425,7 @@ impl Session {
             recorded: None,
             clean_undecorated: cfg.clean_undecorated,
             timing_open: false,
+            tube_adjust: Default::default(),
             timing_light: false,
             timing_poll_at: None,
             timing_dot_div: 1,
@@ -2520,6 +2524,7 @@ impl Session {
             let Some(frame) = frame else { return };
             let picked = std::time::Instant::now();
             self.loupe.accept(&frame);
+            if self.tube_adjust.open { self.tube_adjust.frame = Some(frame.clone()); }
             self.frame_size = (frame.width as u32, frame.height as u32);
             self.frame_dots512 = frame.dots512;
             self.mode_switch.on_frame(frame.lines, picked);
@@ -2545,6 +2550,7 @@ impl Session {
             self.seen_gen = generation;
             let Some(frame) = frame else { return };
             self.loupe.accept(&frame);
+            if self.tube_adjust.open { self.tube_adjust.frame = Some(frame.clone()); }
             self.frame_size = (frame.width as u32, frame.height as u32);
             self.frame_dots512 = frame.dots512;
             self.watch_dot_width(&frame);
@@ -4961,6 +4967,7 @@ impl Session {
             return;
         };
         self.fit_full_next = !full;
+        self.tube_adjust.follow(fill, self.mon_key);
         self.toasts.info(format!("管面の {:.0}% に合わせました", fill * 100.0));
         self.mon_autofit = None;
         self.mark_settings_dirty();
@@ -5027,6 +5034,7 @@ impl Session {
         self.fit_full_next = false;
         self.mon = def;
         self.mon_loaded = def;
+        self.tube_adjust.forget_fill();
         self.mon_autofit = None;
         self.mark_settings_dirty();
         self.toasts.info("管面を既定に戻しました");
@@ -9427,6 +9435,7 @@ impl Session {
         self.clean_output(&ctx);
         self.jumbo_sync();
         self.timing_window(&ctx);
+        self.tube_adjust_window(&ctx);
         self.tail_window(&ctx);
         self.histogram_window(&ctx);
 
