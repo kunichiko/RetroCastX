@@ -4291,7 +4291,8 @@ impl Session {
                      中の映像はアスペクトを保って収め、余りは黒で埋めます。\n\
                      縦画面のゲームを回転して映すときは「3:4 縦長」から選んでください。");
         });
-        if self.clean_open && self.receiving_video() {
+        // 別窓を開く前に大きさを直せるよう、開いていなくても出す
+        if self.receiving_video() {
             let aspect = cleanout::display_aspect(self.shown_tube_aspect(), self.rotate);
             direction_hint(ui, aspect, "配信窓", &mut self.clean_size);
         }
