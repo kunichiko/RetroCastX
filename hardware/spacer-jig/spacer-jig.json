@@ -1,0 +1,945 @@
+{
+ "commands": [
+  {
+   "command": "solid.box",
+   "params": {
+    "length": 116,
+    "width": 116,
+    "height": 7,
+    "center": [
+     0,
+     0,
+     3.5
+    ],
+    "body_name": "SpacerJig",
+    "name": "Plate"
+   }
+  },
+  {
+   "command": "solid.fillet",
+   "params": {
+    "edges": [
+     [
+      58,
+      58,
+      3.5
+     ],
+     [
+      -58,
+      58,
+      3.5
+     ],
+     [
+      58,
+      -58,
+      3.5
+     ],
+     [
+      -58,
+      -58,
+      3.5
+     ]
+    ],
+    "radius": 4,
+    "name": "OuterCorners"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "length": 100.6,
+    "width": 100.6,
+    "height": 3.2,
+    "center": [
+     0,
+     0,
+     5.6
+    ],
+    "operation": "cut",
+    "name": "BoardRecess"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "length": 64.6,
+    "width": 7.7,
+    "height": 3.4,
+    "center": [
+     0,
+     54.15,
+     5.7
+    ],
+    "operation": "cut",
+    "name": "FrameOpenTop"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "length": 64.6,
+    "width": 7.7,
+    "height": 3.4,
+    "center": [
+     0,
+     -54.15,
+     5.7
+    ],
+    "operation": "cut",
+    "name": "FrameOpenBottom"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "length": 7.7,
+    "width": 64.6,
+    "height": 3.4,
+    "center": [
+     -54.15,
+     0,
+     5.7
+    ],
+    "operation": "cut",
+    "name": "FrameOpenLeft"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "length": 7.7,
+    "width": 83.0,
+    "height": 3.4,
+    "center": [
+     54.15,
+     -0.5,
+     5.7
+    ],
+    "operation": "cut",
+    "name": "FrameOpenRight"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 9,
+    "height": 0.8,
+    "base": [
+     -45,
+     45,
+     3.2
+    ],
+    "operation": "cut",
+    "name": "GrooveCone1"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 6.3,
+    "height": 0.8,
+    "base": [
+     -45,
+     45,
+     2.4
+    ],
+    "operation": "cut",
+    "name": "GrooveSeat1"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 3.0,
+    "top_diameter": 2.8,
+    "height": 0.3,
+    "base": [
+     -45,
+     45,
+     2.4
+    ],
+    "operation": "join",
+    "name": "PinRoot1"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 2.8,
+    "height": 0.6,
+    "base": [
+     -45,
+     45,
+     2.7
+    ],
+    "operation": "join",
+    "name": "PinShaft1"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 2.8,
+    "top_diameter": 1.4,
+    "height": 0.4,
+    "base": [
+     -45,
+     45,
+     3.3
+    ],
+    "operation": "join",
+    "name": "PinTip1"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 9,
+    "height": 0.8,
+    "base": [
+     45,
+     45,
+     3.2
+    ],
+    "operation": "cut",
+    "name": "GrooveCone2"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 6.3,
+    "height": 0.8,
+    "base": [
+     45,
+     45,
+     2.4
+    ],
+    "operation": "cut",
+    "name": "GrooveSeat2"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 3.0,
+    "top_diameter": 2.8,
+    "height": 0.3,
+    "base": [
+     45,
+     45,
+     2.4
+    ],
+    "operation": "join",
+    "name": "PinRoot2"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 2.8,
+    "height": 0.6,
+    "base": [
+     45,
+     45,
+     2.7
+    ],
+    "operation": "join",
+    "name": "PinShaft2"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 2.8,
+    "top_diameter": 1.4,
+    "height": 0.4,
+    "base": [
+     45,
+     45,
+     3.3
+    ],
+    "operation": "join",
+    "name": "PinTip2"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 9,
+    "height": 0.8,
+    "base": [
+     -45,
+     -10,
+     3.2
+    ],
+    "operation": "cut",
+    "name": "GrooveCone3"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 6.3,
+    "height": 0.8,
+    "base": [
+     -45,
+     -10,
+     2.4
+    ],
+    "operation": "cut",
+    "name": "GrooveSeat3"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 3.0,
+    "top_diameter": 2.8,
+    "height": 0.3,
+    "base": [
+     -45,
+     -10,
+     2.4
+    ],
+    "operation": "join",
+    "name": "PinRoot3"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 2.8,
+    "height": 0.6,
+    "base": [
+     -45,
+     -10,
+     2.7
+    ],
+    "operation": "join",
+    "name": "PinShaft3"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 2.8,
+    "top_diameter": 1.4,
+    "height": 0.4,
+    "base": [
+     -45,
+     -10,
+     3.3
+    ],
+    "operation": "join",
+    "name": "PinTip3"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 9,
+    "height": 0.8,
+    "base": [
+     45,
+     -10,
+     3.2
+    ],
+    "operation": "cut",
+    "name": "GrooveCone4"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 6.3,
+    "height": 0.8,
+    "base": [
+     45,
+     -10,
+     2.4
+    ],
+    "operation": "cut",
+    "name": "GrooveSeat4"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 3.0,
+    "top_diameter": 2.8,
+    "height": 0.3,
+    "base": [
+     45,
+     -10,
+     2.4
+    ],
+    "operation": "join",
+    "name": "PinRoot4"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 2.8,
+    "height": 0.6,
+    "base": [
+     45,
+     -10,
+     2.7
+    ],
+    "operation": "join",
+    "name": "PinShaft4"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 2.8,
+    "top_diameter": 1.4,
+    "height": 0.4,
+    "base": [
+     45,
+     -10,
+     3.3
+    ],
+    "operation": "join",
+    "name": "PinTip4"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 9,
+    "height": 0.8,
+    "base": [
+     -20,
+     -45,
+     3.2
+    ],
+    "operation": "cut",
+    "name": "GrooveCone5"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 6.3,
+    "height": 0.8,
+    "base": [
+     -20,
+     -45,
+     2.4
+    ],
+    "operation": "cut",
+    "name": "GrooveSeat5"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 3.0,
+    "top_diameter": 2.8,
+    "height": 0.3,
+    "base": [
+     -20,
+     -45,
+     2.4
+    ],
+    "operation": "join",
+    "name": "PinRoot5"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 2.8,
+    "height": 0.6,
+    "base": [
+     -20,
+     -45,
+     2.7
+    ],
+    "operation": "join",
+    "name": "PinShaft5"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 2.8,
+    "top_diameter": 1.4,
+    "height": 0.4,
+    "base": [
+     -20,
+     -45,
+     3.3
+    ],
+    "operation": "join",
+    "name": "PinTip5"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 9,
+    "height": 0.8,
+    "base": [
+     20,
+     -45,
+     3.2
+    ],
+    "operation": "cut",
+    "name": "GrooveCone6"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 6.3,
+    "height": 0.8,
+    "base": [
+     20,
+     -45,
+     2.4
+    ],
+    "operation": "cut",
+    "name": "GrooveSeat6"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 3.0,
+    "top_diameter": 2.8,
+    "height": 0.3,
+    "base": [
+     20,
+     -45,
+     2.4
+    ],
+    "operation": "join",
+    "name": "PinRoot6"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 2.8,
+    "height": 0.6,
+    "base": [
+     20,
+     -45,
+     2.7
+    ],
+    "operation": "join",
+    "name": "PinShaft6"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 2.8,
+    "top_diameter": 1.4,
+    "height": 0.4,
+    "base": [
+     20,
+     -45,
+     3.3
+    ],
+    "operation": "join",
+    "name": "PinTip6"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 9,
+    "height": 0.8,
+    "base": [
+     -45,
+     -45,
+     3.2
+    ],
+    "operation": "cut",
+    "name": "GrooveCone7"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 6.3,
+    "height": 0.8,
+    "base": [
+     -45,
+     -45,
+     2.4
+    ],
+    "operation": "cut",
+    "name": "GrooveSeat7"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 3.0,
+    "top_diameter": 2.8,
+    "height": 0.3,
+    "base": [
+     -45,
+     -45,
+     2.4
+    ],
+    "operation": "join",
+    "name": "PinRoot7"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 2.8,
+    "height": 0.6,
+    "base": [
+     -45,
+     -45,
+     2.7
+    ],
+    "operation": "join",
+    "name": "PinShaft7"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 2.8,
+    "top_diameter": 1.4,
+    "height": 0.4,
+    "base": [
+     -45,
+     -45,
+     3.3
+    ],
+    "operation": "join",
+    "name": "PinTip7"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 6.3,
+    "top_diameter": 9,
+    "height": 0.8,
+    "base": [
+     45,
+     -45,
+     3.2
+    ],
+    "operation": "cut",
+    "name": "GrooveCone8"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 6.3,
+    "height": 0.8,
+    "base": [
+     45,
+     -45,
+     2.4
+    ],
+    "operation": "cut",
+    "name": "GrooveSeat8"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 3.0,
+    "top_diameter": 2.8,
+    "height": 0.3,
+    "base": [
+     45,
+     -45,
+     2.4
+    ],
+    "operation": "join",
+    "name": "PinRoot8"
+   }
+  },
+  {
+   "command": "solid.cylinder",
+   "params": {
+    "diameter": 2.8,
+    "height": 0.6,
+    "base": [
+     45,
+     -45,
+     2.7
+    ],
+    "operation": "join",
+    "name": "PinShaft8"
+   }
+  },
+  {
+   "command": "solid.cone",
+   "params": {
+    "diameter": 2.8,
+    "top_diameter": 1.4,
+    "height": 0.4,
+    "base": [
+     45,
+     -45,
+     3.3
+    ],
+    "operation": "join",
+    "name": "PinTip8"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "MarkA1",
+    "offset": 4
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "A",
+    "at": [
+     -36,
+     -10
+    ],
+    "height": 4.5,
+    "align": "center",
+    "vertical_align": "middle"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "distance": 0.6,
+    "direction": "negative",
+    "operation": "cut",
+    "name": "MarkCutA1"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "MarkA2",
+    "offset": 4
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "A",
+    "at": [
+     -20,
+     -36
+    ],
+    "height": 4.5,
+    "align": "center",
+    "vertical_align": "middle"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "distance": 0.6,
+    "direction": "negative",
+    "operation": "cut",
+    "name": "MarkCutA2"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "MarkA3",
+    "offset": 4
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "A",
+    "at": [
+     36,
+     -45
+    ],
+    "height": 4.5,
+    "align": "center",
+    "vertical_align": "middle"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "distance": 0.6,
+    "direction": "negative",
+    "operation": "cut",
+    "name": "MarkCutA3"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "MarkC4",
+    "offset": 4
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "C",
+    "at": [
+     36,
+     -10
+    ],
+    "height": 4.5,
+    "align": "center",
+    "vertical_align": "middle"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "distance": 0.6,
+    "direction": "negative",
+    "operation": "cut",
+    "name": "MarkCutC4"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "MarkC5",
+    "offset": 4
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "C",
+    "at": [
+     20,
+     -36
+    ],
+    "height": 4.5,
+    "align": "center",
+    "vertical_align": "middle"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "distance": 0.6,
+    "direction": "negative",
+    "operation": "cut",
+    "name": "MarkCutC5"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "MarkC6",
+    "offset": 4
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "C",
+    "at": [
+     -36,
+     -45
+    ],
+    "height": 4.5,
+    "align": "center",
+    "vertical_align": "middle"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "distance": 0.6,
+    "direction": "negative",
+    "operation": "cut",
+    "name": "MarkCutC6"
+   }
+  },
+  {
+   "command": "sketch.create",
+   "params": {
+    "plane": "XY",
+    "name": "MarkTop",
+    "offset": 7
+   }
+  },
+  {
+   "command": "sketch.text",
+   "params": {
+    "text": "^ TOP",
+    "at": [
+     45,
+     54.2
+    ],
+    "height": 4,
+    "align": "center",
+    "vertical_align": "middle"
+   }
+  },
+  {
+   "command": "sketch.finish",
+   "params": {}
+  },
+  {
+   "command": "solid.extrude",
+   "params": {
+    "distance": 0.5,
+    "direction": "negative",
+    "operation": "cut",
+    "name": "MarkCutTop"
+   }
+  }
+ ]
+}
