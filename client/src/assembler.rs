@@ -384,6 +384,23 @@ impl FrameAssembler {
         }
     }
 
+    /// 映像の流れではないパケット(ANNOUNCE・CONFIG 応答)の seq を追う。
+    ///
+    /// ★**大きな飛びは数えない。** ボードは送り先でない相手への応答にも「いまの seq」を
+    ///   載せる。他の Viewer に奪われた後は映像が止まって応答だけが届き、その seq は
+    ///   新しい相手への映像で進んでいるので、毎秒数万個を落としたように見えた。
+    ///   こちらが送り先のままで本当に落としたなら、次の映像・音声の seq が同じ飛びを
+    ///   示すので、そちらで数えられる
+    fn track_reply_seq(&mut self, seq: u16, rx: std::time::Instant) {
+        self.finish_seq_if_idle(rx);
+        if self.last_seq.is_some_and(|last| {
+            (u64::BITS..0x8000).contains(&u32::from(seq.wrapping_sub(last)))
+        }) {
+            return;
+        }
+        self.track_seq(seq, rx);
+    }
+
     fn track_seq(&mut self, seq: u16, rx: std::time::Instant) {
         self.finish_seq_if_idle(rx);
         self.last_seq_rx = Some(rx);
@@ -484,7 +501,7 @@ impl FrameAssembler {
                 None
             }
             Packet::Announce(a) => {
-                self.track_seq(a.seq, rx); // ANNOUNCEも共通seq空間を消費する
+                self.track_reply_seq(a.seq, rx); // ANNOUNCEも共通seq空間を消費する
                 None
             }
             Packet::Mode(m) => {
@@ -826,7 +843,7 @@ impl FrameAssembler {
                     || (ptype == proto::TYPE_CONFIG
                         && flags & proto::CFG_FLAG_REPLY != 0)
                 {
-                    self.track_seq(seq, rx);
+                    self.track_reply_seq(seq, rx);
                 }
                 None
             }
