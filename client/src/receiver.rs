@@ -132,6 +132,8 @@ pub struct StatsSnapshot {
     pub lost_packets: u64,
     /// 秒間パケット数(直近の集計区間)
     pub pps: f32,
+    /// 秒間に受けた UDP の数。まとめ送りのときは pps より少ない
+    pub dps: f32,
     /// 直近の集計区間で増えた lost の毎秒
     pub lost_per_s: f32,
     /// 受信スレッドのキューが満杯で捨てた数。lost の内訳を分ける
@@ -901,6 +903,12 @@ pub struct Shared {
     /// UI →受信スレッド: ジャンボフレームを使いたい(設定)。ボードが対応していて
     /// (caps bit6)、まだ失敗していなければ SUBSCRIBE で頼む
     pub jumbo_want: AtomicBool,
+    /// UI →受信スレッド: 複数のラインを1つの UDP にまとめて受けたい(設定)。
+    /// ボードが対応していれば(caps bit7)SUBSCRIBE で頼む。ジャンボとは独立で、
+    /// まとめる上限は max_payload(標準なら 1472)
+    pub bundle_want: AtomicBool,
+    /// 受けた UDP の数(`Stats::packets` はまとめた中のラインも1つずつ数える)
+    datagrams: AtomicU64,
     /// 受信スレッド→UI: いまジャンボを頼んでいる
     pub jumbo_active: AtomicBool,
     /// 受信スレッド→UI: 頼んだのに届かないので標準に戻した。UI が設定を
@@ -1565,10 +1573,11 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
             if let (Some(c), true) = (claim.as_ref(), action != crate::link::Action::None) {
                 let mac = c.mac;
                 let mp = jumbo_request(&shared, &mac);
+                let bundle = bundle_request(&shared, &mac);
                 let pkt = if action == crate::link::Action::Take {
-                    proto::pack_take(sub_seq, &mac, mp)
+                    proto::pack_take(sub_seq, &mac, mp, bundle)
                 } else {
-                    proto::pack_renew(sub_seq, &mac, mp)
+                    proto::pack_renew(sub_seq, &mac, mp, bundle)
                 };
                 // ★**送信失敗を黙って捨てない。** 以前は `let _ =` で捨てていたので、
                 //   VPNで送れないときの症状が「何も映らない」だけになり、原因を
@@ -1877,7 +1886,7 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
 
         // 受信スレッドから受け取る。ここでパース以降を全部やるが、受信側は
         // 待たされないので取りこぼしにはつながらない。
-        let (buf, n, src_ip, rx_t, rx_if) = match rx.recv_timeout(Duration::from_millis(200)) {
+        let (dgram, dgram_len, src_ip, rx_t, rx_if) = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => {
                 got_any = true;
                 v
@@ -1891,259 +1900,261 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
                 continue;
             }
         };
-        bytes_since += n as u64;
-        if n >= 3 {
-            let k = match buf[2] {
-                proto::TYPE_LINE => 0,
-                proto::TYPE_AUDIO => 1,
-                proto::TYPE_MODE => 2,
-                proto::TYPE_INFO => 3,
-                proto::TYPE_CONFIG => 4,
-                _ => 5,
-            };
-            shared.kind_counts[k].fetch_add(1, Ordering::Relaxed);
-        }
-
-        // CONFIG応答(ボードが受理した現在値)を端末に出す。設定が届いているか、
-        // どの値が入ったかを確認できるようにする。
-        if n >= 24 && buf[2] == proto::TYPE_CONFIG
-            && buf[3] & proto::CFG_FLAG_REPLY != 0
-        {
-            let key = u16::from_le_bytes([buf[18], buf[19]]);
-            let val = u32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]);
-            if shared.gain_sampling.load(Ordering::Relaxed) {
-                if let Some(c) = shared.gain_capture.lock().unwrap().as_mut() {
-                    if c.ip == src_ip { c.reply(key, val, rx_t); }
-                }
-            }
-            let name = match key {
-                proto::CFG_KEY_VBP => "vbp",
-                proto::CFG_KEY_HS_OFFSET => "hs_offset",
-                proto::CFG_KEY_PLL_DIVIDE => "pll_divide",
-                proto::CFG_KEY_INTERLACE => "interlace",
-                proto::CFG_KEY_F2_ROW => "f2_row",
-                proto::CFG_KEY_FIELD_SWAP => "field_swap",
-                _ => "key",
-            };
-            // 往復時間の問い合わせへの応答なら数える(100msおきなので端末には出さない)
-            let probe = key == proto::CFG_KEY_BUILD_ID
-                && shared.rtt.lock().unwrap().on_reply(rx_t);
-            // 表示遅延の計測は集計を数百msおきに読むので、端末を埋めないよう出さない
-            if !probe && !(proto::CFG_KEY_PLAT_CTL..=proto::CFG_KEY_PLAT_SUM).contains(&key) {
-                eprintln!("[{:7}] config reply: {name}(0x{key:04x}) = {val}", log_ms());
-            }
-            shared.config_state.lock().unwrap().insert(key, val);
-        }
-
-        // モード変化を端末にログする(モード表を作る調査用)。ボードが毎秒送る
-        // 実測値なので、X68000のモードを切り替えると1行出る。Viewerを開いたまま
-        // 操作できるように、専用ツールではなくここで記録する。
-        if n >= 3 && buf[2] == proto::TYPE_MODE {
-            if let Ok(Packet::Mode(m)) = proto::parse(&buf[..n]) {
-                {
-                    let band = crate::geometry::band_of(m.hfreq_mhz_x1000 as f32 / 1_000_000.0);
-                    let mut mb = shared.mode_band.lock().unwrap();
-                    mb.repeats = if mb.seq > 0 && mb.band == band { mb.repeats + 1 } else { 1 };
-                    mb.band = band;
-                    mb.vactive = m.vactive as u32;
-                    mb.frame_clocks = m.frame_clocks;
-                    mb.fv = crate::geometry::fv_hz(&m);
-                    mb.seq += 1;
-                    // RCX_MODE_LOG=1 のときは1つ残らず出す(切り替えの途中に何が
-                    // 届いたかを見るため。毎秒2本ほど出るので普段は出さない)。
-                    // fc/fl は1フレームの組の生の値(0 = 付いていない/測れていない)
-                    if mode_log_enabled() {
-                        eprintln!(
-                            "[{:7}] MODE  h {:.3}kHz v {:.2}Hz  fc {} fl {}  vact {} htot {}  band {} x{}",
-                            log_ms(), m.hfreq_mhz_x1000 as f64 / 1e6,
-                            m.vfreq_mhz_x1000 as f64 / 1e3, m.frame_clocks, m.frame_lines,
-                            m.vactive, m.htotal, band, mb.repeats);
-                    }
-                }
-                // 実測値は測定分解能のぶん常に揺れる(fHは1秒窓の計数なので±1Hz、
-                // fVは8秒積算で0.125Hz刻み)。量子化では境界で必ずばたつくので、
-                // 相対誤差のしきい値で「本当にモードが変わったか」を判定する。
-                let changed = match mode_key {
-                    None => true,
-                    Some(p) => {
-                        let rel = |a: u32, b: u32, tol: f64| {
-                            let (a, b) = (a as f64, b as f64);
-                            (a - b).abs() > b.max(1.0) * tol
-                        };
-                        p.0 != m.hactive || p.1 != m.vactive
-                            || p.2 != m.htotal || p.3 != m.vtotal
-                            || rel(m.dotclk_hz, p.4, 0.01)
-                            || rel(m.hfreq_mhz_x1000, p.5, 0.01)
-                            || rel(m.vfreq_mhz_x1000, p.6, 0.02)
-                    }
+        bytes_since += dgram_len as u64;
+        shared.datagrams.fetch_add(1, Ordering::Relaxed);
+        // まとめ送り(CAP_BUNDLE)なら、1つの UDP に複数の LINE が入っている
+        for buf in proto::split(&dgram[..dgram_len]) {
+            let n = buf.len();
+            if n >= 3 {
+                let k = match buf[2] {
+                    proto::TYPE_LINE => 0,
+                    proto::TYPE_AUDIO => 1,
+                    proto::TYPE_MODE => 2,
+                    proto::TYPE_INFO => 3,
+                    proto::TYPE_CONFIG => 4,
+                    _ => 5,
                 };
-                if changed {
-                    mode_key = Some((
-                        m.hactive, m.vactive, m.htotal, m.vtotal,
-                        m.dotclk_hz, m.hfreq_mhz_x1000, m.vfreq_mhz_x1000,
-                    ));
-                    eprintln!(
-                        "mode: active {}x{}  total {}x{}  dotclk {:.4}MHz  \
-                         h {:.3}kHz  v {:.2}Hz",
-                        m.hactive, m.vactive, m.htotal, m.vtotal,
-                        m.dotclk_hz as f64 / 1e6,
-                        m.hfreq_mhz_x1000 as f64 / 1e6,
-                        m.vfreq_mhz_x1000 as f64 / 1e3
-                    );
-                }
+                shared.kind_counts[k].fetch_add(1, Ordering::Relaxed);
             }
-        }
 
-        // 発見情報はアセンブラと別に集計(送信元アドレスが正)
-        if let Ok(Packet::Announce(a)) = proto::parse(&buf[..n]) {
+            // CONFIG応答(ボードが受理した現在値)を端末に出す。設定が届いているか、
+            // どの値が入ったかを確認できるようにする。
+            if n >= 24 && buf[2] == proto::TYPE_CONFIG
+                && buf[3] & proto::CFG_FLAG_REPLY != 0
             {
-                let mut boards = shared.boards.lock().unwrap();
-                upsert_board(&mut boards, &src_ip.to_string(), &a, Instant::now());
+                let key = u16::from_le_bytes([buf[18], buf[19]]);
+                let val = u32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]);
+                if shared.gain_sampling.load(Ordering::Relaxed) {
+                    if let Some(c) = shared.gain_capture.lock().unwrap().as_mut() {
+                        if c.ip == src_ip { c.reply(key, val, rx_t); }
+                    }
+                }
+                let name = match key {
+                    proto::CFG_KEY_VBP => "vbp",
+                    proto::CFG_KEY_HS_OFFSET => "hs_offset",
+                    proto::CFG_KEY_PLL_DIVIDE => "pll_divide",
+                    proto::CFG_KEY_INTERLACE => "interlace",
+                    proto::CFG_KEY_F2_ROW => "f2_row",
+                    proto::CFG_KEY_FIELD_SWAP => "field_swap",
+                    _ => "key",
+                };
+                // 往復時間の問い合わせへの応答なら数える(100msおきなので端末には出さない)
+                let probe = key == proto::CFG_KEY_BUILD_ID
+                    && shared.rtt.lock().unwrap().on_reply(rx_t);
+                // 表示遅延の計測は集計を数百msおきに読むので、端末を埋めないよう出さない
+                if !probe && !(proto::CFG_KEY_PLAT_CTL..=proto::CFG_KEY_PLAT_SUM).contains(&key) {
+                    eprintln!("[{:7}] config reply: {name}(0x{key:04x}) = {val}", log_ms());
+                }
+                shared.config_state.lock().unwrap().insert(key, val);
             }
-            if let Some(i) = rx_if {
-                paths.on_announce(a.mac, i, Instant::now());
-            }
-            // ★**映像を受ける NIC 以外に届いた ANNOUNCE で「奪われた」と疑わない。**
-            //   発見の問いかけは全 NIC へ出すので、Wi-Fi 側への返事は「送信中・あなた宛
-            //   でない」になる(ボードから見て宛先のアドレスが違う)
-            if via.is_none() || rx_if.is_none() || rx_if == via {
-                link.on_announce(a.mac, a.flags, Instant::now());
-            }
-        }
-        // 映像の流れは送り先にしか来ない。来ている間はつながっている
-        if n >= 3 && matches!(buf[2], proto::TYPE_LINE | proto::TYPE_MODE | proto::TYPE_AUDIO) {
-            link.on_stream(Instant::now());
-        }
-        // ★**映像の送り元以外のパケットは組み立てに渡さない。** 組み立て側は seq の
-        //   飛びを lost に数えるが、seq はボードごとの別の数列。同じ LAN の別のボードも
-        //   (発見用の SUBSCRIBE に応えて)1秒ごとに ANNOUNCE をこちらへ送ってくるので、
-        //   交互に届くたびに数万の「飛び」になり、1つも落としていないのに lost が
-        //   18万に達して自動の間引きまで入った(2026-11-22、実機 + ダミーデバイス)。
-        //   送り元は映像(LINE/MODE/AUDIO)が来るたびに取り直すので、ボードを
-        //   切り替えても新しい方に移る
-        if n >= 3 && matches!(buf[2], proto::TYPE_LINE | proto::TYPE_MODE | proto::TYPE_AUDIO) {
-            stream_src = Some(src_ip);
-        }
-        if stream_src.is_some_and(|s| s != src_ip) {
-            let _ = free_tx.send(buf);
-            continue;
-        }
-        // ★**奪われた後に届いた残りは描かない。** 消した画面に古い絵が戻る。
-        if link.state == crate::link::State::Taken {
-            let _ = free_tx.send(buf);
-            continue;
-        }
-        // NIC の設定中は組み立てない(`Shared::paused`)
-        let paused = shared.paused.load(Ordering::Relaxed);
-        if paused != was_paused {
-            was_paused = paused;
-            if paused {
-                blank_screen(&shared, &repaint);
-            } else {
-                asm.resync_seq();
-            }
-        }
-        if paused {
-            let _ = free_tx.send(buf);
-            continue;
-        }
 
-        // UIから残光が変わっていたら取り込む(フレーム完成時だけで十分)
-        if let Some(d) = shared.interlace_decay.lock().unwrap().take() {
-            asm.set_interlace_decay(d);
-        }
-        if let Some(v) = shared.raw_view.lock().unwrap().take() {
-            asm.set_raw_view(v);
-        }
-        if let Some(v) = shared.field_view.lock().unwrap().take() {
-            asm.set_field_view(v);
-        }
-        if let Some(a) = shared.adjust.lock().unwrap().take() {
-            asm.set_adjust(a);
-        }
-        asm.tail = *shared.tail.lock().unwrap();
-        asm.dot_code = shared.dot_code.load(Ordering::Relaxed);
-        asm.dots512 = shared.dots512.load(Ordering::Relaxed);
-        let native = shared.native_correction.load(Ordering::Relaxed);
-        asm.dot_a_milli = native & 0xffff;
-        asm.dot_right_milli = native >> 16;
-        asm.ycbcr = shared.ycbcr.load(Ordering::Relaxed);
-        asm.palette = crate::palette::Palette::from_u8(shared.palette.load(Ordering::Relaxed));
-        asm.comb3d = shared.comb3d.load(Ordering::Relaxed);
-        asm.slices = shared.slices.load(Ordering::Relaxed);
-        asm.deint = crate::assembler::Deint::from_u8(shared.deint.load(Ordering::Relaxed));
-        asm.deint_debug = shared.deint_debug.load(Ordering::Relaxed);
-        asm.deint_tint = shared.deint_tint.load(Ordering::Relaxed);
-        if shared.gain_sampling.load(Ordering::Relaxed) && buf.get(2) == Some(&proto::TYPE_LINE) {
-            if let Ok(Packet::Line(line)) = proto::parse(&buf[..n]) {
-                if let Some(capture) = shared.gain_capture.lock().unwrap().as_mut() {
-                    if capture.ip == src_ip { capture.feed(&line, rx_t); }
+            // モード変化を端末にログする(モード表を作る調査用)。ボードが毎秒送る
+            // 実測値なので、X68000のモードを切り替えると1行出る。Viewerを開いたまま
+            // 操作できるように、専用ツールではなくここで記録する。
+            if n >= 3 && buf[2] == proto::TYPE_MODE {
+                if let Ok(Packet::Mode(m)) = proto::parse(buf) {
+                    {
+                        let band = crate::geometry::band_of(m.hfreq_mhz_x1000 as f32 / 1_000_000.0);
+                        let mut mb = shared.mode_band.lock().unwrap();
+                        mb.repeats = if mb.seq > 0 && mb.band == band { mb.repeats + 1 } else { 1 };
+                        mb.band = band;
+                        mb.vactive = m.vactive as u32;
+                        mb.frame_clocks = m.frame_clocks;
+                        mb.fv = crate::geometry::fv_hz(&m);
+                        mb.seq += 1;
+                        // RCX_MODE_LOG=1 のときは1つ残らず出す(切り替えの途中に何が
+                        // 届いたかを見るため。毎秒2本ほど出るので普段は出さない)。
+                        // fc/fl は1フレームの組の生の値(0 = 付いていない/測れていない)
+                        if mode_log_enabled() {
+                            eprintln!(
+                                "[{:7}] MODE  h {:.3}kHz v {:.2}Hz  fc {} fl {}  vact {} htot {}  band {} x{}",
+                                log_ms(), m.hfreq_mhz_x1000 as f64 / 1e6,
+                                m.vfreq_mhz_x1000 as f64 / 1e3, m.frame_clocks, m.frame_lines,
+                                m.vactive, m.htotal, band, mb.repeats);
+                        }
+                    }
+                    // 実測値は測定分解能のぶん常に揺れる(fHは1秒窓の計数なので±1Hz、
+                    // fVは8秒積算で0.125Hz刻み)。量子化では境界で必ずばたつくので、
+                    // 相対誤差のしきい値で「本当にモードが変わったか」を判定する。
+                    let changed = match mode_key {
+                        None => true,
+                        Some(p) => {
+                            let rel = |a: u32, b: u32, tol: f64| {
+                                let (a, b) = (a as f64, b as f64);
+                                (a - b).abs() > b.max(1.0) * tol
+                            };
+                            p.0 != m.hactive || p.1 != m.vactive
+                                || p.2 != m.htotal || p.3 != m.vtotal
+                                || rel(m.dotclk_hz, p.4, 0.01)
+                                || rel(m.hfreq_mhz_x1000, p.5, 0.01)
+                                || rel(m.vfreq_mhz_x1000, p.6, 0.02)
+                        }
+                    };
+                    if changed {
+                        mode_key = Some((
+                            m.hactive, m.vactive, m.htotal, m.vtotal,
+                            m.dotclk_hz, m.hfreq_mhz_x1000, m.vfreq_mhz_x1000,
+                        ));
+                        eprintln!(
+                            "mode: active {}x{}  total {}x{}  dotclk {:.4}MHz  \
+                             h {:.3}kHz  v {:.2}Hz",
+                            m.hactive, m.vactive, m.htotal, m.vtotal,
+                            m.dotclk_hz as f64 / 1e6,
+                            m.hfreq_mhz_x1000 as f64 / 1e6,
+                            m.vfreq_mhz_x1000 as f64 / 1e3
+                        );
+                    }
                 }
             }
-        }
-        asm.loupe_enabled = shared.loupe_enabled.load(Ordering::Relaxed);
-        let fed = asm.feed_at(&buf[..n], rx_t);
-        if let Some(sl) = asm.take_slice() {
-            let mut q = shared.slices_q.lock().unwrap();
-            // 描画側が止まっている(画面が隠れている等)なら溜めない。
-            // フレーム全体が届けばそれで追いつく
-            if q.len() >= 64 {
-                q.clear();
-            }
-            q.push_back(sl);
-            drop(q);
-            repaint();
-        }
-        if let Some(mut frame) = fed.or_else(|| asm.take_decoded()) {
-            frame_rate.frame(Instant::now());
-            *shared.mode.lock().unwrap() = asm.mode.clone();
-            // UI は Arc を受け取るだけ。GPU 転送と並行して次のフレームを公開できる。
-            let t_wait = Instant::now();
-            let mut latest = shared.frame.lock().unwrap();
-            if let Some(stamps) = frame.stamps.as_mut() {
-                stamps.published = Instant::now();
-            }
-            let frame = Arc::new(frame);
-            if let Some(tap) = shared.frame_tap.lock().unwrap().as_ref() {
-                let at = frame.stamps.as_ref().map_or_else(Instant::now, |s| s.first);
-                let fv = asm.mode.as_ref().map_or(0.0, |m| m.fv_exact());
-                if tap.tx.try_send(TapFrame { frame: frame.clone(), at, fv }).is_err() {
-                    tap.dropped.fetch_add(1, Ordering::Relaxed);
+
+            // 発見情報はアセンブラと別に集計(送信元アドレスが正)
+            if let Ok(Packet::Announce(a)) = proto::parse(buf) {
+                {
+                    let mut boards = shared.boards.lock().unwrap();
+                    upsert_board(&mut boards, &src_ip.to_string(), &a, Instant::now());
+                }
+                if let Some(i) = rx_if {
+                    paths.on_announce(a.mac, i, Instant::now());
+                }
+                // ★**映像を受ける NIC 以外に届いた ANNOUNCE で「奪われた」と疑わない。**
+                //   発見の問いかけは全 NIC へ出すので、Wi-Fi 側への返事は「送信中・あなた宛
+                //   でない」になる(ボードから見て宛先のアドレスが違う)
+                if via.is_none() || rx_if.is_none() || rx_if == via {
+                    link.on_announce(a.mac, a.flags, Instant::now());
                 }
             }
-            let old = latest.replace(frame);
-            shared.frame_gen.fetch_add(1, Ordering::Release);
-            drop(latest);
-            let us = t_wait.elapsed().as_micros() as u64;
-            publish_wait_us = publish_wait_us.saturating_add(us);
-            if us > publish_wait_max_us { publish_wait_max_us = us; }
-            repaint();
-            // ★**計測は渡した後に、1つ前のフレームで行う。** 以前は渡す前に新しい
-            //   フレームで計測していた。計測は2〜8フレームに1回ずつ重く(最大約5ms)、
-            //   その回だけ渡すのが遅れて表示の間隔が 12.5ms / 23.5ms に割れた。
-            //   到着は 18.03±0.1ms と正確なのに、60Hz のモニタでは同じ
-            //   リフレッシュに2枚入ったフレームが捨てられていた(全画面で約5%)。
-            //   統計が1フレーム遅れるだけなので、計測の意味は変わらない。
-            if let Some(old) = old {
-                // ★**モバイルでは4フレームに1回だけ測る。** 4つともフレーム全体を
-                //   走査するので、Pixel 10 で 8fsc のコンポジットでは1コアの
-                //   約3割を使っていた。表示用の統計なので間引いても困らない
-                meter_tick = meter_tick.wrapping_add(1);
-                if meter_tick % METER_EVERY == 0 {
-                    meters.offer(&old);
+            // 映像の流れは送り先にしか来ない。来ている間はつながっている
+            if n >= 3 && matches!(buf[2], proto::TYPE_LINE | proto::TYPE_MODE | proto::TYPE_AUDIO) {
+                link.on_stream(Instant::now());
+            }
+            // ★**映像の送り元以外のパケットは組み立てに渡さない。** 組み立て側は seq の
+            //   飛びを lost に数えるが、seq はボードごとの別の数列。同じ LAN の別のボードも
+            //   (発見用の SUBSCRIBE に応えて)1秒ごとに ANNOUNCE をこちらへ送ってくるので、
+            //   交互に届くたびに数万の「飛び」になり、1つも落としていないのに lost が
+            //   18万に達して自動の間引きまで入った(2026-11-22、実機 + ダミーデバイス)。
+            //   送り元は映像(LINE/MODE/AUDIO)が来るたびに取り直すので、ボードを
+            //   切り替えても新しい方に移る
+            if n >= 3 && matches!(buf[2], proto::TYPE_LINE | proto::TYPE_MODE | proto::TYPE_AUDIO) {
+                stream_src = Some(src_ip);
+            }
+            if stream_src.is_some_and(|s| s != src_ip) {
+                continue;
+            }
+            // ★**奪われた後に届いた残りは描かない。** 消した画面に古い絵が戻る。
+            if link.state == crate::link::State::Taken {
+                continue;
+            }
+            // NIC の設定中は組み立てない(`Shared::paused`)
+            let paused = shared.paused.load(Ordering::Relaxed);
+            if paused != was_paused {
+                was_paused = paused;
+                if paused {
+                    blank_screen(&shared, &repaint);
+                } else {
+                    asm.resync_seq();
                 }
-                // 転送中・測定中なら次回以降に回収。新たな読み手は最新フレームだけを取る。
-                retired.push(old);
-                if let Some(f) = take_idle(&mut retired) {
-                    asm.loupe_spare = f.raw_rgb.filter(|_| asm.loupe_enabled);
-                    asm.recycle(f.rgba);
+            }
+            if paused {
+                continue;
+            }
+
+            // UIから残光が変わっていたら取り込む(フレーム完成時だけで十分)
+            if let Some(d) = shared.interlace_decay.lock().unwrap().take() {
+                asm.set_interlace_decay(d);
+            }
+            if let Some(v) = shared.raw_view.lock().unwrap().take() {
+                asm.set_raw_view(v);
+            }
+            if let Some(v) = shared.field_view.lock().unwrap().take() {
+                asm.set_field_view(v);
+            }
+            if let Some(a) = shared.adjust.lock().unwrap().take() {
+                asm.set_adjust(a);
+            }
+            asm.tail = *shared.tail.lock().unwrap();
+            asm.dot_code = shared.dot_code.load(Ordering::Relaxed);
+            asm.dots512 = shared.dots512.load(Ordering::Relaxed);
+            let native = shared.native_correction.load(Ordering::Relaxed);
+            asm.dot_a_milli = native & 0xffff;
+            asm.dot_right_milli = native >> 16;
+            asm.ycbcr = shared.ycbcr.load(Ordering::Relaxed);
+            asm.palette = crate::palette::Palette::from_u8(shared.palette.load(Ordering::Relaxed));
+            asm.comb3d = shared.comb3d.load(Ordering::Relaxed);
+            asm.slices = shared.slices.load(Ordering::Relaxed);
+            asm.deint = crate::assembler::Deint::from_u8(shared.deint.load(Ordering::Relaxed));
+            asm.deint_debug = shared.deint_debug.load(Ordering::Relaxed);
+            asm.deint_tint = shared.deint_tint.load(Ordering::Relaxed);
+            if shared.gain_sampling.load(Ordering::Relaxed) && buf.get(2) == Some(&proto::TYPE_LINE) {
+                if let Ok(Packet::Line(line)) = proto::parse(buf) {
+                    if let Some(capture) = shared.gain_capture.lock().unwrap().as_mut() {
+                        if capture.ip == src_ip { capture.feed(&line, rx_t); }
+                    }
+                }
+            }
+            asm.loupe_enabled = shared.loupe_enabled.load(Ordering::Relaxed);
+            let fed = asm.feed_at(buf, rx_t);
+            if let Some(sl) = asm.take_slice() {
+                let mut q = shared.slices_q.lock().unwrap();
+                // 描画側が止まっている(画面が隠れている等)なら溜めない。
+                // フレーム全体が届けばそれで追いつく
+                if q.len() >= 64 {
+                    q.clear();
+                }
+                q.push_back(sl);
+                drop(q);
+                repaint();
+            }
+            if let Some(mut frame) = fed.or_else(|| asm.take_decoded()) {
+                frame_rate.frame(Instant::now());
+                *shared.mode.lock().unwrap() = asm.mode.clone();
+                // UI は Arc を受け取るだけ。GPU 転送と並行して次のフレームを公開できる。
+                let t_wait = Instant::now();
+                let mut latest = shared.frame.lock().unwrap();
+                if let Some(stamps) = frame.stamps.as_mut() {
+                    stamps.published = Instant::now();
+                }
+                let frame = Arc::new(frame);
+                if let Some(tap) = shared.frame_tap.lock().unwrap().as_ref() {
+                    let at = frame.stamps.as_ref().map_or_else(Instant::now, |s| s.first);
+                    let fv = asm.mode.as_ref().map_or(0.0, |m| m.fv_exact());
+                    if tap.tx.try_send(TapFrame { frame: frame.clone(), at, fv }).is_err() {
+                        tap.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                let old = latest.replace(frame);
+                shared.frame_gen.fetch_add(1, Ordering::Release);
+                drop(latest);
+                let us = t_wait.elapsed().as_micros() as u64;
+                publish_wait_us = publish_wait_us.saturating_add(us);
+                if us > publish_wait_max_us { publish_wait_max_us = us; }
+                repaint();
+                // ★**計測は渡した後に、1つ前のフレームで行う。** 以前は渡す前に新しい
+                //   フレームで計測していた。計測は2〜8フレームに1回ずつ重く(最大約5ms)、
+                //   その回だけ渡すのが遅れて表示の間隔が 12.5ms / 23.5ms に割れた。
+                //   到着は 18.03±0.1ms と正確なのに、60Hz のモニタでは同じ
+                //   リフレッシュに2枚入ったフレームが捨てられていた(全画面で約5%)。
+                //   統計が1フレーム遅れるだけなので、計測の意味は変わらない。
+                if let Some(old) = old {
+                    // ★**モバイルでは4フレームに1回だけ測る。** 4つともフレーム全体を
+                    //   走査するので、Pixel 10 で 8fsc のコンポジットでは1コアの
+                    //   約3割を使っていた。表示用の統計なので間引いても困らない
+                    meter_tick = meter_tick.wrapping_add(1);
+                    if meter_tick % METER_EVERY == 0 {
+                        meters.offer(&old);
+                    }
+                    // 転送中・測定中なら次回以降に回収。新たな読み手は最新フレームだけを取る。
+                    retired.push(old);
+                    if let Some(f) = take_idle(&mut retired) {
+                        asm.loupe_spare = f.raw_rgb.filter(|_| asm.loupe_enabled);
+                        asm.recycle(f.rgba);
+                    }
                 }
             }
         }
         // 使い終わったバッファを受信スレッドへ返す。返さないと毎パケット
         // 確保することになり、27000回/秒のアロケーションで元の木阿弥になる。
         // 受信スレッドが終了していて送れなくても、単に落とすだけで害はない。
-        let _ = free_tx.send(buf);
+        let _ = free_tx.send(dgram);
 
         settle.apply(Instant::now(), &mut asm, &shared);
         tick_stats(&shared, &mut asm, &mut last_report,
@@ -2202,6 +2213,13 @@ fn jumbo_request(shared: &Shared, mac: &[u8; 6]) -> u16 {
         shared.jumbo_bad.store(0, Ordering::Relaxed);
     }
     if on { proto::JUMBO_PAYLOAD } else { 0 }
+}
+
+/// SUBSCRIBE でまとめ送りを頼むか。設定がオンで、ボードが対応しているとき
+fn bundle_request(shared: &Shared, mac: &[u8; 6]) -> bool {
+    shared.bundle_want.load(Ordering::Relaxed)
+        && shared.boards.lock().unwrap().get(mac)
+            .is_some_and(|b| b.caps & proto::CAP_BUNDLE != 0)
 }
 
 /// ジャンボを頼んでいる間、集計ごとに落ち方を見て、落ち続けたら標準に戻す。
@@ -2416,6 +2434,7 @@ fn tick_stats(
     let mut stats = shared.stats.lock().unwrap();
     // 毎秒の値は前回の集計との差から出す(組立が作り直されて減ったら 0)
     let pps = asm.stats.packets.saturating_sub(stats.packets) as f32 / secs;
+    let dps = shared.datagrams.swap(0, Ordering::Relaxed) as f32 / secs;
     let lost_per_s = asm.stats.lost_packets.saturating_sub(stats.lost_packets) as f32 / secs;
     // ★**落としたら端末へ1行残す。** パネルの lost は累計しか見せないので、いつ・どの
     //   場面で・何個まとめて落ちたかは記録からしか読めない。NIC の統計はドライバ次第で
@@ -2444,6 +2463,7 @@ fn tick_stats(
     *stats = StatsSnapshot {
         packets: asm.stats.packets,
         pps,
+        dps,
         lost_per_s,
         mbps: (*bytes_since as f32 * 8.0) / secs / 1e6,
         fps: frame_rate.take(secs),

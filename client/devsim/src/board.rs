@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use crate::capture::{CapCfg, LINE_BUFFER_W, MODE_ID};
+use crate::capture::{CapCfg, LINE_BUFFER_W, MODE_ID, PAYLOAD_MAX};
 use crate::machines::{Kind, Mode, Port, Scan};
 use crate::pattern::Options;
 use crate::protocol as proto;
@@ -98,6 +98,9 @@ pub struct Board {
     /// 映像の送り先と失効時刻。期限が切れても送り先は覚えている(RENEW の判定)
     pub sub: Option<SocketAddr>,
     pub sub_until: Option<Instant>,
+    /// 送り先が受けられる UDP ペイロードの上限と、LINE をまとめてよいか
+    pub max_payload: usize,
+    pub bundle: bool,
     pub ann_dest: Option<SocketAddr>,
     pub last_contact: Option<Instant>,
     /// MODE をすぐ送る要求(購読したとき)
@@ -118,7 +121,9 @@ impl Board {
             // gw-v1.6.1 と同じ (major<<12)|(minor<<6)|patch
             fw_version: (1 << 12) | (6 << 6) | 1,
             caps: CAP_EEPROM_MAC | proto::CAP_COMPACT | proto::CAP_LED_IDLE
-                | proto::CAP_FRAME_CLOCKS | proto::CAP_DRGB,
+                | proto::CAP_FRAME_CLOCKS | proto::CAP_DRGB | proto::CAP_JUMBO | proto::CAP_BUNDLE,
+            max_payload: PAYLOAD_MAX,
+            bundle: false,
             regs: HashMap::new(),
             inputs: [None, None, None, None],
             picture: Options { pattern: crate::pattern::Pattern::Composite, moving: true, caption: String::new(), counter: false },
@@ -183,6 +188,7 @@ impl Board {
     pub fn cap_cfg(&self) -> CapCfg {
         let r = |k| self.reg(k);
         CapCfg {
+            max_payload: self.max_payload,
             pll_divide: r(proto::CFG_KEY_PLL_DIVIDE),
             phase: r(proto::CFG_KEY_PHASE),
             vbp: r(proto::CFG_KEY_VBP),
@@ -241,6 +247,9 @@ impl Board {
                         self.log(format!("購読: {from}{}", if renew { " (RENEW)" } else { "" }));
                     }
                     self.sub = Some(from);
+                    let mp = u16::from_le_bytes([pkt[14], pkt[15]]);
+                    self.max_payload = if mp >= proto::JUMBO_PAYLOAD { mp as usize } else { PAYLOAD_MAX };
+                    self.bundle = flags & proto::SUB_FLAG_BUNDLE != 0;
                     self.sub_until = Some(now + SUB_LIFETIME);
                     self.mode_now = true;
                 } else if !only {
@@ -618,7 +627,7 @@ mod tests {
         assert_eq!(a.name, "devsim");
         // 別の Viewer の RENEW は奪わない
         let other: SocketAddr = "192.168.1.21:50000".parse().unwrap();
-        let out = b.handle(&proto::pack_renew(1, &proto::WILDCARD_MAC, 0), other, &mut seq, now);
+        let out = b.handle(&proto::pack_renew(1, &proto::WILDCARD_MAC, 0, false), other, &mut seq, now);
         assert_eq!(b.sub, Some(addr()));
         let Ok(Packet::Announce(a)) = proto::parse(&out[0].1) else { panic!() };
         assert_eq!(a.flags & 6, 2, "STREAMING だが YOURS ではない");

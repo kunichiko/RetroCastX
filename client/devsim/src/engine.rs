@@ -159,6 +159,7 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
     let tunes = AUDIO_SOURCES.map(|s| spawn_tune(s.2));
     let mut buf = vec![0u8; 2048];
     let mut out_pkts: Vec<Vec<u8>> = Vec::new();
+    let mut joined: Vec<u8> = Vec::new();
     // 1秒ごとの統計
     let mut st_at = Instant::now();
     let (mut st_pkts, mut st_bytes, mut st_lines) = (0u32, 0u64, 0u32);
@@ -191,10 +192,12 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
         // ★**周期を切り替える前に送る。** 周期の最後のラインは周期の終わりちょうどに
         //   時刻が来るので、切り替えを先にすると末尾の数十ライン(1ms 分)を捨てていた。
         //   Viewer には1フレームのライン数が毎回揺れて見え、モード切替と誤認された
-        let (dest, subscribed) = {
+        let (dest, subscribed, bundle, max_payload) = {
             let b = sh.board.lock().unwrap();
-            (b.sub, b.subscribed(now))
+            (b.sub, b.subscribed(now), b.bundle, b.max_payload)
         };
+        // まとめ送り: LINE を上限まで連結する。残りは次の LINE 以外を送る前に出す
+        joined.clear();
         if let Some(c) = cur.as_mut() {
             while c.next < c.period.rows.len() {
                 let row = &c.period.rows[c.next];
@@ -222,8 +225,15 @@ pub fn run(sock: UdpSocket, sh: Arc<Shared>) {
                     continue;
                 }
                 for p in &out_pkts {
-                    send(&sock, &sh, p, dest.unwrap(), &mut st_pkts, &mut st_bytes);
+                    if !joined.is_empty() && (!bundle || joined.len() + p.len() > max_payload) {
+                        send(&sock, &sh, &joined, dest.unwrap(), &mut st_pkts, &mut st_bytes);
+                        joined.clear();
+                    }
+                    joined.extend_from_slice(p);
                 }
+            }
+            if !joined.is_empty() {
+                send(&sock, &sh, &joined, dest.unwrap(), &mut st_pkts, &mut st_bytes);
             }
         }
 

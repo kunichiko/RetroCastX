@@ -155,6 +155,7 @@ fn main() -> eframe::Result {
     let mut port = protocol::DEFAULT_PORT;
     let mut subscribe_to = Some("255.255.255.255".to_string());
     let mut headless_secs: Option<u64> = None;
+    let (mut headless_jumbo, mut headless_bundle) = (false, false);
     // --headless のときに完成フレームをPPMへ落とす。絵を目で見られない環境で
     // 「組立・復調までは合っているのか」を切り分けるため
     let mut dump_frame: Option<String> = None;
@@ -223,6 +224,9 @@ fn main() -> eframe::Result {
             "--headless" => {
                 headless_secs = Some(args.next().expect("--headless needs seconds").parse().unwrap())
             }
+            // --headless で、ジャンボフレーム / まとめ送りを頼む(GUI では設定から)
+            "--jumbo" => headless_jumbo = true,
+            "--bundle" => headless_bundle = true,
             // VRR実験用: presentをvsyncから切り離す(wgpu AutoNoVsync)。
             // VRR対応パネルなら「フレームが来たときに出す」に近づく第一歩
             "--no-vsync" => no_vsync = true,
@@ -382,7 +386,8 @@ fn main() -> eframe::Result {
     }
     if let Some(secs) = headless_secs {
         return run_headless(port, bind, subscribe_to, target_mac, secs, decay, interlace_decay,
-                            audio, dump_frame, dump_seq, cfg.dot_a_milli);
+                            audio, dump_frame, dump_seq, cfg.dot_a_milli,
+                            headless_jumbo, headless_bundle);
     }
     if fullscreen_mode {
         let p = fullscreen::FsGeom {
@@ -960,8 +965,12 @@ fn run_headless(
     dump_frame: Option<String>,
     dump_seq: Option<usize>,
     dot_a_milli: u32,
+    jumbo: bool,
+    bundle: bool,
 ) -> eframe::Result {
     let shared = Arc::new(receiver::Shared::default());
+    shared.jumbo_want.store(jumbo, std::sync::atomic::Ordering::Relaxed);
+    shared.bundle_want.store(bundle, std::sync::atomic::Ordering::Relaxed);
     shared.native_correction.store(dot_a_milli, std::sync::atomic::Ordering::Relaxed);
     receiver::spawn(
         receiver::Config { port, bind: bind.clone(), subscribe_to, target_mac, decay, interlace_decay, audio },
@@ -977,9 +986,9 @@ fn run_headless(
             .map(|m| format!("{}x{}", m.hactive, m.vactive))
             .unwrap_or_else(|| "no mode".into());
         println!(
-            "{dims}  {:.1} fps  {:.1} Mbps  frames={} pkts={} lost={} qdrop={} orphan={} skipped={}",
+            "{dims}  {:.1} fps  {:.1} Mbps  frames={} pkts={} lost={} qdrop={} orphan={} skipped={} udp/s={:.0} lines/s={:.0}",
             s.fps, s.mbps, s.frames, s.packets, s.lost_packets, s.queue_drops,
-            s.orphan_lines, s.decode_skipped
+            s.orphan_lines, s.decode_skipped, s.dps, s.pps
         );
         // 音声。**枯渇の切り分け表示を GUI を開かずに読めるように。**
         if let Some(a) = shared.audio.lock().unwrap().clone() {
@@ -1842,6 +1851,8 @@ struct Session {
     /// ジャンボフレームで受ける(settings::Settings::jumbo)。受信スレッドへは
     /// `Shared::jumbo_want` で渡す
     jumbo: bool,
+    /// 複数のラインを1つの UDP にまとめて受ける(`Shared::bundle_want`)
+    bundle: bool,
     /// ジャンボが届かず、受信スレッドが標準に戻した(チェックも外した)。知らせを出す
     jumbo_fell_back: bool,
     /// この PC の NIC のジャンボパケットの設定(Windows のみ。調べるまで None)
@@ -2263,6 +2274,7 @@ impl Session {
         // 最初の SUBSCRIBE から頼めるように、受信スレッドを起こす前に入れる
         // モバイルは頼まない(Wi-Fi はジャンボを通さない。設定に残っていても)
         shared.jumbo_want.store(cfg.jumbo && !MOBILE, Ordering::Relaxed);
+        shared.bundle_want.store(cfg.bundle, Ordering::Relaxed);
         let ctx = egui_ctx.clone();
         let rx_error = receiver::spawn(
             receiver::Config { port, bind: bind.clone(), subscribe_to: subscribe_to.clone(), target_mac, decay, interlace_decay, audio },
@@ -2297,6 +2309,7 @@ impl Session {
             tune_line_alt: false,
             frame_skip_fields: cfg.frame_skip_fields,
             jumbo: cfg.jumbo,
+            bundle: cfg.bundle,
             jumbo_fell_back: false,
             jumbo_nic: None,
             jumbo_nic_recheck_at: None,
@@ -3007,6 +3020,7 @@ impl Session {
             tune_frame_skip: self.tune_frame_skip,
             frame_skip_fields: self.frame_skip_fields,
             jumbo: self.jumbo,
+            bundle: self.bundle,
             ntsc_comb3d: self.ntsc_comb3d,
             dots512: self.dots512,
             deint_mode: self.deint_mode,
