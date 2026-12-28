@@ -79,7 +79,7 @@ fn touch_spacing(ctx: &egui::Context) {
 ///   ずれる。Mode / Stats はほぼ全部が「名前 数値 単位」なので、そのずれが
 ///   いちばん目に付く。1つの monospace ラベルにまとめれば確実に揃う。
 pub fn kv(ui: &mut egui::Ui, key: &str, val: impl AsRef<str>) {
-    ui.monospace(format!("{key:<7}{}", val.as_ref()));
+    ui.monospace(format!("{key:<8}{}", val.as_ref()));
 }
 
 /// スライダー行のラベル列の幅[pt]。

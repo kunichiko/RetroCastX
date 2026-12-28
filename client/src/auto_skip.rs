@@ -31,6 +31,27 @@ pub struct Counts {
     pub skipped: u64,
 }
 
+/// なぜ落とすか。
+///
+/// ★**2つを同じ文で伝えない。** 復調が追いつかないだけなのに「パケットの取りこぼし」と
+///   出し、lost は 0 なので誤判定に見えた(TS-P330 で S 端子、2026-12-28)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// パケットを落としている(通信・受信)
+    Lost,
+    /// 復調が追いつかず、フィールドを飛ばしている(この PC の処理)
+    Behind,
+}
+
+impl Reason {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Lost => "パケットの取りこぼしが続いたため",
+            Self::Behind => "この機器の処理が映像の復調に追いつかないため",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Detector {
     start: Option<(Instant, Counts)>,
@@ -43,14 +64,15 @@ impl Detector {
         *self = Self::default();
     }
 
-    /// 累積値を渡す。取りこぼしが STREAK 区間続いたら true
-    pub fn feed(&mut self, now: Instant, c: Counts) -> bool {
+    /// 累積値を渡す。取りこぼしが STREAK 区間続いたら理由を返す
+    /// (両方なら Lost。落とせば復調する行も欠けるので、そちらが先)
+    pub fn feed(&mut self, now: Instant, c: Counts) -> Option<Reason> {
         let Some((t0, c0)) = self.start else {
             self.start = Some((now, c));
-            return false;
+            return None;
         };
         if now.duration_since(t0) < WINDOW {
-            return false;
+            return None;
         }
         self.start = Some((now, c));
         // 累積値が戻った(受信のやり直し)区間は数えない
@@ -58,7 +80,7 @@ impl Detector {
             || c.skipped < c0.skipped
         {
             self.streak = 0;
-            return false;
+            return None;
         }
         let (p, l) = ((c.packets - c0.packets) as f64, (c.lost - c0.lost) as f64);
         let (f, s) = ((c.fields - c0.fields) as f64, (c.skipped - c0.skipped) as f64);
@@ -69,7 +91,7 @@ impl Detector {
         } else {
             self.streak = 0;
         }
-        self.streak >= STREAK
+        (self.streak >= STREAK).then_some(if lossy { Reason::Lost } else { Reason::Behind })
     }
 }
 
@@ -78,7 +100,7 @@ mod tests {
     use super::*;
 
     /// 5秒ごとに、毎秒 pps パケット・lps 欠落・60 フィールド・sps 飛ばしを足す
-    fn run(d: &mut Detector, windows: &[(u64, u64, u64)]) -> Vec<bool> {
+    fn run(d: &mut Detector, windows: &[(u64, u64, u64)]) -> Vec<Option<Reason>> {
         let t0 = Instant::now();
         let mut c = Counts::default();
         let mut out = vec![d.feed(t0, c)];
@@ -96,7 +118,7 @@ mod tests {
     fn healthy_stream_never_triggers() {
         let mut d = Detector::default();
         let r = run(&mut d, &[(32_000, 1, 0); 10]);
-        assert!(r.iter().all(|x| !x));
+        assert!(r.iter().all(|x| x.is_none()));
     }
 
     #[test]
@@ -104,7 +126,7 @@ mod tests {
         let mut d = Detector::default();
         // iPhone が熱を持ったときの実測(毎秒 24,000 受けて 7,000 落とす)
         let r = run(&mut d, &[(32_000, 1, 0), (24_000, 7_000, 0), (24_000, 7_000, 0)]);
-        assert_eq!(r, vec![false, false, false, true]);
+        assert_eq!(r, vec![None, None, None, Some(Reason::Lost)]);
     }
 
     #[test]
@@ -112,7 +134,7 @@ mod tests {
         let mut d = Detector::default();
         // 欠落は無いが、復調が毎秒 13 フィールド追いつかない(有線の iPhone の実測)
         let r = run(&mut d, &[(32_000, 1, 13), (32_000, 1, 13)]);
-        assert_eq!(r, vec![false, false, true]);
+        assert_eq!(r, vec![None, None, Some(Reason::Behind)]);
     }
 
     #[test]
@@ -121,7 +143,7 @@ mod tests {
         // モード切替などの一瞬の途切れ
         let r = run(&mut d, &[(32_000, 1, 0), (20_000, 12_000, 30), (32_000, 1, 0),
                               (20_000, 12_000, 30), (32_000, 1, 0)]);
-        assert!(r.iter().all(|x| !x));
+        assert!(r.iter().all(|x| x.is_none()));
     }
 
     #[test]
@@ -129,6 +151,6 @@ mod tests {
         let mut d = Detector::default();
         // Wi-Fi の Pixel 程度(毎秒約45)は気にしない
         let r = run(&mut d, &[(32_000, 45, 2); 6]);
-        assert!(r.iter().all(|x| !x));
+        assert!(r.iter().all(|x| x.is_none()));
     }
 }
