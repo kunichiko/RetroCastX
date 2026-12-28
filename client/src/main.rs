@@ -1867,7 +1867,7 @@ struct Session {
     jumbo_fix_done: Option<std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>>,
     /// 走らせている(走らせた)のが有効にする方か(false = 元に戻す方)
     jumbo_fix_enable: bool,
-    /// 取りこぼしが続いたので間引きを自動で 1/2 にしている(auto_skip.rs)。
+    /// 受信か復調が間に合わないので間引きを自動で 1/2 にしている(auto_skip.rs)。
     /// 自動では戻さない。手で間引きを変えると外れる。設定には保存しない
     auto_skipped: Option<auto_skip::Reason>,
     auto_skip: auto_skip::Detector,
@@ -5112,7 +5112,7 @@ impl Session {
         if self.auto_skipped.is_some() && self.tune_frame_skip == 0 { 1 } else { self.tune_frame_skip }
     }
 
-    /// 取りこぼしが続いたら間引きを 1/2 にする(auto_skip.rs)。
+    /// 受信か復調が間に合わない状態が続いたら間引きを 1/2 にする(auto_skip.rs)。
     ///
     /// 手で間引きを入れているとき、ボードを掴んでいないとき、映像が来ていない
     /// ときは見ない
