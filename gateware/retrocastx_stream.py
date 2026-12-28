@@ -23,6 +23,7 @@ Simulation (no hardware):
     .venv/bin/python sim_stream.py
 """
 import argparse
+import math
 import os
 import struct
 
@@ -39,6 +40,7 @@ from litex.soc.integration.builder import Builder
 # ★**2か所に書かない。** ANNOUNCE の初期値とEEPROM未設定時のフォールバックが
 #   食い違うと、「名前を変えていないのに一覧と実機で違う」が起きる。
 from retrocastx_i2c import DEFAULT_BOARD_NAME
+from retrocastx_bundle import LineBundler
 
 # --- ネットワーク設定(暫定; 将来はSPIフラッシュの設定ページから読む) ---
 MAC_ADDRESS = 0x025243580001          # ローカル管理アドレス "RCX"
@@ -209,7 +211,7 @@ class RetroCastXStreamer(LiteXModule):
                  announce_period=1.0, mode_period=1.0, sub_timeout=10.0,
                  announce_ip=HOST_IP, udp_port_nr=UDP_PORT, my_ip=None,
                  caps=None,
-                 mtu_payload=1472, jumbo_payload=None, interlace=False,
+                 mtu_payload=1472, jumbo_payload=None, bundle=False, interlace=False,
                  audio_sources=None, audio_nsamples=240,
                  mac_address=MAC_ADDRESS, capture=None,
                  cfg_vbp=0, cfg_hs_offset=0, cfg_pll_divide=1104,
@@ -346,6 +348,9 @@ class RetroCastXStreamer(LiteXModule):
         J_PX = _frag_px(jumbo_payload) if jumbo else (FRAG_PX_555, FRAG_PX_888,
                                                      FRAG_PX_1, FRAG_PX_4)
         self.sub_jumbo = sub_jumbo = Signal()   # いまの購読者がジャンボを頼んでいる
+        # いまの購読者が、複数の LINE を1つの UDP にまとめてよいと言っている
+        # (SUBSCRIBE の flags bit2)。まとめる処理は retrocastx_bundle.py
+        self.sub_bundle = sub_bundle = Signal()
         FRAG_PX = Signal(16)           # 1断片の最大ピクセル数(形式と購読者で決まる)
         def _pick(i):
             return Mux(sub_jumbo, J_PX[i], (FRAG_PX_555, FRAG_PX_888, FRAG_PX_1, FRAG_PX_4)[i])
@@ -870,6 +875,7 @@ class RetroCastXStreamer(LiteXModule):
                 sub_port.eq(rx_src_port),
                 # offset 14 = 受けられる UDP ペイロードの最大(最終ビートの上位16bit)
                 *([sub_jumbo.eq(rx.data[16:32] >= jumbo_payload)] if jumbo else []),
+                sub_bundle.eq(rx_flags[2]),
                 sub_timer.eq(int(sys_clk_freq * sub_timeout) - 1),
             ).Elif(sub_timer != 0,
                 sub_timer.eq(sub_timer - 1),
@@ -1345,17 +1351,37 @@ class RetroCastXStreamer(LiteXModule):
         #   アドレス、が1クロックに繋がる(約22ns)。sys 45MHz に対し配置次第で
         #   44.8〜47.6MHz と当たり外れが出て、seed 4 では配線が収束しなかった
         #   (2026-11-10)。遅れは1クロック増えるだけ
-        self.submodules.tx_buf = tx_buf = stream.Buffer(
-            udp_port.sink.description, pipe_valid=True, pipe_ready=True)
-        self.comb += tx_buf.source.connect(udp_port.sink)
-        sink = tx_buf.sink
-        self.comb += [
-            sink.ip_address.eq(dst_ip),
-            sink.src_port.eq(udp_port_nr),
-            sink.dst_port.eq(dst_port),
-            sink.length.eq(length),
-            sink.last_be.eq(0b1000),       # 全パケット長が4の倍数
-        ]
+        if bundle:
+            # まとめ送り: ready を切る1段は LineBundler の出口が持つ。手前はデータだけを
+            # 1段受ける。宛先と長さは送出中のレジスタをそのまま見せる(先頭ワードが
+            # 残っている間は変わらない)。以前の tx_buf はこれらも二重に持っていた
+            self.submodules.bundler = bundler = LineBundler(
+                udp_port.sink.description, src_port=udp_port_nr,
+                max_payload=max(mtu_payload, jumbo_payload or 0),
+                timeout_bits=max(round(math.log2(sys_clk_freq * 91e-6)), 1))
+            self.submodules.tx_buf = tx_buf = stream.Buffer([("data", 32)], pipe_valid=True)
+            sink = tx_buf.sink
+            self.comb += [
+                bundler.enable.eq(sub_bundle),
+                bundler.limit.eq(Mux(sub_jumbo, jumbo_payload or mtu_payload, mtu_payload)),
+                tx_buf.source.connect(bundler.sink, keep={"valid", "ready", "last", "data"}),
+                bundler.sink.ip_address.eq(dst_ip),
+                bundler.sink.dst_port.eq(dst_port),
+                bundler.sink.length.eq(length),
+                bundler.source.connect(udp_port.sink),
+            ]
+        else:
+            self.submodules.tx_buf = tx_buf = stream.Buffer(
+                udp_port.sink.description, pipe_valid=True, pipe_ready=True)
+            sink = tx_buf.sink
+            self.comb += [
+                tx_buf.source.connect(udp_port.sink),
+                sink.ip_address.eq(dst_ip),
+                sink.src_port.eq(udp_port_nr),
+                sink.dst_port.eq(dst_port),
+                sink.length.eq(length),
+                sink.last_be.eq(0b1000),       # 全パケット長が4の倍数
+            ]
 
         # ヘッダワードの組み立て(全てリトルエンディアン詰め)
         hdr = Signal(32)
@@ -2001,7 +2027,7 @@ class RetroCastXStream(SoCMini):
                  green_input=3, red_input=3, blue_input=3,
                  pll_divide=1104, hs_offset=0, vs_row_at_sync=525,
                  measure=True, mclk_out=True, auto_vtotal=True, vbp=0,
-                 interlace_cap=0, jumbo_payload=8972, spdif_hist=False):
+                 interlace_cap=0, jumbo_payload=8972, bundle=True, spdif_hist=False):
         from litex_boards.platforms import colorlight_i5
         from liteeth.phy.ecp5rgmii import LiteEthPHYRGMII
         from retrocastx_net import RetroCastXUDPIPCore
@@ -2530,7 +2556,7 @@ class RetroCastXStream(SoCMini):
             udp_port, sys_clk_freq, width=2048, height=2048, fps=60.0,
             # ジャンボフレームで送るときの UDP ペイロードの上限(MTU 9000 → 8972)。
             # 購読者が SUBSCRIBE で頼んだときだけ使い、それ以外は標準の 1472
-            jumbo_payload=jumbo_payload,
+            jumbo_payload=jumbo_payload, bundle=bundle,
             # ★**ボードの名乗りの MAC を渡す**(電線上のポートごとの MAC ではない)。
             #   SUBSCRIBE/CONFIG の宛先照合と ANNOUNCE はこちらで、Viewer は
             #   これでボードを見分ける。
@@ -2540,7 +2566,8 @@ class RetroCastXStream(SoCMini):
             caps=Cat(self.status.mac_valid, C(1, 1), C(1, 1), C(1, 1),
                      C(1 if capture else 0, 1), C(1 if capture else 0, 1),
                      C(1 if jumbo_payload else 0, 1),    # bit6 = CAP_JUMBO
-                     C(0, 9)),
+                     C(1 if bundle else 0, 1),           # bit7 = CAP_BUNDLE
+                     C(0, 8)),
             audio_sources=[(self.i2s.sources[0], 48000),
                            (self.i2s.sources[1], 48000),
                            (self.spdif.source, self.spdif.rate_hz),
@@ -2876,6 +2903,8 @@ def main():
     ap.add_argument("--jumbo-payload", type=int, default=8972,
                     help="ジャンボフレームで送るときの UDP ペイロードの上限(MTU 9000 なら 8972)。"
                          "購読者が SUBSCRIBE で頼んだときだけ使う。0 で無効")
+    ap.add_argument("--no-bundle", action="store_true",
+                    help="複数の LINE を1つの UDP にまとめる機能を入れない")
     ap.add_argument("--spdif-hist", action="store_true",
                     help="S/PDIF のパルス幅分布を数える診断を入れる(キー 0xC0〜0xC6)")
     ap.add_argument("--no-mclk-out", action="store_true",
@@ -2893,6 +2922,7 @@ def main():
                            auto_vtotal=not args.no_auto_vtotal,
                            vbp=args.vbp, interlace_cap=args.interlace,
                            jumbo_payload=args.jumbo_payload or None,
+                           bundle=not args.no_bundle,
                            spdif_hist=args.spdif_hist)
     builder = Builder(soc, output_dir="build/colorlight_i5", compile_software=False)
     builder.build(run=args.build, seed=args.seed)
