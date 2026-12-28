@@ -3122,8 +3122,21 @@ impl Session {
             for (key, text, tip) in opts {
                 if key == profiles::ARCADE {
                     let selected = profiles::by_key(&cur).filter(|p| profiles::is_arcade(p.key));
+                    let label = selected.map_or("アーケード", |p| p.label);
+                    // ★**ComboBox は horizontal_wrapped の中でも折り返さない。** 右端に
+                    //   掛かるとパネルの幅そのものを押し広げ、下の音量やボタンまで画面の
+                    //   外へ出る(iPhone の縦持ち)。入り切らないときは先に改行する
+                    let text_w = ui.fonts_mut(|f| f.layout_no_wrap(
+                        label.to_owned(), egui::TextStyle::Button.resolve(ui.style()),
+                        egui::Color32::WHITE).size().x);
+                    let sp = ui.spacing();
+                    let need = (text_w + sp.icon_spacing + sp.icon_width)
+                        .max(sp.combo_width) + 2.0 * sp.button_padding.x;
+                    if ui.available_size_before_wrap().x < need {
+                        ui.end_row();
+                    }
                     egui::ComboBox::from_id_salt(("arcade_board", port.key()))
-                        .selected_text(selected.map_or("アーケード", |p| p.label))
+                        .selected_text(label)
                         .show_ui(ui, |ui| {
                             for board in port.profiles().filter(|p| profiles::is_arcade(p.key)) {
                                 let label = if board.key == profiles::ARCADE {
