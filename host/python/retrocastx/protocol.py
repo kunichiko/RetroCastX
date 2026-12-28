@@ -213,6 +213,8 @@ CAP_DRGB = 1 << 5
 # caps bit6: ジャンボフレームで送れる。SUBSCRIBE の max_payload がボードのジャンボの
 # 大きさ(8972)以上なら、映像をその大きさで切る(gw-v1.13.0 以降)
 CAP_JUMBO = 1 << 6
+# caps bit7: SUBSCRIBE の flags bit2 で頼むと、複数の LINE を1つの UDP に連結して送る
+CAP_BUNDLE = 1 << 7
 
 BYTES_PER_PX = {PIXFMT_RGB888: 3, PIXFMT_RGB555: 2, PIXFMT_RGB565: 2,
                 PIXFMT_YC8: 2, PIXFMT_YCC422: 2, PIXFMT_CVBS8: 1}
@@ -390,6 +392,7 @@ def pack_config(seq: int, target: int, op: int, key: int, value: int = 0,
 # SUBSCRIBE flags
 SUB_FLAG_ANNOUNCE_ONLY = 0x01  # 発見のみ(ストリーム送り先は変更しない)
 SUB_FLAG_RENEW = 0x02          # 延長専用(いまの送り先から来たときだけ効く。奪わない)
+SUB_FLAG_BUNDLE = 0x04         # 複数の LINE を1つの UDP に連結してよい(caps bit7)
 
 # ANNOUNCE の共通ヘッダ flags。送り先の状態を、ANNOUNCE の宛先から見て返す
 ANN_FLAG_OWNER_INFO = 0x01     # 下の2ビットが有効(古いゲートウェアは 0)
@@ -399,7 +402,7 @@ ANN_FLAG_YOURS = 0x04          # その送り先が、この ANNOUNCE の宛先
 
 def pack_subscribe(seq: int, announce_only: bool = False,
                    mac: bytes = WILDCARD_MAC, renew: bool = False,
-                   max_payload: int = 0) -> bytes:
+                   max_payload: int = 0, bundle: bool = False) -> bytes:
     """アプリ→ボード。ブロードキャスト可。
 
     macで宛先ボードを指名する(WILDCARD_MACで全ボード)。一致したボードは
@@ -410,9 +413,12 @@ def pack_subscribe(seq: int, announce_only: bool = False,
     max_payload は受けられる UDP ペイロードの最大(0 = 標準の 1472)。ボードが
     ジャンボフレームに対応していて(caps bit6)、この値がボードのジャンボの大きさ
     以上なら、映像をその大きさで切って送る。
+    bundle=True は、複数の LINE を1つの UDP に連結してよいという申告(caps bit7)。
+    頼んだら受けた UDP を split() で分けてから parse すること。
     """
     flags = (SUB_FLAG_ANNOUNCE_ONLY if announce_only else 0) | \
-        (SUB_FLAG_RENEW if renew else 0)
+        (SUB_FLAG_RENEW if renew else 0) | \
+        (SUB_FLAG_BUNDLE if bundle else 0)
     return (_COMMON.pack(MAGIC, VERSION, TYPE_SUBSCRIBE, flags, 0, seq & 0xFFFF)
             + _SUB.pack(mac, max_payload & 0xFFFF))
 
@@ -431,6 +437,22 @@ def pack_line(frame: int, seq: int, line: int, offset_px: int, pixfmt: int,
     return (_COMMON.pack(MAGIC, VERSION, TYPE_LINE, flags, frame & 0xFFFF, seq & 0xFFFF)
             + _LINE.pack(line, offset_px, count_px, pixfmt, mode_id & 0xFF, timestamp & 0xFFFFFFFF)
             + pixels)
+
+
+def split(datagram: bytes):
+    """1つの UDP に連結された LINE を1つずつ返す。LINE 以外と単独の LINE はそのまま。"""
+    while (len(datagram) > COMMON_SIZE + LINE_HDR_SIZE and datagram[2] == TYPE_LINE
+           and datagram[0] == MAGIC and datagram[1] == VERSION):
+        count_px = int.from_bytes(datagram[12:14], "little")
+        pixfmt = datagram[14]
+        if pixfmt not in BYTES_PER_PX and pixfmt != PIXFMT_RGBI4:
+            break
+        n = COMMON_SIZE + LINE_HDR_SIZE + payload_len(pixfmt, count_px)
+        if n >= len(datagram):
+            break
+        yield datagram[:n]
+        datagram = datagram[n:]
+    yield datagram
 
 
 def parse(datagram: bytes) -> Tuple[int, object]:
