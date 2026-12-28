@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>はじめにお読みください — RetroCast X (Windows)</title>
+<!--
+  インストーラの最後と、zip の展開後に開く説明。1つのファイルで完結させる
+  (ネットに繋がっていなくても読めるように、外の CSS・画像・フォントを使わない)。
+  色は docs/manual/index.html に合わせてある。
+-->
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#0b0c0e;--surface:#15171a;--ink:#ece7e1;--muted:#a8a29a;--line:#2b2e33;
+  --accent:#ff8a1f;--accent-ink:#ffa652;--accent-bg:#2b1c0e;
+  --teal:#3fc8c2;--warn:#ff6a4d;--warn-bg:#2c1512;--code-bg:#1d2024
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:system-ui,"Segoe UI","Yu Gothic UI","Meiryo",sans-serif;font-size:16px;line-height:1.8}
+main{max-width:820px;margin:0 auto;padding:36px 22px 72px}
+header{border-bottom:3px solid var(--accent);padding-bottom:16px;margin-bottom:24px}
+h1{font-size:28px;line-height:1.3;margin:0}
+h1 span{color:var(--accent)}
+header p{margin:6px 0 0;color:var(--muted)}
+h2{font-size:21px;line-height:1.4;margin:44px 0 10px;padding-left:12px;border-left:4px solid var(--accent)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 20px;margin:16px 0}
+.card h3{margin:0 0 6px;font-size:17px;line-height:1.5}
+.num{display:inline-block;min-width:1.7em;text-align:center;margin-right:.5em;border-radius:999px;
+  background:var(--accent);color:#000;font-weight:700}
+a{color:var(--accent-ink)}
+code,pre{font-family:Consolas,ui-monospace,monospace;font-size:.92em}
+code{background:var(--code-bg);padding:.1em .35em;border-radius:4px}
+.cmd{position:relative;margin:10px 0}
+pre{background:var(--code-bg);margin:0;padding:12px 90px 12px 14px;border-radius:8px;
+  white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+pre code{background:none;padding:0}
+.cmd button{position:absolute;top:8px;right:8px;font:inherit;font-size:13px;line-height:1.4;padding:4px 10px;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:6px;cursor:pointer}
+.cmd button:hover,.cmd button:focus-visible{border-color:var(--accent);color:var(--accent-ink)}
+.table-wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.6;margin:8px 0}
+th,td{border:1px solid var(--line);padding:6px 10px;text-align:left}
+th{background:var(--accent-bg);color:var(--accent-ink)}
+.good{color:var(--teal);font-weight:700}
+.small{font-size:14px;color:var(--muted)}
+.warn{background:var(--warn-bg);border-left:4px solid var(--warn);border-radius:8px;padding:10px 14px;margin:14px 0}
+ul{padding-left:1.4em}
+li{margin:4px 0}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>RetroCast <span>X</span> はじめにお読みください</h1>
+  <p>Windows 版。取りこぼしを防ぐ NIC の設定と、つながらないときの確認</p>
+</header>
+
+<p>RetroCast X を起動するとボードを探し、見つかると映像を受け取ります。くわしい使い方は
+<a href="https://kunichiko.github.io/RetroCastX/manual/">ユーザーマニュアル</a>(要インターネット接続)にあります。</p>
+
+<h2>映像が欠ける・音が途切れるのを防ぐ</h2>
+<p>Windows では、NIC(LAN アダプタ)の設定によって受信の取りこぼしが起きることがあります。
+<b>まず 1 を設定し、それでも落ちるときに 2 を足してください。</b></p>
+
+<div class="card">
+  <h3><span class="num">1</span>NIC の受信バッファーを広げる</h3>
+  <p>既定値の 256 では足りないことがあります。どのボードでも効きます。<br>
+  スタートボタンを右クリックして「ターミナル(管理者)」か「PowerShell(管理者)」を開き、次を実行します。</p>
+  <p>アダプタの名前を確かめます。</p>
+  <div class="cmd"><pre><code>Get-NetAdapter | ft Name,Status,LinkSpeed</code></pre></div>
+  <p>2048 に広げます。<code>イーサネット</code> は、上で確かめた名前に合わせてください。</p>
+  <div class="cmd"><pre><code>Set-NetAdapterAdvancedProperty -Name 'イーサネット' -RegistryKeyword '*ReceiveBuffers' -RegistryValue 2048</code></pre></div>
+  <ul>
+    <li>実行すると NIC が数秒切れます。</li>
+    <li>Viewer が警告を出したときは、「直す(管理者)」を押しても同じ設定になります。</li>
+    <li>NIC によっては 512 までしか広げられません。</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h3><span class="num">2</span>ジャンボフレームとまとめ送りを使う</h3>
+  <p>効果はいちばん大きい方法です。パネルの「通信」で、次の両方をオンにします。</p>
+  <ul>
+    <li><b>ジャンボフレームで受ける</b></li>
+    <li><b>複数のラインをまとめて受ける</b>(対応するゲートウェアのボードにつないだときだけ出ます)</li>
+  </ul>
+  <p>使うための条件:</p>
+  <ul>
+    <li>NIC のジャンボパケット(MTU 9000)が有効なこと。無効なら Viewer に「直す(管理者)」が出ます。</li>
+    <li>間のハブもジャンボフレームに対応していること。</li>
+  </ul>
+  <p class="small">NIC の設定なので、同じ NIC を使うほかの通信にも関わります。使わなくなったら「通信」の「元に戻す(管理者)」で戻せます。</p>
+</div>
+
+<p>実際に測って、パケットを落とした回数です。</p>
+<div class="table-wrap">
+<table>
+  <tr><th>受信バッファー</th><th>何もしない</th><th>ジャンボ+まとめ送り</th></tr>
+  <tr><td>256(既定)</td><td>3回中3回</td><td class="good">3回中0回</td></tr>
+  <tr><td>512</td><td>3回中3回</td><td class="good">3回中0回</td></tr>
+  <tr><td>2048</td><td>3回中2回</td><td class="good">3回中0回</td></tr>
+</table>
+</div>
+<p class="small">Intel I219-LM の PC で、X68000 31kHz(RGB888、約540Mbps)を受けた実測です。PC に負荷をかけて7秒ずつ3回測り、1つでも落とした回を数えました。</p>
+
+<h3>うまくいっているか確かめる</h3>
+<p>パネルの「診断」にある <code>lost</code> が増え続けなければ大丈夫です。増え続けるときは次を実行します。
+<code>ReceivedPacketErrors</code> がほぼ 0 で <code>ReceivedDiscardedPackets</code> だけ増えるなら、上の設定で減らせます。</p>
+<div class="cmd"><pre><code>Get-NetAdapterStatistics -Name 'イーサネット' | fl ReceivedDiscardedPackets,ReceivedPacketErrors</code></pre></div>
+<p>NIC の「省電力イーサネット」を切っておくと、長時間動かしたときにまとめて落ちるのも防げます。</p>
+
+<h2>ボードが見つからない・映像が来ないとき</h2>
+<ul>
+  <li><b>ファイアウォール</b>: Windows が受信を許可していないと、ボードがルータやハブの先にあるときに見つかりません。しばらく見つからないと Viewer に「ファイアウォールで許可する」が出るので、押してください。</li>
+  <li><b>有線でつなぐ</b>: Wi-Fi では帯域が足りないことがあります。Wi-Fi と有線の両方が有効でうまくいかないときは、Wi-Fi を切って試してください。</li>
+</ul>
+<p class="small">許可は実行ファイルの場所ごとです。zip 版を別のフォルダに展開し直すと、もう一度許可が要ります。インストーラ版は入る場所が毎回同じなので、新しい版にしても許可が残ります。</p>
+
+<h2>SmartScreen の警告が出たとき</h2>
+<p>このアプリは署名していないため、「Windows によって PC が保護されました」と出ることがあります。「詳細情報」→「実行」で起動できます。</p>
+
+<h2>ログを見る</h2>
+<p>ターミナルから <code>RetroCastX.exe</code> を起動すると、受信の統計などがそのウインドウに出ます。</p>
+</main>
+<script>
+// コマンドに「コピー」を付ける。使えない環境では、選んでコピーすればよいので何も出さない
+for (const box of document.querySelectorAll('.cmd')) {
+  const code = box.querySelector('code');
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = 'コピー';
+  b.addEventListener('click', async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(code.textContent); ok = true; } catch (e) {
+      const r = document.createRange();
+      r.selectNodeContents(code);
+      const s = getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      ok = document.execCommand('copy');
+    }
+    b.textContent = ok ? 'コピーしました' : '選択しました';
+    setTimeout(() => { b.textContent = 'コピー'; }, 2000);
+  });
+  box.append(b);
+}
+</script>
+</body>
+</html>

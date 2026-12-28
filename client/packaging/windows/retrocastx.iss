@@ -1,7 +1,7 @@
 ; ===========================================================================
 ; RetroCast X Windows installer (Inno Setup 6)
 ; ---------------------------------------------------------------------------
-; zip 版と中身は同じ(RetroCastX.exe + README-first.txt)。**固定パスへ入る**
+; zip 版と中身は同じ(RetroCastX.exe + README-first.html)。**固定パスへ入る**
 ; ことが唯一にして最大の違いで、そこに意味がある:
 ;
 ;   Windows のファイアウォール/ローカルネットワークの許可は**実行ファイルの
@@ -13,7 +13,7 @@
 ;   cargo build --release
 ;   mkdir ..\dist\RetroCastX
 ;   copy target\release\retrocastx-viewer.exe ..\dist\RetroCastX\RetroCastX.exe
-;   copy packaging\windows\README-first.txt   ..\dist\RetroCastX\
+;   copy packaging\windows\README-first.html   ..\dist\RetroCastX\
 ;   "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.1.0 ^
 ;     packaging\windows\retrocastx.iss
 ;
@@ -27,7 +27,7 @@
 ;   - AppId は一度決めたら変更しない(アップグレード判定とアンインストールの
 ;     識別が壊れる)。MimicX とは別の GUID を使うこと。
 ;   - 無署名なので SmartScreen の警告は出る。回避には EV 証明書か
-;     Azure Trusted Signing が要る。README-first.txt に案内がある。
+;     Azure Trusted Signing が要る。README-first.html に案内がある。
 ; ===========================================================================
 
 #define MyAppName       "RetroCast X"
@@ -101,9 +101,13 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; \
     GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; zip と同じステージングをそのまま入れる(RetroCastX.exe と README-first.txt)。
+; zip と同じステージングをそのまま入れる(RetroCastX.exe と README-first.html)。
 Source: "{#StageDir}\*"; DestDir: "{app}"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; 以前の版が入れていたテキストの説明(HTML に替えた)。上書きでは残るので消す
+Type: files; Name: "{app}\README-first.txt"
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -113,8 +117,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; \
 
 [Run]
 ; NIC の設定(受信バッファー、ジャンボフレーム)で取りこぼしを防げるので、最初に
-; README を案内する。
-Filename: "{app}\README-first.txt"; \
+; README を案内する。HTML なので既定のブラウザで開く(shellexec = 関連付けで開く)。
+Filename: "{app}\README-first.html"; \
     Description: "最初に読む注意書きを開く (取りこぼしを防ぐ NIC の設定)"; \
     Flags: shellexec postinstall skipifsilent
 Filename: "{app}\{#MyAppExeName}"; \
