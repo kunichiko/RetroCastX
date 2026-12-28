@@ -94,16 +94,15 @@ li{margin:4px 0}
   <p class="small">NIC の設定なので、同じ NIC を使うほかの通信にも関わります。使わなくなったら「通信」の「元に戻す(管理者)」で戻せます。</p>
 </div>
 
-<p>実際に測って、パケットを落とした回数です。</p>
+<h3>どの組み合わせが落としにくいか</h3>
 <div class="table-wrap">
 <table>
-  <tr><th>受信バッファー</th><th>何もしない</th><th>ジャンボ+まとめ送り</th></tr>
-  <tr><td>256(既定)</td><td>3回中3回</td><td class="good">3回中0回</td></tr>
-  <tr><td>512</td><td>3回中3回</td><td class="good">3回中0回</td></tr>
-  <tr><td>2048</td><td>3回中2回</td><td class="good">3回中0回</td></tr>
+  <tr><th>設定</th><th>落としにくさ</th></tr>
+  <tr><td>1 と 2 の両方、または 2 だけ</td><td class="good">◎ 最も落としにくい</td></tr>
+  <tr><td>1 だけ</td><td>○ 落としにくくなる(PC が忙しいと落とすことがあります)</td></tr>
+  <tr><td>どちらもしない</td><td>△ 落としやすい</td></tr>
 </table>
 </div>
-<p class="small">Intel I219-LM の PC で、X68000 31kHz(RGB888、約540Mbps)を受けた実測です。PC に負荷をかけて7秒ずつ3回測り、1つでも落とした回を数えました。</p>
 
 <h3>うまくいっているか確かめる</h3>
 <p>パネルの「診断」にある <code>lost</code> が増え続けなければ大丈夫です。増え続けるときは次を実行します。
