@@ -289,13 +289,21 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <h3 id="install-win">Windows</h3>
 <p>インストーラ(<code>RetroCastX_windows-setup-&lt;バージョン&gt;.exe</code>)か zip(<code>RetroCastX_windows-&lt;バージョン&gt;.zip</code>)のどちらかを使います。中身は同じです。</p>
+<p id="win-dropout">Windows では、NIC(LAN アダプタ)の設定によって受信の取りこぼしが起き、映像が欠けたり音が途切れたりすることがあります。<b>まず受信バッファーを広げ、使える環境ならジャンボフレームとまとめ送りも設定してください。</b></p>
+<div class="table-wrap"><table>
+<tr><th>受信バッファーを広げる</th><th>ジャンボフレーム+まとめ送り</th><th>落としにくさ</th></tr>
+<tr><td>する</td><td>する</td><td>◎ 最も余裕がある(おすすめ)</td></tr>
+<tr><td>しない</td><td>する</td><td>○ 落としにくい</td></tr>
+<tr><td>する</td><td>しない</td><td>△ PC が忙しいと落とすことがある</td></tr>
+<tr><td>しない</td><td>しない</td><td>× 落としやすい</td></tr>
+</table></div>
 <h4 id="win-nic-buffer">NIC の受信バッファーを広げる(おすすめ)</h4>
 <p>Intel の有線 LAN などでは、受信バッファーの既定値(256)では足りず、映像が欠けたり音が途切れたりすることがあります。管理者の PowerShell で次を実行して 2048 にします。実行すると NIC が数秒切れます。</p>
 <pre><code>Set-NetAdapterAdvancedProperty -Name 'イーサネット' -RegistryKeyword '*ReceiveBuffers' -RegistryValue 2048</code></pre>
 <p>足りないときは、映像が映ってから Viewer が知らせ、アダプタ名を入れたコマンドを出します。</p>
-<div class="warn">NIC の種類によっては、受信バッファーを 512 程度までしか増やせないものがあります。そうした NIC ではパケットを落とし、映像が欠けたり音が途切れたりする可能性があります。その場合は、下の「ジャンボフレームとまとめ送り」で改善する可能性があります(512 までの NIC ではまだ試していません)。改善しなければ、受信バッファーを 2048 まで増やせる NIC を使うことを検討してください。</div>
-<h4 id="win-jumbo-bundle">それでも落ちるときは: ジャンボフレームとまとめ送り</h4>
-<p>「通信」で「ジャンボフレームで受ける」と「複数のラインをまとめて受ける(試作)」を両方オンにすると、パケットの数が減ります(31kHz の測定では 1/6〜1/9)。Intel I219-LM の PC で負荷をかけた測定では、受信バッファーが既定の 256 のままでも落ちませんでした。</p>
+<div class="warn">NIC の種類によっては、受信バッファーを 512 程度までしか増やせないものがあります。そうした NIC ではパケットを落とし、映像が欠けたり音が途切れたりする可能性があります。その場合は、下の「ジャンボフレームとまとめ送り」で改善する可能性があります。改善しなければ、受信バッファーを 2048 まで増やせる NIC を使うことを検討してください。</div>
+<h4 id="win-jumbo-bundle">ジャンボフレームとまとめ送りを使う(使える環境ならおすすめ)</h4>
+<p>「通信」で「ジャンボフレームで受ける」と「複数のラインをまとめて受ける(試作)」を両方オンにすると、パケットの数が大きく減り、取りこぼしにくくなります。</p>
 <ul>
   <li>対応する版の Viewer とゲートウェアが必要です。「複数のラインをまとめて受ける」は、対応するボードにつないだときだけ出ます。</li>
   <li>NIC のジャンボパケット(MTU 9000)を有効にします。無効なら Viewer に「直す(管理者)」が出ます。間のハブもジャンボフレームに対応している必要があります。</li>
@@ -745,7 +753,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <h3 id="trouble-dropout">映像が欠ける / 音が途切れる</h3>
 <ul>
-  <li>Windows なら、NIC の受信バッファーを広げてください(<a href="#win-nic-buffer">NIC の受信バッファーを広げる</a>)。それでも落ちるときや、512 程度までしか増やせない NIC では、<a href="#win-jumbo-bundle">ジャンボフレームとまとめ送り</a>を試してください。</li>
+  <li>Windows なら、NIC の受信バッファーを広げてください(<a href="#win-nic-buffer">NIC の受信バッファーを広げる</a>)。使える環境なら、<a href="#win-jumbo-bundle">ジャンボフレームとまとめ送り</a>も設定してください。</li>
   <li>Wi-Fi ではなく有線 LAN でつないでください。</li>
   <li>「通信」の「いまの通信」で「ロスト」が増えて琥珀色になっているときは、通信量を減らします。通信量は「伝送形式 × 間引き × 1行おき」で決まります。
     <ul>
