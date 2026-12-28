@@ -2925,14 +2925,15 @@ def main():
                            bundle=not args.no_bundle,
                            spdif_hist=args.spdif_hist)
     builder = Builder(soc, output_dir="build/colorlight_i5", compile_software=False)
-    # ★**配線の混雑を減らす設定。** 素子の約91%が埋まっていて、詰まるのはタイミングでは
-    #   なく配線の通り道。gw-v1.17.0 の試験ビルドは13シード全部が900秒で終わらず、
-    #   CI で1本も通らなかった(2026-12-28)。終わったシードはタイミングに余裕があるので、
-    #   その余裕を混雑の緩和に回す。それまで900秒で終わらなかった4シード(手元)で比べた:
-    #     ・nowidelut … LUT を2個1組で隣に置く専用マルチプレクサ(PFUMX 1,153個)を
-    #       使わず、配置の縛りを無くす。LUT は増えない(13,918 → 13,860)。3/4 が完了
-    #     ・配置でタイミングの重みを下げる(既定 10 / 2 → 2 / 1)。3/4 が完了
-    soc.platform.toolchain._pnr_opts += " --placer-heap-timingweight 2 --placer-heap-critexp 1 "
+    # ★**nowidelut で配線の混雑を減らす。** 素子の約91%が埋まっていて、詰まるのは
+    #   タイミングではなく配線の通り道。gw-v1.17.0 の試験ビルドは13シード全部が900秒で
+    #   終わらず、CI で1本も通らなかった(2026-12-28)。LUT を2個1組で隣に置く専用
+    #   マルチプレクサ(PFUMX 1,153個)を使わないようにすると、配置の縛りが無くなる。
+    #   LUT は増えない(13,918 → 13,860)。それまで900秒で終わらなかった4シード(手元)の
+    #   うち3本が 230〜474 秒で終わり、タイミングも満たした。
+    # ★**配置のタイミングの重みを下げる手と組み合わせない。** 単独なら同じく 3/4 が
+    #   通ったが(--placer-heap-timingweight 2 --placer-heap-critexp 1)、両方だと
+    #   6シード中3本しか終わらず、2本は dataclk が未達になった
     builder.build(run=args.build, seed=args.seed, nowidelut=True)
 
 
