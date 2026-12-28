@@ -517,7 +517,7 @@ fn gamma_lut(adj: Adjust) -> Option<[u8; 256]> {
 }
 
 /// 復調を行の範囲ごとに分けるスレッドの数(decode_field の本体の注記)
-fn decode_threads() -> usize {
+pub(crate) fn decode_threads() -> usize {
     if cfg!(target_os = "android") {
         1
     } else {
@@ -661,7 +661,8 @@ pub fn decode_field(
     // ≒ 境界で 1.8コード)は動きと数えない下限(MOTION_CORE_IRE)より小さい。
     // 並べ直すと復調の時間が 1.5倍になる(実測)。
     let q2 = match hist.as_ref() {
-        Some(hh) if hh.p2.len() == raw.len() && hh.p4.len() == raw.len() =>
+        // S端子ではコムを使わないので作らない(使うのは use3d の行だけ)
+        Some(hh) if !svideo && hh.p2.len() == raw.len() && hh.p4.len() == raw.len() =>
             Some(tbc_plane(hh.p2, w, h, filled, ba, bb, comb_step, !svideo).0),
         _ => None,
     };
@@ -1261,7 +1262,7 @@ mod tests {
     /// Y(byte0)には同期と輝度だけ、C(byte1)にはバーストとクロマだけ。
     /// **これが S端子の本質**で、コムが要らないのは Y と C が最初から別だから。
     /// `c_gain` は赤chの粗ゲイン違いを模す(バースト基準の校正の試験に使う)。
-    fn synth_svideo(colors: &[(f32, f32, f32)], w: usize, h: usize, sps: f32,
+    pub(super) fn synth_svideo(colors: &[(f32, f32, f32)], w: usize, h: usize, sps: f32,
                     c_gain: f32) -> (Vec<u8>, Vec<bool>) {
         let (ba, _) = win(BURST_US, sps, w);
         let (cpi, porch) = (0.78f32, 158.0f32);
@@ -2486,5 +2487,14 @@ mod burst_extent_tests {
         let mag = vec![BURST_MIN + 1.0; h];
         let (a, b) = burst_extent(&raw, w, h, &filled, &mag, 0, sps).expect("測れない");
         assert!((a - b0 as f32).abs() <= 1.0 && (b - b1 as f32).abs() <= 1.0, "{a}..{b}");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    /// S端子の合成信号(カラーバー)。全行が埋まっている
+    pub fn svideo_bars(w: usize, h: usize) -> (Vec<u8>, Vec<bool>) {
+        let colors = [(0.75, 0.0, 0.0), (0.0, 0.75, 0.0), (0.0, 0.0, 0.75), (0.7, 0.7, 0.7)];
+        super::tests::synth_svideo(&colors, w, h, 28.6363e6, 1.0)
     }
 }

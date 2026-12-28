@@ -1417,7 +1417,34 @@ pub(crate) fn deinterlace(
     rows_out: Option<&mut [u8]>,
     tint: bool,
 ) {
-    deinterlace_rows(out, 0..h, fb, hist, seen, w, h, mode, rows_out, tint);
+    // ★**行の範囲ごとにスレッドへ分ける。** 残っている行ごとに独立なので分けても
+    //   同じ絵になる。TS-P330(i7-8700T)で S 端子の 480i を受けると、1フィールド
+    //   25ms のうちここだけで 15ms かかり、復調が間に合わなかった(2026-12-28)
+    let n = if rows_out.is_some() { 1 } else { ntsc::decode_threads() };
+    if n <= 1 || h < n * 2 {
+        deinterlace_rows(out, 0..h, fb, hist, seen, w, h, mode, rows_out, tint);
+    } else {
+        let per = h.div_ceil(n);
+        let hist = &*hist;
+        std::thread::scope(|sc| {
+            let mut chunks = out[..w * h * 4].chunks_mut(per * w * 4).enumerate();
+            let first = chunks.next();
+            let work = move |i: usize, out: &mut [u8]| {
+                let rows = i * per..((i + 1) * per).min(h);
+                deinterlace_rows(out, rows, fb, hist, seen, w, h, mode, None, tint);
+            };
+            for (i, out) in chunks {
+                sc.spawn(move || {
+                    crate::receiver::raise_thread_qos();
+                    work(i, out)
+                });
+            }
+            // 1つ目は呼んだスレッドが受け持つ
+            if let Some((i, out)) = first {
+                work(i, out);
+            }
+        });
+    }
     // 織り込みでも履歴は進める(切り替えた直後に古い絵と比べないように)
     hist.advance(fb);
 }
@@ -1438,6 +1465,58 @@ const DEINT_ROW_GAIN: usize = 8;
 const DEINT_ROW_VISIBLE: i32 = 16;
 /// 調査表示で補間した画素に重ねる色(計測帯の橙と同じ)。元の絵と半々に混ぜる
 const DEINT_TINT: [u8; 3] = [0xFF, 0x8C, 0x1A];
+
+/// Adaptive の速い経路(内訳も色も付けないとき。普段はこちら)。
+///
+/// やることは `deinterlace_rows` の一般の経路と同じで、結果も1ビットも変わらない
+/// (`adaptive_fast_path_matches_general`)。行ごとに「動きの量」を先に作り、画素の
+/// 計算を分岐の無い8ビットの引き算・比較だけにして、CPU がまとめて計算できる形にしてある
+fn adaptive_rows(out: &mut [u8], rows: std::ops::Range<usize>, fb: &[u8], hist: &DeintHist,
+                 have_p2: bool, seen: &[bool], w: usize, h: usize) {
+    let row_seen = |y: usize| seen.get(y).copied().unwrap_or(false);
+    let row = |y: usize| (y * w * 4)..((y + 1) * w * 4);
+    // 過去からの差(3チャンネルの最大)を m に重ねる
+    fn add_diff(m: &mut [u8], a: &[u8], b: &[u8]) {
+        for ((m, a), b) in m.iter_mut().zip(a.chunks_exact(4)).zip(b.chunks_exact(4)) {
+            let d = a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1])).max(a[2].abs_diff(b[2]));
+            *m = (*m).max(d);
+        }
+    }
+    let y0 = rows.start;
+    // 両端に1つずつ余白を置き、横に1画素ずつ広げるときの端の処理を無くす
+    let mut m = vec![0u8; w + 2];
+    let mut lim = vec![0u8; w];
+    for s in rows {
+        if row_seen(s) {
+            continue;
+        }
+        let up = (s > 0 && row_seen(s - 1)).then(|| s - 1);
+        let dn = (s + 1 < h && row_seen(s + 1)).then(|| s + 1);
+        let (Some(a), Some(b)) = (up.or(dn), dn.or(up)) else { continue };
+        m.fill(0);
+        for y in [up, dn].into_iter().flatten() {
+            add_diff(&mut m[1..=w], &fb[row(y)], &hist.p1[row(y)]);
+        }
+        if have_p2 {
+            add_diff(&mut m[1..=w], &fb[row(s)], &hist.p2[row(s)]);
+        }
+        for (l, m) in lim.iter_mut().zip(m.windows(3)) {
+            *l = m[0].max(m[1]).max(m[2]).saturating_sub(DEINT_CORE as u8);
+        }
+        // 片側しか無い行は a == b なので、平均がその行の値になる
+        let (a, b, cur) = (&fb[row(a)], &fb[row(b)], &fb[row(s)]);
+        let o = &mut out[(s - y0) * w * 4..(s - y0 + 1) * w * 4];
+        for ((((o, a), b), c), &d) in o.chunks_exact_mut(4).zip(a.chunks_exact(4))
+            .zip(b.chunks_exact(4)).zip(cur.chunks_exact(4)).zip(&lim)
+        {
+            for k in 0..3 {
+                let bob = ((a[k] as u16 + b[k] as u16 + 1) >> 1) as u8;
+                // bob は 0..=255 なので、下限・上限が 0 と 255 で止まっても同じ
+                o[k] = bob.max(c[k].saturating_sub(d)).min(c[k].saturating_add(d));
+            }
+        }
+    }
+}
 
 /// `deinterlace` の本体。`rows` の行だけを処理し、`out` はその行の範囲の絵
 /// (`rows.start` 行目から)。履歴は進めない。
@@ -1466,6 +1545,10 @@ pub(crate) fn deinterlace_rows(
     let fresh = hist.p1.len() == fb.len();
     let have_p2 = fresh && hist.p2.len() == fb.len();
     let y0 = rows.start;
+    if mode == Deint::Adaptive && fresh && rows_out.is_none() && !tint {
+        adaptive_rows(out, rows, fb, hist, have_p2, seen, w, h);
+        return;
+    }
     if mode != Deint::Weave && (fresh || mode == Deint::Bob) {
         let row_seen = |y: usize| seen.get(y).copied().unwrap_or(false);
         let row = |y: usize| (y * w * 4)..((y + 1) * w * 4);
@@ -1630,6 +1713,36 @@ mod tests {
     fn moving_dot(deint: Deint, speed: u16) -> CompletedFrame {
         let px = move |f: u16, _slot: u16, x: u16| if x == f * speed { 255 } else { 64 };
         run_interlaced(deint, 40, 13, px).into_iter().last().unwrap()
+    }
+
+    /// 速い経路と、スレッドに分けた結果が、一般の経路と1ビットも違わない
+    #[test]
+    fn adaptive_fast_path_matches_general() {
+        let (w, h) = (37usize, 41usize);
+        let mut r = 0x1234_5678u32;
+        let mut rnd = || { r ^= r << 13; r ^= r >> 17; r ^= r << 5; (r >> 8) as u8 };
+        for case in 0..60 {
+            // 静止に近い所・大きく動く所の両方が出るように、過去との差の幅を変える
+            let span = [0u8, 3, 7, 20, 60, 255][case % 6];
+            let fb: Vec<u8> = (0..w * h * 4).map(|_| rnd()).collect();
+            let mut near = |src: &[u8]| -> Vec<u8> {
+                src.iter().map(|&v| {
+                    let d = if span == 0 { 0 } else { rnd() % span };
+                    if rnd() & 1 == 0 { v.saturating_add(d) } else { v.saturating_sub(d) }
+                }).collect()
+            };
+            let mut hist = DeintHist { p1: near(&fb), p2: if case % 5 == 0 { Vec::new() } else { near(&fb) } };
+            // ふつうは1行おき。ときどき行が欠ける・続けて届く
+            let seen: Vec<bool> = (0..h).map(|y| (y + case) % 2 == 0 && (case % 3 != 0 || y % 11 != 0))
+                .collect();
+            let mut want = fb.clone();
+            let mut rows = vec![0u8; h];     // 内訳を頼むと一般の経路を通る
+            deinterlace_rows(&mut want, 0..h, &fb, &hist, &seen, w, h, Deint::Adaptive,
+                             Some(&mut rows), false);
+            let mut got = fb.clone();
+            deinterlace(&mut got, &fb, &mut hist, &seen, w, h, Deint::Adaptive, None, false);
+            assert!(got == want, "case {case} で違う");
+        }
     }
 
     /// 調査表示の行ごとの内訳: 今届いた行は FRESH、残っている行は動いている所

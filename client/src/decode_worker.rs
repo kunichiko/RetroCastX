@@ -173,3 +173,70 @@ fn run(fb: &mut Vec<u8>, deint_hist: &mut DeintHist, mut job: Job) -> Done {
         job,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S端子の 480i(1820×526)を1フィールド処理する時間を、段ごとに測る。
+    ///
+    /// 機械の速さに依存するので常時は走らせない。
+    ///     cargo test --release -- --ignored --nocapture decode_worker::tests::timing
+    #[test]
+    #[ignore]
+    fn timing() {
+        let (w, h) = (1820usize, 526usize);
+        let (raw, _) = ntsc::testutil::svideo_bars(w, h);
+        let raw2 = {
+            // 少し横へずれた絵(動いている場面)
+            let mut r = raw.clone();
+            for y in 0..h {
+                for n in 400..w {
+                    r[(y * w + n) * 2] = raw[(y * w + n - 8) * 2];
+                }
+            }
+            r
+        };
+        let seen = |f: usize| (0..h).map(|y| y % 2 == f % 2).collect::<Vec<bool>>();
+        let n = 60;
+        let mut fb = vec![0u8; w * h * 4];
+        let mut out = fb.clone();
+        let gray = fb.clone();
+        let mut hist = DeintHist::default();
+        let hn = vec![3u8; h];
+        let mut t = [0f64; 6];
+        for f in 0..n + 4 {
+            let mut s = seen(f);
+            let r = if f % 4 < 2 { &raw } else { &raw2 };
+            let mut lap = Instant::now();
+            let mut mark = |i: usize| {
+                if f >= 4 {
+                    t[i] += lap.elapsed().as_secs_f64() * 1e3 / n as f64;
+                }
+                lap = Instant::now();
+            };
+            for y in (0..h).filter(|&y| s[y]) {
+                let g = y * w * 4..(y + 1) * w * 4;
+                fb[g.clone()].copy_from_slice(&gray[g]);
+            }
+            mark(0);
+            let hh = ntsc::History { p2: &raw, p4: &raw, hist_n: &hn };
+            let info = ntsc::decode_field(r, w, h, &s, 28_636_360, &mut fb, Some(hh),
+                                          Default::default());
+            mark(1);
+            assert!(info.svideo && info.lines_locked > 200);
+            ntsc::decode_field(r, w, h, &s, 28_636_360, &mut fb, None, Default::default());
+            mark(2);
+            finish_frame(&mut fb, &mut s, w, h, true, 1.0, 0);
+            mark(3);
+            out.copy_from_slice(&fb);
+            mark(4);
+            deinterlace(&mut out, &fb, &mut hist, &s, w, h, Deint::Adaptive, None, false);
+            mark(5);
+        }
+        println!("灰色の写し {:.2} / 復調(3次元コム有効) {:.2} / 復調(無効) {:.2} / \
+                  仕上げ {:.2} / 公開の写し {:.2} / デインターレース {:.2} ms",
+                 t[0], t[1], t[2], t[3], t[4], t[5]);
+        println!("いまの合計 {:.2} ms(1フィールドは 16.68 ms)", t[0] + t[1] + t[3] + t[4] + t[5]);
+    }
+}
