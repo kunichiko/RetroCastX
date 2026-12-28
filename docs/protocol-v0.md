@@ -212,7 +212,7 @@ PLL を書き換えてから最大1秒古く、受信側がフレームの幅と
 `caps` の **bit6 = CAP_JUMBO**: ジャンボフレームで送れる(gw-v1.13.0 以降)。SUBSCRIBE の
 `max_payload` が 8972 以上なら、映像を 8972 バイトまでの断片で送る。
 
-`caps` の **bit7 = CAP_BUNDLE**: 複数の LINE を1つの UDP にまとめて送れる。
+`caps` の **bit7 = CAP_BUNDLE**(gw-v1.17.0 以降): 複数の LINE を1つの UDP にまとめて送れる。
 SUBSCRIBE の flags bit2 で頼む(下の「LINE のまとめ送り」)。
 
 `caps` の **bit1 = CAP_COMPACT**: 帯域を減らす伝送形式(pixfmt 4=YCC422 / 5=CVBS8)、
