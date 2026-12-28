@@ -122,6 +122,9 @@ jobs:
           PYTHON=python bash gateware/tools/build_closed.sh 2>&1 | tee /tmp/build.log
         env:
           SEEDS: ${{ github.event.inputs.seeds }}
+          # CI のコアは手元の Mac より遅い。手元で 8〜11 分かかるシードが 900 秒に
+          # 収まらないので延ばす
+          SEED_TIMEOUT: '1500'
 
       - name: タイミングを満たしているか確認
         id: timing
