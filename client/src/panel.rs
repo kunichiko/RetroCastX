@@ -484,11 +484,10 @@ impl Session {
             banner(ui, &err, None);
         }
         // ★自動では戻さないので、落としていることは常に見えるようにする
-        if self.auto_skipped {
-            let text = format!("自動で間引き中 {}。パケットの取りこぼしが続いたため",
-                               self.frame_skip_label());
+        if let Some(why) = self.auto_skipped {
+            let text = format!("自動で間引き中 {}。{}", self.frame_skip_label(), why.text());
             if banner(ui, &text, Some("戻す")) {
-                self.auto_skipped = false;
+                self.auto_skipped = None;
                 self.tune_frame_skip = 0;
                 self.send_cfg(protocol::CFG_KEY_FRAME_SKIP, self.frame_skip_cfg());
             }
@@ -1671,10 +1670,12 @@ impl Session {
         // 自動の間引きはどのページでも上の帯に出す(`banners`)
         if self.show_advanced {
             theme::kv(ui, "frames", format!("{}", s.frames));
-            // 復調(コンポジット)が追いつかず、飛ばしたフィールドの数
-            if s.decode_skipped > 0 {
-                theme::kv(ui, "skipped", format!("{}", s.decode_skipped));
-            }
+        }
+        // 復調(コンポジット・S端子)が追いつかず、飛ばしたフィールドの数。自動の間引きの
+        // 理由になるので、調査用の数値を出していなくても見せる
+        if s.decode_skipped > 0 {
+            ui.monospace(format!("{:<8}{}", "skipped", s.decode_skipped))
+                .on_hover_text("この機器の処理が追いつかず、復調せずに飛ばした\nフィールドの数です");
         }
         // lost はOSのUDPバッファ溢れ、qdrop は組立が追いつかず受信スレッドの
         // キューが満杯で捨てた分。分けて出さないとどちらが詰まっているのか

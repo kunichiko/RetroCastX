@@ -1869,7 +1869,7 @@ struct Session {
     jumbo_fix_enable: bool,
     /// 取りこぼしが続いたので間引きを自動で 1/2 にしている(auto_skip.rs)。
     /// 自動では戻さない。手で間引きを変えると外れる。設定には保存しない
-    auto_skipped: bool,
+    auto_skipped: Option<auto_skip::Reason>,
     auto_skip: auto_skip::Detector,
     /// コンポジットの3次元コム(settings::Settings::ntsc_comb3d)
     ntsc_comb3d: bool,
@@ -2319,7 +2319,7 @@ impl Session {
             jumbo_nic_tried_at: None,
             jumbo_fix_done: None,
             jumbo_fix_enable: true,
-            auto_skipped: false,
+            auto_skipped: None,
             auto_skip: auto_skip::Detector::default(),
             ntsc_comb3d: cfg.ntsc_comb3d,
             dots512: cfg.dots512,
@@ -5109,7 +5109,7 @@ impl Session {
 
     /// 実際に使う間引き数。自動で落としているときは 1/2(auto_skip.rs)
     fn frame_skip(&self) -> u8 {
-        if self.auto_skipped && self.tune_frame_skip == 0 { 1 } else { self.tune_frame_skip }
+        if self.auto_skipped.is_some() && self.tune_frame_skip == 0 { 1 } else { self.tune_frame_skip }
     }
 
     /// 取りこぼしが続いたら間引きを 1/2 にする(auto_skip.rs)。
@@ -5118,7 +5118,7 @@ impl Session {
     /// ときは見ない
     fn watch_auto_skip(&mut self) {
         let up = self.shared.mode.lock().unwrap().is_some();
-        if self.auto_skipped || self.tune_frame_skip > 0 || !up || self.claimed().is_none() {
+        if self.auto_skipped.is_some() || self.tune_frame_skip > 0 || !up || self.claimed().is_none() {
             self.auto_skip.reset();
             return;
         }
@@ -5131,10 +5131,11 @@ impl Session {
                 skipped: s.decode_skipped,
             }
         };
-        if self.auto_skip.feed(std::time::Instant::now(), c) {
-            self.auto_skipped = true;
-            eprintln!("auto-skip: 取りこぼしが続いたので間引きを 1/2 にします");
-            self.toasts.notice("取りこぼしが続いたので、映像の間引きを自動で 1/2 にしました");
+        if let Some(why) = self.auto_skip.feed(std::time::Instant::now(), c) {
+            self.auto_skipped = Some(why);
+            eprintln!("auto-skip: {}、間引きを 1/2 にします(lost {} / 飛ばしたフィールド {} / {})",
+                      why.text(), c.lost, c.skipped, c.fields);
+            self.toasts.notice(format!("{}、映像の間引きを自動で 1/2 にしました", why.text()));
             self.send_cfg(protocol::CFG_KEY_FRAME_SKIP, self.frame_skip_cfg());
         }
     }
@@ -6603,12 +6604,12 @@ impl Session {
                 .changed()
             {
                 // 手で変えたら自動は外す(0 に戻したら、また取りこぼせば落とす)
-                self.auto_skipped = false;
+                self.auto_skipped = None;
                 self.tune_frame_skip = n as u8;
                 send.push((protocol::CFG_KEY_FRAME_SKIP, self.frame_skip_cfg()));
             }
             ui.monospace(self.frame_skip_label());
-            if self.auto_skipped {
+            if self.auto_skipped.is_some() {
                 ui.label(egui::RichText::new("自動").color(theme::AMBER));
             }
         });
