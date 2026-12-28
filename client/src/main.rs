@@ -2218,6 +2218,8 @@ struct Session {
     /// 起動時のダイアログを出すか。**確度の高い設定チェックのときだけ**立てる
     /// (ロス率は推定なうえセッション中に発火するので、割り込ませない)
     netcheck_modal: bool,
+    /// バッファーが小さいので、映像が流れてからダイアログを出すか決める
+    netcheck_modal_due: bool,
     /// 「今後表示しない」。設定に保存する
     netcheck_muted: bool,
     /// 手入力のボードIP(モバイル)。入力中の文字列で、正しい IPv4 のときだけ
@@ -2495,6 +2497,7 @@ impl Session {
             keytap: None,
             netcheck: None,
             netcheck_modal: false,
+            netcheck_modal_due: false,
             netcheck_muted: cfg.netcheck_muted,
             board_ip: cfg.board_ip.clone(),
             netcheck_restart_ask: false,
@@ -8099,20 +8102,30 @@ impl Session {
         Some(addr.split(':').next().unwrap_or(&addr).to_string())
     }
 
-    fn netcheck_ui(&mut self, ui: &mut egui::Ui, s: &receiver::StatsSnapshot) {
+    /// NIC の受信バッファーを一度だけ調べ、起動時のダイアログを出すか決める(毎フレーム)。
+    ///
+    /// ★**「診断」の表示とは別に呼ぶ。** 以前は「診断」を描くときに調べていたので、
+    ///   そのページを開くまで起動時のダイアログが出なかった
+    fn netcheck_poll(&mut self) {
         // ボードのアドレスが分かってから1回だけ調べる。経路から NIC を決めるので、
         // 相手のIPが要る(Wi-Fiと有線が両方生きている機械で誤判定しないため)
         if self.netcheck.is_none() {
             if let Some(ip) = self.board_addr_for_netcheck() {
                 let b = netcheck::probe(&ip);
-                // 起動ごとに1回だけ。パネルは Tab で隠せるうえ --fullscreen には
-                // そもそも無いので、パネル内の表示だけでは「遊ぶときのモード」で
-                // 気付けない
-                self.netcheck_modal = b.should_warn() && !self.netcheck_muted;
+                self.netcheck_modal_due = b.should_warn() && !self.netcheck_muted;
                 self.netcheck = Some(b);
             }
         }
+        // ★**ダイアログは映像が5秒ほど流れてから決める。** ジャンボフレームとまとめ送りが
+        //   効いていれば、バッファーが小さくても落とさない(`Shared::bulk_ok`)。
+        //   起動ごとに1回だけ。パネルは Tab で隠せるので、パネル内の表示だけでは気付けない
+        if self.netcheck_modal_due && self.shared.bulk_ticks.load(Ordering::Relaxed) >= 10 {
+            self.netcheck_modal_due = false;
+            self.netcheck_modal = !self.shared.bulk_ok.load(Ordering::Relaxed);
+        }
+    }
 
+    fn netcheck_ui(&mut self, ui: &mut egui::Ui, s: &receiver::StatsSnapshot) {
         // ★**直したあと必ず確かめ直す。** 「実行しました」で終わらせると、
         //   UACを拒否した場合やドライバが受け付けなかった場合に、直っていないのに
         //   直った気になる。レジストリを読み直せば事実が分かる。
@@ -8150,10 +8163,13 @@ impl Session {
         let ratio = if total > 0 { s.lost_packets as f64 / total as f64 } else { 0.0 };
         let losing = total > 200_000 && ratio > 0.001;
 
-        if !cfg.should_warn() && !losing {
+        // まとめ送りが効いていれば小さくても出さない。実際に落としているときは、
+        // 設定に関係なく出す
+        let small = cfg.should_warn() && !self.shared.bulk_ok.load(Ordering::Relaxed);
+        if !small && !losing {
             return;
         }
-        if cfg.should_warn() {
+        if small {
             ui.colored_label(warn, cfg.headline())
             .on_hover_text(
                 "NICドライバの受信リングが小さいと、ソケットに届く前に\n                 パケットが捨てられます。映像に穴が開き音が途切れます",
@@ -8176,8 +8192,11 @@ impl Session {
         // ★**押したら直る**ようにする。管理者権限が要るのでこのプロセスは
         //   昇格させず、ShellExecuteW の runas でこの1コマンドだけ昇格させる。
         //   コピーの方も残す ─ UACを使えない環境や、内容を確認したい人のため。
-        if cfg.nic_limited() {
+        if cfg.nic_limited() && !self.board_bundles() {
             ui.weak(egui::RichText::new(netcheck::NIC_ADVICE).size(11.0));
+        }
+        if self.board_bundles() && !self.shared.bulk_ok.load(Ordering::Relaxed) {
+            ui.weak(egui::RichText::new(netcheck::BUNDLE_ADVICE).size(11.0));
         }
         // すでに上限なら、押しても何も変わらないので直し方は出さない
         if cfg.should_warn() && !cfg.can_fix() {
@@ -8269,21 +8288,28 @@ impl Session {
         let cmd = cfg.fix_command();
         let can_fix = cfg.can_fix();
         let mut close = false;
+        let board_bundles = self.board_bundles();
         let mut mute = false;
         let mut fix_now = false;
         egui::Modal::new(egui::Id::new("netcheck_modal")).show(ctx, |ui| {
             ui.set_max_width(520.0);
-            ui.heading("NIC の受信バッファーが小さすぎます");
+            ui.heading("NIC の受信バッファーを広げてください");
             ui.add_space(6.0);
             ui.label(format!(
-                "このまま使うとパケットを取りこぼし、映像に穴が開いて音が途切れます。\n\
+                "このまま使うとパケットを取りこぼし、映像が欠けたり音が途切れたりする\n\
+                 ことがあります。\n\
                  アダプタ「{}」: {}。",
                 cfg.adapter().unwrap_or("(不明)"),
                 cfg.headline(),
             ));
-            if cfg.nic_limited() {
+            // まとめ送りが使えるボードなら、NIC を替える前にそちらを勧める
+            if cfg.nic_limited() && !board_bundles {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(netcheck::NIC_ADVICE).color(theme::AMBER));
+            }
+            if board_bundles {
+                ui.add_space(4.0);
+                ui.label(netcheck::BUNDLE_ADVICE);
             }
             ui.add_space(6.0);
             // ★**ここにも「直す」を置く。** 右パネルにしか無かったので、
@@ -9444,6 +9470,7 @@ impl Session {
         self.remote_badge(&ctx);
         self.link_overlay(&ctx);
         self.toasts.show(&ctx);
+        self.netcheck_poll();
         self.netcheck_modal(&ctx);
         self.netcheck_restart_modal(&ctx);
         self.clean_output(&ctx);
