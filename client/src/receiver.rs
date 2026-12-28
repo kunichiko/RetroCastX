@@ -2992,6 +2992,49 @@ mod jumbo_tests {
         assert!(shared.jumbo_failed.load(Ordering::Relaxed), "落ち続けても戻さない");
     }
 
+    /// ★**他の Viewer に奪われても、ジャンボを諦めない・lost に数えない。** 奪われた後も
+    ///   設定の応答と ANNOUNCE は届き、そこには新しい相手への映像で進んだ seq が載る。
+    ///   その飛びを数えて「届かない」と誤判定し、ジャンボがオフになった(2026-12-28 実機)
+    #[test]
+    fn takeover_does_not_look_like_jumbo_loss() {
+        let shared = Shared::default();
+        shared.jumbo_active.store(true, Ordering::Relaxed);
+        let mut asm = FrameAssembler::new();
+        let mut t = Instant::now();
+        let mut seq = 0u16;
+        for i in 0..2000u16 {
+            let p = proto::testutil::pack_line(0, seq, i % 500, 0, proto::PIXFMT_RGB555, 1, 0, &[0; 8]);
+            asm.feed_at(&p, t);
+            seq = seq.wrapping_add(1);
+            t += Duration::from_micros(32);
+        }
+        // 奪われた: 映像は止まり、約0.1秒ごとに応答だけが来る。seq は毎秒約3万進む
+        for k in 0..30u32 {
+            t += Duration::from_millis(100);
+            seq = seq.wrapping_add(3_000);
+            let mut p = proto::pack_config(seq, 0, 1, 9, 0, &proto::WILDCARD_MAC);
+            p[3] = proto::CFG_FLAG_REPLY;
+            asm.feed_at(&p, t);
+            if k % 5 == 4 {
+                let (pk, lo) = (asm.stats.packets, asm.stats.lost_packets);
+                tick(&shared, &mut asm, pk, lo);
+            }
+        }
+        assert_eq!(asm.stats.lost_packets, 0, "奪われた後の seq の飛びを lost に数えた");
+        assert!(!shared.jumbo_failed.load(Ordering::Relaxed), "奪われただけでジャンボを諦めた");
+
+        // 送り先のままで本当に落としたときは、応答が先に届いても次の映像で数える
+        let mut asm = FrameAssembler::new();
+        let line = |seq| proto::testutil::pack_line(0, seq, 0, 0, proto::PIXFMT_RGB555, 1, 0, &[0; 8]);
+        asm.feed_at(&line(0), t);
+        let mut p = proto::pack_config(500, 0, 1, 9, 0, &proto::WILDCARD_MAC);
+        p[3] = proto::CFG_FLAG_REPLY;
+        asm.feed_at(&p, t);
+        asm.feed_at(&line(1000), t);
+        asm.resync_seq();
+        assert_eq!(asm.stats.lost_packets, 999);
+    }
+
     /// 映像が止まっている(数が少ない)集計では判断しない
     #[test]
     fn ignores_tiny_intervals() {
