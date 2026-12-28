@@ -49,7 +49,7 @@ flags: bit0 = LAST_FRAGMENT(このパケットでラインが完結)、bit1 = FI
 - ラインが MTU に収まらない場合は `offset_px` を進めて複数パケットに分割(RFC 4175 と同じ発想)。
   例: 768px × RGB888 = 2304B → 標準MTUでは 2 断片。ジャンボフレーム(MTU 9000)なら常に 1 断片。
 
-### LINE のまとめ送り(試作)
+### LINE のまとめ送り
 
 受信側の負担はバイト数より**毎秒のパケット数**で決まる(Windows の NIC は毎秒5〜6万
 前後で落とし始める)。SUBSCRIBE で頼まれたら、ボードは LINE パケットを上限まで
@@ -212,7 +212,7 @@ PLL を書き換えてから最大1秒古く、受信側がフレームの幅と
 `caps` の **bit6 = CAP_JUMBO**: ジャンボフレームで送れる(gw-v1.13.0 以降)。SUBSCRIBE の
 `max_payload` が 8972 以上なら、映像を 8972 バイトまでの断片で送る。
 
-`caps` の **bit7 = CAP_BUNDLE**(試作): 複数の LINE を1つの UDP にまとめて送れる。
+`caps` の **bit7 = CAP_BUNDLE**: 複数の LINE を1つの UDP にまとめて送れる。
 SUBSCRIBE の flags bit2 で頼む(下の「LINE のまとめ送り」)。
 
 `caps` の **bit1 = CAP_COMPACT**: 帯域を減らす伝送形式(pixfmt 4=YCC422 / 5=CVBS8)、
