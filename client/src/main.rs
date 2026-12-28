@@ -1853,8 +1853,8 @@ struct Session {
     jumbo: bool,
     /// 複数のラインを1つの UDP にまとめて受ける(`Shared::bundle_want`)
     bundle: bool,
-    /// ジャンボが届かず、受信スレッドが標準に戻した(チェックも外した)。知らせを出す
-    jumbo_fell_back: bool,
+    /// ジャンボが届いていないことを、もう通知したか(`jumbo_notice`)
+    jumbo_warned: bool,
     /// この PC の NIC のジャンボパケットの設定(Windows のみ。調べるまで None)
     jumbo_nic: Option<netcheck::Jumbo>,
     /// 「直す」を押したあとに調べ直す時刻(アダプタのリセットが終わるのを待つ)
@@ -2310,7 +2310,7 @@ impl Session {
             frame_skip_fields: cfg.frame_skip_fields,
             jumbo: cfg.jumbo,
             bundle: cfg.bundle,
-            jumbo_fell_back: false,
+            jumbo_warned: false,
             jumbo_nic: None,
             jumbo_nic_recheck_at: None,
             jumbo_nic_msg: None,
@@ -9447,7 +9447,7 @@ impl Session {
         self.netcheck_modal(&ctx);
         self.netcheck_restart_modal(&ctx);
         self.clean_output(&ctx);
-        self.jumbo_sync();
+        self.jumbo_notice();
         self.timing_window(&ctx);
         self.tube_adjust_window(&ctx);
         self.tail_window(&ctx);

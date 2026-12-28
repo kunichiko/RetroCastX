@@ -911,24 +911,21 @@ pub struct Shared {
     datagrams: AtomicU64,
     /// 受信スレッド→UI: いまジャンボを頼んでいる
     pub jumbo_active: AtomicBool,
-    /// 受信スレッド→UI: 頼んだのに届かないので標準に戻した。UI が設定を
-    /// 入れ直すまで頼まない
+    /// 受信スレッド→UI: 頼んだのに大きなパケットが届いていない(警告を出す)。
+    /// 届いたら消える。設定は変えない(`jumbo_watch`)
     ///
     /// ★**経路のどこかが対応していないと、大きなパケットは黙って全部捨てられる**
-    ///   (受け手の NIC の MTU、ハブ)。落ちた分は seq の飛び(lost)に出るので、
-    ///   頼んでいる間に大きく落ち続けたら戻す
-    pub jumbo_failed: AtomicBool,
+    ///   (受け手の NIC の MTU、ハブ)。落ちた分は seq の飛び(lost)に出る
+    pub jumbo_undelivered: AtomicBool,
+    /// 標準 MTU を超える UDP を受けた数(集計ごとに 0 に戻す)
+    jumbo_got: AtomicU32,
     /// 受信スレッド→UI: 受けた最大の UDP(標準 MTU を超えたものだけ記録)
     pub jumbo_max_seen: AtomicU32,
     /// 落ち続けている集計の回数(ジャンボを頼んでいる間だけ数える)
     jumbo_bad: AtomicU32,
-    /// UI・集計 →受信スレッド: 頼む大きさが変わったので、延長を待たずにすぐ伝える
-    ///
-    /// ★**標準に戻すのを2秒ごとの延長に任せない。** 戻すと決めてからもボードは
-    ///   大きなパケットを送り続け、その間はすべて落ちる(実機で判定から戻るまで
-    ///   12秒かかり、その間に毎秒4〜5千個を落とした、2026-12-12)
+    /// UI →受信スレッド: 頼む大きさが変わったので、2秒ごとの延長を待たずにすぐ伝える
     pub jumbo_renew_now: AtomicBool,
-    /// UI →受信スレッド: この時刻までは「届かないので戻す」の判定をしない。
+    /// UI →受信スレッド: この時刻までは「届いていない」の判定をしない。
     /// NIC の設定を直している間(アダプタがリセットされて数秒切れる)の取りこぼしを、
     /// ジャンボの失敗と取り違えないため
     pub jumbo_hold_until: Mutex<Option<Instant>>,
@@ -1195,6 +1192,7 @@ fn rx_thread(
                 }
                 if n > proto::STD_PAYLOAD {
                     stop.jumbo_max_seen.fetch_max(n as u32, Ordering::Relaxed);
+                    stop.jumbo_got.fetch_add(1, Ordering::Relaxed);
                 }
                 // ★**音声はここで積む。** 組立スレッドへのキューは約0.34秒分あり、
                 //   組立が76ms止まるだけで(1パケットも失われていないのに)音声の
@@ -2202,15 +2200,15 @@ fn open_audio(
     player
 }
 
-/// SUBSCRIBE で頼む max_payload。設定がオンで、ボードが対応していて、まだ失敗して
-/// いなければジャンボ、それ以外は 0(標準)。頼んでいるかを UI 向けに残す
+/// SUBSCRIBE で頼む max_payload。設定がオンで、ボードが対応していれば
+/// ジャンボ、それ以外は 0(標準)。頼んでいるかを UI 向けに残す
 fn jumbo_request(shared: &Shared, mac: &[u8; 6]) -> u16 {
     let caps = shared.boards.lock().unwrap().get(mac).map_or(0, |b| b.caps);
     let on = shared.jumbo_want.load(Ordering::Relaxed)
-        && !shared.jumbo_failed.load(Ordering::Relaxed)
         && caps & proto::CAP_JUMBO != 0;
     if shared.jumbo_active.swap(on, Ordering::Relaxed) != on {
         shared.jumbo_bad.store(0, Ordering::Relaxed);
+        shared.jumbo_undelivered.store(false, Ordering::Relaxed);
     }
     if on { proto::JUMBO_PAYLOAD } else { 0 }
 }
@@ -2222,17 +2220,23 @@ fn bundle_request(shared: &Shared, mac: &[u8; 6]) -> bool {
             .is_some_and(|b| b.caps & proto::CAP_BUNDLE != 0)
 }
 
-/// ジャンボを頼んでいる間、集計ごとに落ち方を見て、落ち続けたら標準に戻す。
+/// ジャンボを頼んでいる間、集計ごとに見て、大きなパケットが届いていなければ警告を立てる。
 ///
-/// ★**1回の集計(0.5秒)の割合で判断しない。** 明るい場面の切り替わりなど、普段でも
-///   一瞬は落ちる。10% 以上落ちる集計が3回(約1.5秒)続いたら、経路が通していない
-///   とみなす。経路が大きなパケットを通さないと、横に広いラインはすべて消えるので
-///   割合は大きく出る
+/// ★**警告するだけで、設定も頼み方も変えない。** 以前は標準に戻してチェックも外して
+///   いたが、他の Viewer に奪われただけで外れた(2026-12-28)。勝手に外さず、どうするかは
+///   使う人が決める
+/// ★**「大きなパケットが1つも来ない」ことを条件にする。** 経路のどこかが通さないと、
+///   標準を超えるものは1つも届かない。1つでも来ていれば経路は通しているので、落ちて
+///   いても原因は別(受け手の負荷など)。警告は大きなパケットが来たら消す
+/// ★**1回の集計(0.5秒)で判断しない。** 10% 以上落ちる集計が3回(約1.5秒)続いたら
 fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
-    // 一度戻すと決めたら、ボードが標準に戻るまでの間にもう一度判定しない
-    if !shared.jumbo_active.load(Ordering::Relaxed)
-        || shared.jumbo_failed.load(Ordering::Relaxed)
-    {
+    let big = shared.jumbo_got.swap(0, Ordering::Relaxed);
+    if !shared.jumbo_active.load(Ordering::Relaxed) {
+        return;
+    }
+    if big > 0 {
+        shared.jumbo_bad.store(0, Ordering::Relaxed);
+        shared.jumbo_undelivered.store(false, Ordering::Relaxed);
         return;
     }
     if shared.jumbo_hold_until.lock().unwrap().is_some_and(|t| Instant::now() < t) {
@@ -2243,15 +2247,12 @@ fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
     if total < 500 {
         return;   // 映像が止まっている・始まったばかり。判断しない
     }
-    if lost_new * 10 >= total {
-        if shared.jumbo_bad.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
-            shared.jumbo_failed.store(true, Ordering::Relaxed);
-            shared.jumbo_renew_now.store(true, Ordering::Relaxed);
-            eprintln!("ジャンボフレームが届かないので標準に戻します \
-                       (直近 {lost_new} / {total} を落とした)");
-        }
-    } else {
+    if lost_new * 10 < total {
         shared.jumbo_bad.store(0, Ordering::Relaxed);
+    } else if shared.jumbo_bad.fetch_add(1, Ordering::Relaxed) + 1 >= 3
+        && !shared.jumbo_undelivered.swap(true, Ordering::Relaxed)
+    {
+        eprintln!("ジャンボフレームが届いていません(直近 {lost_new} / {total} を落とした)");
     }
 }
 
@@ -2960,11 +2961,12 @@ mod jumbo_tests {
                    &mut bytes, &mut frames, &mut w, &mut wmax);
     }
 
-    /// ★**ジャンボを頼んだのに落ち続けたら標準に戻す。** 実際の集計 `tick_stats` を
-    ///   通して、10% 以上落ちる集計が3回続いたら諦めること、途中で落ちなくなれば
-    ///   数え直すこと、頼んでいないときは何もしないことを見る。
+    /// ★**大きなパケットが来ないまま落ち続けたら警告する。設定と頼み方は変えない。**
+    ///   実際の集計 `tick_stats` を通して、3回続いたら警告すること、途中で落ちなく
+    ///   なれば数え直すこと、頼んでいないときは何もしないこと、大きなパケットが
+    ///   来ていれば落ちていても警告せず、出ていた警告も消えることを見る。
     #[test]
-    fn falls_back_when_jumbo_keeps_losing() {
+    fn warns_when_jumbo_is_not_delivered() {
         let shared = Shared::default();
         let mut asm = FrameAssembler::new();
         let (mut p, mut l) = (0u64, 0u64);
@@ -2977,7 +2979,7 @@ mod jumbo_tests {
         for _ in 0..5 {
             step(&mut asm, 10_000, 5_000);
         }
-        assert!(!shared.jumbo_failed.load(Ordering::Relaxed));
+        assert!(!shared.jumbo_undelivered.load(Ordering::Relaxed));
 
         shared.jumbo_active.store(true, Ordering::Relaxed);
         // 2回落ちて、1回持ち直す → 数え直し
@@ -2986,10 +2988,17 @@ mod jumbo_tests {
         step(&mut asm, 10_000, 10);
         step(&mut asm, 10_000, 5_000);
         step(&mut asm, 10_000, 5_000);
-        assert!(!shared.jumbo_failed.load(Ordering::Relaxed), "続いていないのに諦めた");
-        // 3回続けて落ちる → 標準に戻す
+        assert!(!shared.jumbo_undelivered.load(Ordering::Relaxed), "続いていないのに警告した");
+        // 3回続けて落ちる → 警告
         step(&mut asm, 10_000, 5_000);
-        assert!(shared.jumbo_failed.load(Ordering::Relaxed), "落ち続けても戻さない");
+        assert!(shared.jumbo_undelivered.load(Ordering::Relaxed), "届いていないのに警告しない");
+        assert!(shared.jumbo_active.load(Ordering::Relaxed), "警告だけのはずが頼むのをやめた");
+        // 大きなパケットが来たら消える。来ている間は、落ちていても警告しない
+        for _ in 0..5 {
+            shared.jumbo_got.store(1, Ordering::Relaxed);
+            step(&mut asm, 10_000, 5_000);
+            assert!(!shared.jumbo_undelivered.load(Ordering::Relaxed));
+        }
     }
 
     /// ★**他の Viewer に奪われても、ジャンボを諦めない・lost に数えない。** 奪われた後も
@@ -3021,7 +3030,7 @@ mod jumbo_tests {
             }
         }
         assert_eq!(asm.stats.lost_packets, 0, "奪われた後の seq の飛びを lost に数えた");
-        assert!(!shared.jumbo_failed.load(Ordering::Relaxed), "奪われただけでジャンボを諦めた");
+        assert!(!shared.jumbo_undelivered.load(Ordering::Relaxed), "奪われただけで警告した");
 
         // 送り先のままで本当に落としたときは、応答が先に届いても次の映像で数える
         let mut asm = FrameAssembler::new();
@@ -3044,10 +3053,10 @@ mod jumbo_tests {
         for k in 1..=10u64 {
             tick(&shared, &mut asm, 100 * k, 100 * k);
         }
-        assert!(!shared.jumbo_failed.load(Ordering::Relaxed));
+        assert!(!shared.jumbo_undelivered.load(Ordering::Relaxed));
     }
 
-    /// 頼むかどうか: 設定・ボードの対応・失敗済みの3つで決まる
+    /// 頼むかどうか: 設定とボードの対応だけで決まる(届いていなくても頼み続ける)
     #[test]
     fn requests_jumbo_only_when_board_supports_it() {
         let shared = Shared::default();
@@ -3060,9 +3069,8 @@ mod jumbo_tests {
         shared.jumbo_want.store(true, Ordering::Relaxed);
         assert_eq!(jumbo_request(&shared, &mac), proto::JUMBO_PAYLOAD);
         assert!(shared.jumbo_active.load(Ordering::Relaxed));
-        shared.jumbo_failed.store(true, Ordering::Relaxed);
-        assert_eq!(jumbo_request(&shared, &mac), 0, "失敗済みなのに頼んだ");
-        shared.jumbo_failed.store(false, Ordering::Relaxed);
+        shared.jumbo_undelivered.store(true, Ordering::Relaxed);
+        assert_eq!(jumbo_request(&shared, &mac), proto::JUMBO_PAYLOAD, "勝手に頼むのをやめた");
         shared.boards.lock().unwrap().get_mut(&mac).unwrap().caps = 0;
         assert_eq!(jumbo_request(&shared, &mac), 0, "古いゲートウェアに頼んだ");
         assert!(!shared.jumbo_active.load(Ordering::Relaxed));
