@@ -112,10 +112,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; \
     Tasks: desktopicon
 
 [Run]
-; NIC の受信バッファーの設定が要るので、最初に README を読ませる。
-; これをやらないとパケットを1〜6%落として映像に穴が開く。
+; NIC の設定(受信バッファー、ジャンボフレーム)で取りこぼしを防げるので、最初に
+; README を案内する。
 Filename: "{app}\README-first.txt"; \
-    Description: "最初に読む注意書きを開く (NIC の設定が要ります)"; \
+    Description: "最初に読む注意書きを開く (取りこぼしを防ぐ NIC の設定)"; \
     Flags: shellexec postinstall skipifsilent
 Filename: "{app}\{#MyAppExeName}"; \
     Description: "{cm:LaunchProgram,{#MyAppName}}"; \

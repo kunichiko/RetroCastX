@@ -1125,12 +1125,18 @@ impl Session {
         });
     }
 
+    /// 映しているボードがまとめ送りに対応しているか
+    pub(crate) fn board_bundles(&self) -> bool {
+        let claimed = *self.shared.claimed.lock().unwrap();
+        claimed
+            .and_then(|m| self.shared.boards.lock().unwrap().get(&m).map(|b| b.caps))
+            .is_some_and(|c| c & protocol::CAP_BUNDLE != 0)
+    }
+
     /// 複数のラインを1つの UDP にまとめて受ける(試作)。対応するボードのときだけ出す
     fn bundle_ui(&mut self, ui: &mut egui::Ui) {
         use std::sync::atomic::Ordering::Relaxed;
-        let caps = self.shared.claimed.lock().unwrap()
-            .and_then(|m| self.shared.boards.lock().unwrap().get(&m).map(|b| b.caps));
-        if !caps.is_some_and(|c| c & protocol::CAP_BUNDLE != 0) {
+        if !self.board_bundles() {
             return;
         }
         if ui.checkbox(&mut self.bundle, "複数のラインをまとめて受ける(試作)")

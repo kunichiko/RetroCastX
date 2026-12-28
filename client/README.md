@@ -14,9 +14,10 @@ cargo run --release -- --headless 5 --no-subscribe  # GUIなしで受信統計�
 cargo test                              # プロトコル/アセンブラのユニットテスト
 ```
 
-## Windows で使うときの必須設定: NICの受信バッファー
+## Windows で使うときのおすすめ設定: NICの受信バッファー
 
-**これをやらないとパケットを1〜6%落とす**(映像に穴、音が途切れる)。Intel NIC の
+**既定のままだとパケットを1〜6%落とすことがある**(映像に穴、音が途切れる)。
+それでも落ちるときは、ジャンボフレームとまとめ送り(下)を足す。Intel NIC の
 `受信バッファー`(受信記述子リング)の既定 **256** が RetroCastX のパケットレート
 (31kHz等倍で約35,000 pkt/s)に足りない。管理者PowerShellで:
 
@@ -27,6 +28,11 @@ Set-NetAdapterAdvancedProperty -Name 'イーサネット' -RegistryKeyword '*Rec
 実測(同じ機械・同じ線): **256 → lost 1.7%**(間引き2で帯域1/3にしても落ちる)、
 **2048 → lost 0.0013%**(等倍316Mbps、audio underruns 0)。
 
+**ジャンボフレーム + まとめ送り**(「通信」の2つのチェック。対応するゲートウェアが要る)なら、
+パケット数が 1/6〜1/9 に減り(31kHz)、負荷をかけても 256 / 512 / 2048 のどれでも 3 回とも lost 0
+だった(まとめないと 256 と 512 は 3/3 回、2048 は 2/3 回落ちた。I219-LM、約540Mbps、
+2026-12-28)。両方が実際に効いているあいだは、バッファーが小さくても警告しない。
+
 `SO_RCVBUF`(Viewerは64MB確保する)を増やしても効かない。捨てているのは
 ソケットバッファではなく**その手前のNICドライバのリング**だから。切り分けは
 `Get-NetAdapterStatistics -Name 'イーサネット' | fl ReceivedDiscardedPackets,ReceivedPacketErrors`
@@ -34,7 +40,7 @@ Set-NetAdapterAdvancedProperty -Name 'イーサネット' -RegistryKeyword '*Rec
 [docs/design-notes.md](../docs/design-notes.md)。
 
 **アプリが自分で気付いて知らせる**(`src/netcheck.rs`)。README を読まなくても
-分かるように、**起動時にモーダル**を出し、パネルの「診断」にも警告とコピー
+分かるように、**映像が5秒ほど流れてからモーダル**を出し、パネルの「診断」にも警告とコピー
 できるコマンドを残す。二段構え:
 
 1. **設定を読む。** ボードのIPから `GetBestInterfaceEx` で経路上のNICを引き

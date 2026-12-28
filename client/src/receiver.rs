@@ -919,6 +919,17 @@ pub struct Shared {
     pub jumbo_undelivered: AtomicBool,
     /// 標準 MTU を超える UDP を受けた数(集計ごとに 0 に戻す)
     jumbo_got: AtomicU32,
+    /// 2つ以上のラインが入った UDP を受けた数(集計ごとに 0 に戻す)
+    bundle_got: AtomicU32,
+    /// 受信スレッド→UI: ジャンボフレームとまとめ送りの両方が**実際に効いている**。
+    /// 設定ではなく届いたもので決める(ハブや古いゲートウェアで効かないことがある)
+    ///
+    /// ★**効いていれば、NIC の受信バッファーが小さくても警告しない。** TS-P330(I219)で
+    ///   負荷をかけて、既定の 256 でも 512 でも 3 回とも lost 0。まとめないと 2048 でも
+    ///   落ちた(2026-12-28)
+    pub bulk_ok: AtomicBool,
+    /// 映像が流れている集計の回数。起動直後の警告を、効くかどうかが決まるまで待つため
+    pub bulk_ticks: AtomicU32,
     /// 受信スレッド→UI: 受けた最大の UDP(標準 MTU を超えたものだけ記録)
     pub jumbo_max_seen: AtomicU32,
     /// 落ち続けている集計の回数(ジャンボを頼んでいる間だけ数える)
@@ -1901,6 +1912,9 @@ fn run(cfg: Config, sock: UdpSocket, shared: Arc<Shared>, repaint: impl Fn()) {
         bytes_since += dgram_len as u64;
         shared.datagrams.fetch_add(1, Ordering::Relaxed);
         // まとめ送り(CAP_BUNDLE)なら、1つの UDP に複数の LINE が入っている
+        if proto::split(&dgram[..dgram_len]).nth(1).is_some() {
+            shared.bundle_got.fetch_add(1, Ordering::Relaxed);
+        }
         for buf in proto::split(&dgram[..dgram_len]) {
             let n = buf.len();
             if n >= 3 {
@@ -2231,6 +2245,11 @@ fn bundle_request(shared: &Shared, mac: &[u8; 6]) -> bool {
 /// ★**1回の集計(0.5秒)で判断しない。** 10% 以上落ちる集計が3回(約1.5秒)続いたら
 fn jumbo_watch(shared: &Shared, lost_new: u64, pkts_new: u64) {
     let big = shared.jumbo_got.swap(0, Ordering::Relaxed);
+    let multi = shared.bundle_got.swap(0, Ordering::Relaxed);
+    if pkts_new >= 500 {
+        shared.bulk_ok.store(big > 0 && multi > 0, Ordering::Relaxed);
+        shared.bulk_ticks.fetch_add(1, Ordering::Relaxed);
+    }
     if !shared.jumbo_active.load(Ordering::Relaxed) {
         return;
     }
@@ -3042,6 +3061,27 @@ mod jumbo_tests {
         asm.feed_at(&line(1000), t);
         asm.resync_seq();
         assert_eq!(asm.stats.lost_packets, 999);
+    }
+
+    /// まとめ送りが効いているかは、設定ではなく届いたもので決める
+    #[test]
+    fn bulk_ok_needs_both_jumbo_and_bundled_packets() {
+        let shared = Shared::default();
+        let mut asm = FrameAssembler::new();
+        let mut p = 0;
+        let mut step = |big: u32, multi: u32, n: u64| {
+            shared.jumbo_got.store(big, Ordering::Relaxed);
+            shared.bundle_got.store(multi, Ordering::Relaxed);
+            p += n;
+            tick(&shared, &mut asm, p, 0);
+            (shared.bulk_ok.load(Ordering::Relaxed), shared.bulk_ticks.load(Ordering::Relaxed))
+        };
+        assert_eq!(step(0, 0, 10_000), (false, 1));
+        assert_eq!(step(100, 0, 10_000), (false, 2), "ジャンボだけでは足りない");
+        assert_eq!(step(0, 100, 10_000), (false, 3), "標準の大きさのまとめだけでは足りない");
+        assert_eq!(step(100, 100, 10_000), (true, 4));
+        assert_eq!(step(0, 0, 10), (true, 4), "映像が止まっている間は決め直さない");
+        assert_eq!(step(0, 0, 10_000), (false, 5));
     }
 
     /// 映像が止まっている(数が少ない)集計では判断しない
