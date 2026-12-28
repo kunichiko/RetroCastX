@@ -26,12 +26,14 @@ pub const LINE_BUFFER_W: u32 = 2048;
 /// MODE の mode_id。実機は常に 1(変わったことは htotal / vactive の変化で知らせる)
 pub const MODE_ID: u8 = 1;
 /// 1パケットの UDP ペイロードの上限(MTU 1500 − IP 20 − UDP 8)
-const PAYLOAD_MAX: usize = 1472;
+pub const PAYLOAD_MAX: usize = 1472;
 const LINE_HDR: usize = 20;
 
 /// キャプチャに効くボードの設定(Viewer が CONFIG で書く)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CapCfg {
+    /// UDP ペイロードの上限(標準 1472 / ジャンボ 8972)
+    pub max_payload: usize,
     pub pll_divide: u32,
     pub phase: u32,
     pub vbp: u32,
@@ -261,17 +263,17 @@ pub fn send_range(samples: &[[u8; 3]], cfg: &CapCfg) -> (u32, u32) {
     if lo >= hi { (0, 0) } else { (lo, hi) }
 }
 
-/// 1パケットに入る画素数(4の倍数)
-pub fn max_px(pixfmt: u8) -> u32 {
+/// UDP ペイロードの上限が `payload` のとき、1ラインの断片に入る画素数(4の倍数)
+pub fn max_px(pixfmt: u8, payload: usize) -> u32 {
     if pixfmt == proto::PIXFMT_RGBI4 {
-        return ((PAYLOAD_MAX - LINE_HDR) * 2) as u32 & !3;
+        return ((payload - LINE_HDR) * 2) as u32 & !3;
     }
     let bpp = match pixfmt {
         proto::PIXFMT_RGB888 => 3,
         proto::PIXFMT_CVBS8 => 1,
         _ => 2,
     };
-    ((PAYLOAD_MAX - LINE_HDR) / bpp) as u32 & !3
+    ((payload - LINE_HDR) / bpp) as u32 & !3
 }
 
 /// RGB を RGBI の4bit(bit0=R bit1=G bit2=B bit3=I)にする。色の表(Viewer と同じ
@@ -322,7 +324,7 @@ fn pack_pixels(px: &[[u8; 3]], pixfmt: u8, palette: crate::palette::Palette, out
 /// 1ラインを LINE パケット(断片)にする。`seq` はパケットごとに進める
 pub fn packetize(line: &CapLine, cfg: &CapCfg, seq: &mut u16, out: &mut Vec<Vec<u8>>) {
     let (lo, hi) = send_range(&line.samples, cfg);
-    let maxp = max_px(cfg.pixfmt);
+    let maxp = max_px(cfg.pixfmt, cfg.max_payload);
     let mut off = lo;
     loop {
         let count = (hi - off).min(maxp);
@@ -360,6 +362,7 @@ mod tests {
 
     fn cfg(pll: u32) -> CapCfg {
         CapCfg {
+            max_payload: PAYLOAD_MAX,
             pll_divide: pll, phase: 16, vbp: 0, hs_offset: 0, full_line: false, win_start: 0,
             win_len: 0, black_th: 0, pixfmt: proto::PIXFMT_RGB555, frame_skip: 0,
             field_invert: false, palette: Default::default(),

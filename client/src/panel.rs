@@ -1098,6 +1098,7 @@ impl Session {
                 .size(11.0).color(MUTED));
             ui.add_space(4.0);
             self.jumbo_ui(ui);
+            self.bundle_ui(ui);
         });
         ui.add_space(6.0);
         group(ui, "いまの通信", |ui| {
@@ -1107,7 +1108,7 @@ impl Session {
             }
             let s = self.shared.stats.lock().unwrap().clone();
             theme::kv(ui, "ビットレート", format!("{:.0} Mbps", s.mbps));
-            theme::kv(ui, "パケット", format!("{:.0} /秒", s.pps));
+            theme::kv(ui, "パケット", format!("{:.0} /秒", s.dps));
             let lost = format!("ロスト {}  (直近 {:.0}/秒)", s.lost_packets, s.lost_per_s);
             if s.lost_per_s > 0.0 {
                 ui.colored_label(theme::AMBER, egui::RichText::new(lost).monospace())
@@ -1122,6 +1123,26 @@ impl Session {
                                     満杯で捨てた数");
             }
         });
+    }
+
+    /// 複数のラインを1つの UDP にまとめて受ける(試作)。対応するボードのときだけ出す
+    fn bundle_ui(&mut self, ui: &mut egui::Ui) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let caps = self.shared.claimed.lock().unwrap()
+            .and_then(|m| self.shared.boards.lock().unwrap().get(&m).map(|b| b.caps));
+        if !caps.is_some_and(|c| c & protocol::CAP_BUNDLE != 0) {
+            return;
+        }
+        if ui.checkbox(&mut self.bundle, "複数のラインをまとめて受ける(試作)")
+            .on_hover_text(
+                "1つの UDP に入るだけのラインを詰めて、毎秒のパケット数を減らします。\n\
+                 ジャンボフレームと一緒に使うと多く入ります。")
+            .changed()
+        {
+            self.shared.bundle_want.store(self.bundle, Relaxed);
+            self.shared.jumbo_renew_now.store(true, Relaxed);
+            self.mark_settings_dirty();
+        }
     }
 
     /// ジャンボフレームの入切と、いまの状態。
@@ -1645,7 +1666,8 @@ impl Session {
         //   同じ Mbps でもラインが2パケットに割れると倍になる(オーバーサンプリングや
         //   RGB888 で横幅が 1 パケットに収まらないとき)。Windows 機で毎秒6万パケットを
         //   超えると NIC が落とし始めた(2026-12-12)ので、目安として並べる
-        theme::kv(ui, "pkt/s", format!("{:.0}", s.pps));
+        theme::kv(ui, "pkt/s", format!("{:.0}", s.dps));
+        theme::kv(ui, "lines/s", format!("{:.0}", s.pps));
         // 自動の間引きはどのページでも上の帯に出す(`banners`)
         if self.show_advanced {
             theme::kv(ui, "frames", format!("{}", s.frames));

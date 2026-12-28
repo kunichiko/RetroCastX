@@ -207,6 +207,8 @@ pub struct Settings {
     /// ジャンボフレームで受ける(ボードが対応していれば SUBSCRIBE で頼む)。
     /// 受け手の NIC と経路(ハブ)が対応している必要があるので既定は使わない
     pub jumbo: bool,
+    /// 複数のラインを1つの UDP にまとめて受ける(試作。ボードが対応していれば頼む)
+    pub bundle: bool,
     /// コンポジットの3次元コム。既定は使う(モバイルでは重くて追いつかないことがある)
     pub ntsc_comb3d: bool,
     /// X68000 の 31.5kHz は分周 1104 のまま、512 ドットのモードを見分けて復元する
@@ -547,6 +549,7 @@ impl Default for Settings {
             tune_frame_skip: 0,
             frame_skip_fields: false,
             jumbo: false,
+            bundle: false,
             ntsc_comb3d: true,
             dots512: true,
             deint_mode: Default::default(),
@@ -856,6 +859,7 @@ impl Settings {
                 "tune_frame_skip" => { if let Ok(x) = v.parse::<u8>() { s.tune_frame_skip = x.min(7) } }
                 "frame_skip_fields" => s.frame_skip_fields = v == "true",
                 "jumbo" => s.jumbo = v == "true",
+                "bundle" => s.bundle = v == "true",
                 "ntsc_comb3d" => s.ntsc_comb3d = v != "false",
                 "dots512" => s.dots512 = v != "false",
                 "deint_mode" => {
@@ -1208,6 +1212,7 @@ impl Settings {
              tune_frame_skip = {}\n\
              frame_skip_fields = {}\n\
              jumbo = {}\n\
+             bundle = {}\n\
              ntsc_comb3d = {}\n\
              dots512 = {}\n\
              deint_mode = {}\n\
@@ -1263,6 +1268,7 @@ impl Settings {
             self.tune_frame_skip,
             self.frame_skip_fields,
             self.jumbo,
+            self.bundle,
             self.ntsc_comb3d,
             self.dots512,
             self.deint_mode.key(),

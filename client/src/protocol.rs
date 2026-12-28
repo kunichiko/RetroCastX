@@ -67,6 +67,9 @@ pub const CAP_DRGB: u16 = 1 << 5;
 /// ANNOUNCE caps bit6: ジャンボフレームで送れる(gw-v1.13.0 以降)。SUBSCRIBE の
 /// max_payload が `JUMBO_PAYLOAD` 以上なら、映像をその大きさで切って送る
 pub const CAP_JUMBO: u16 = 1 << 6;
+/// ANNOUNCE caps bit7: SUBSCRIBE の `SUB_FLAG_BUNDLE` で頼むと、複数の LINE を1つの
+/// UDP に連結して送る。受けたら `split` で分ける
+pub const CAP_BUNDLE: u16 = 1 << 7;
 /// ジャンボフレームで頼む UDP ペイロードの上限(MTU 9000 − IP 20 − UDP 8)
 pub const JUMBO_PAYLOAD: u16 = 8972;
 /// これを超える UDP を受けたら、ジャンボフレームで届いている(標準 MTU の上限)
@@ -209,6 +212,28 @@ fn u16le(d: &[u8], o: usize) -> u16 {
 
 fn u32le(d: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
+}
+
+/// 1つの UDP に連結された LINE(CAP_BUNDLE)を1つずつ返す。
+///
+/// まとめ用のヘッダは無く、区切りは LINE のヘッダ(形式と画素数)から出す。
+/// 後ろに何か続くのは LINE だけなので、それ以外と、長さの合わないものは
+/// 残りをそのまま1つとして返す(`parse` が弾く)
+pub fn split(d: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = Some(d);
+    std::iter::from_fn(move || {
+        let d = rest.take()?;
+        if d.len() > 20 && d[0] == MAGIC && d[1] == VERSION && d[2] == TYPE_LINE {
+            if let Some(n) = payload_len(d[14], u16le(d, 12) as usize) {
+                if 20 + n < d.len() {
+                    let (a, b) = d.split_at(20 + n);
+                    rest = Some(b);
+                    return Some(a);
+                }
+            }
+        }
+        Some(d)
+    })
 }
 
 pub fn parse(d: &[u8]) -> Result<Packet<'_>, &'static str> {
@@ -618,6 +643,8 @@ pub const CFG_KEY_IN_MUX1: u16 = 0x0069;
 
 /// SUBSCRIBE flags bit1: 延長専用。送信元がいまの送り先のときだけ効く(奪わない)。
 pub const SUB_FLAG_RENEW: u8 = 0x02;
+/// 複数の LINE を1つの UDP に連結してよい(CAP_BUNDLE のボードだけが見る)
+pub const SUB_FLAG_BUNDLE: u8 = 0x04;
 
 /// ANNOUNCE の flags。下の2ビットが有効(古いゲートウェアは 0 を返す)。
 pub const ANN_FLAG_OWNER_INFO: u8 = 0x01;
@@ -635,15 +662,19 @@ pub fn pack_subscribe(seq: u16, announce_only: bool, mac: &[u8; 6]) -> [u8; 16] 
 }
 
 /// 送り先を自分に向ける SUBSCRIBE(奪う)。max_payload は `pack_subscribe` と同じ
-pub fn pack_take(seq: u16, mac: &[u8; 6], max_payload: u16) -> [u8; 16] {
-    pack_subscribe_flags(seq, 0, mac, max_payload)
+pub fn pack_take(seq: u16, mac: &[u8; 6], max_payload: u16, bundle: bool) -> [u8; 16] {
+    pack_subscribe_flags(seq, bundle_flag(bundle), mac, max_payload)
 }
 
 /// 延長専用の SUBSCRIBE(RENEW)。奪われた後に出しても奪い返さない。
 /// ★**max_payload も毎回載せる。** ボードは送り先からの RENEW でも受け直すので、
 ///   ジャンボの入切は次の延長(約2秒以内)で効く
-pub fn pack_renew(seq: u16, mac: &[u8; 6], max_payload: u16) -> [u8; 16] {
-    pack_subscribe_flags(seq, SUB_FLAG_RENEW, mac, max_payload)
+pub fn pack_renew(seq: u16, mac: &[u8; 6], max_payload: u16, bundle: bool) -> [u8; 16] {
+    pack_subscribe_flags(seq, SUB_FLAG_RENEW | bundle_flag(bundle), mac, max_payload)
+}
+
+fn bundle_flag(on: bool) -> u8 {
+    if on { SUB_FLAG_BUNDLE } else { 0 }
 }
 
 fn pack_subscribe_flags(seq: u16, flags: u8, mac: &[u8; 6], max_payload: u16) -> [u8; 16] {
@@ -741,13 +772,15 @@ mod tests {
         // ワイルドカードも parse できる形であること(受信側では自身は判定しないが)
         let w = pack_subscribe(0, false, &WILDCARD_MAC);
         assert_eq!(&w[8..14], &[0xFF; 6]);
-        assert_eq!(pack_renew(3, &mac, 0)[3], SUB_FLAG_RENEW);
+        assert_eq!(pack_renew(3, &mac, 0, true)[3], SUB_FLAG_RENEW | SUB_FLAG_BUNDLE);
+        assert_eq!(pack_take(3, &mac, 0, true)[3], SUB_FLAG_BUNDLE);
+        assert_eq!(pack_renew(3, &mac, 0, false)[3], SUB_FLAG_RENEW);
         // 発見(ANNOUNCE_ONLY)は max_payload を載せない
         assert_eq!(u16le(&p, 14), 0);
         // ジャンボを頼むときは offset 14 に入る(リトルエンディアン)
-        assert_eq!(u16le(&pack_take(1, &mac, JUMBO_PAYLOAD), 14), JUMBO_PAYLOAD);
-        assert_eq!(u16le(&pack_renew(1, &mac, JUMBO_PAYLOAD), 14), JUMBO_PAYLOAD);
-        assert_eq!(pack_take(1, &mac, 0)[3], 0, "take は RENEW でも発見でもない");
+        assert_eq!(u16le(&pack_take(1, &mac, JUMBO_PAYLOAD, false), 14), JUMBO_PAYLOAD);
+        assert_eq!(u16le(&pack_renew(1, &mac, JUMBO_PAYLOAD, false), 14), JUMBO_PAYLOAD);
+        assert_eq!(pack_take(1, &mac, 0, false)[3], 0, "take は RENEW でも発見でもない");
     }
 
     #[test]
@@ -808,5 +841,31 @@ mod tests {
         let d = testutil::pack_mode(&Mode { frame_clocks: 0, ..m.clone() }, 0, 3);
         let Packet::Mode(got) = parse(&d).unwrap() else { panic!("wrong type") };
         assert_eq!(got.hfreq_mhz_x1000, 15_980_000);
+    }
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+
+    #[test]
+    fn splits_concatenated_lines() {
+        let mk = |seq, fmt, n: usize| {
+            testutil::pack_line(1, seq, seq, 0, fmt, 1, 0, &vec![seq as u8; n])
+        };
+        let parts = [mk(1, PIXFMT_RGB555, 1024), mk(2, PIXFMT_RGB888, 12), mk(3, PIXFMT_RGBI4, 320),
+                     // 全黒の行は中身が空
+                     mk(4, PIXFMT_RGB555, 0), mk(5, PIXFMT_CVBS8, 8)];
+        let joined = parts.concat();
+        let got: Vec<&[u8]> = split(&joined).collect();
+        assert_eq!(got, parts.iter().map(|p| &p[..]).collect::<Vec<_>>());
+        // 1つだけ・LINE 以外・空・途中で切れたものは、そのまま1つ
+        for one in [&parts[0][..], &pack_config(1, 0, 1, 9, 0, &WILDCARD_MAC)[..], &[][..],
+                    &parts[0][..100]] {
+            assert_eq!(split(one).collect::<Vec<_>>(), [one]);
+        }
+        // 後ろが壊れていても、前の分は取り出せる
+        let cut = &joined[..joined.len() - 1];
+        assert_eq!(split(cut).filter(|p| parse(p).is_ok()).count(), 4);
     }
 }
