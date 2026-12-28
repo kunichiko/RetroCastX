@@ -1133,13 +1133,13 @@ impl Session {
             .is_some_and(|c| c & protocol::CAP_BUNDLE != 0)
     }
 
-    /// 複数のラインを1つの UDP にまとめて受ける(試作)。対応するボードのときだけ出す
+    /// 複数のラインを1つの UDP にまとめて受ける。対応するボードのときだけ出す
     fn bundle_ui(&mut self, ui: &mut egui::Ui) {
         use std::sync::atomic::Ordering::Relaxed;
         if !self.board_bundles() {
             return;
         }
-        if ui.checkbox(&mut self.bundle, "複数のラインをまとめて受ける(試作)")
+        if ui.checkbox(&mut self.bundle, "複数のラインをまとめて受ける")
             .on_hover_text(
                 "1つの UDP に入るだけのラインを詰めて、毎秒のパケット数を減らします。\n\
                  ジャンボフレームと一緒に使うと多く入ります。")
