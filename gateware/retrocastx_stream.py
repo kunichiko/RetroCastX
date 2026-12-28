@@ -2933,7 +2933,7 @@ def main():
     #   配線を終えたのは 3本 → 6本。終わったものはすべてタイミングを満たした。
     # ★**配置のタイミングの重みを下げる手と組み合わせない。** 単独なら 7/8 が
     #   通ったが(--placer-heap-timingweight 2 --placer-heap-critexp 1)、両方だと
-    #   6シード中3本しか終わらず、2本は dataclk が未達になった
+    #   6シード中3本しか終わらず、2本は eth_rx(LAN1 側)が未達になった
     builder.build(run=args.build, seed=args.seed, nowidelut=True)
 
 
