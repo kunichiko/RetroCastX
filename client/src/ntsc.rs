@@ -502,6 +502,158 @@ fn levels(sample: impl Fn(usize, usize) -> f32, w: usize, h: usize, filled: &[bo
     Some((median(&mut tips), median(&mut porches)))
 }
 
+/// S端子の1行ぶんの作業用バッファ(スレッドごとに1つ持って使い回す)
+#[derive(Default)]
+struct SvideoBuf {
+    i: Vec<f32>,
+    q: Vec<f32>,
+    tmp: Vec<f32>,
+}
+
+/// S端子の1行の復調に使う値
+struct SvideoRow {
+    /// バーストの先頭(位相の基準)と、有効映像の範囲 [aa, ab)
+    ba: usize,
+    aa: usize,
+    ab: usize,
+    /// 復調の位相の cos / sin
+    cp: f32,
+    sp: f32,
+    /// 色を付けるか(バーストが取れた行だけ)
+    color: bool,
+    porch: f32,
+    ygain: f32,
+    yofs: f32,
+    ugain: f32,
+    vgain: f32,
+}
+
+/// S端子の1行を復調する。
+///
+/// Y(緑ch)は何も引かずに素通し(コムもノッチも要らないので、クロスカラーも
+/// ドットクロールも原理的に出ない)、C(赤ch)は直交復調して移動平均するだけ。
+///
+/// ★**画素ごとの分岐と、前の画素の結果に頼る計算を置かない。** CPU がまとめて計算
+///   できる形にするため。以前はコンポジットと同じループの中で画素ごとに分けていて、
+///   移動平均も「1つ足して1つ引く」形だった。
+///   - 移動平均の窓(16)は副搬送波のちょうど2周期なので、C の無信号レベルの寄与は
+///     0 になる。引かなくてよい
+///   - 復調の位相は行ごとに一定なので、固定の cos/sin で復調して平均してから、
+///     最後に行の位相だけ回せばよい(回転と平均は入れ替えられる)
+///   - 16個の和は、隣どうしを足すのを4回(1・2・4・8 個先)繰り返して作る
+fn svideo_row(raw: &[u8], out: &mut [u8], buf: &mut SvideoBuf, p: &SvideoRow,
+              gamma: Option<&[u8; 256]>) {
+    let w = raw.len() / 2;
+    let black = |px: &mut [u8]| px.chunks_exact_mut(4).for_each(|o| o[..3].fill(0));
+    if p.ab <= p.aa {
+        black(out);
+        return;
+    }
+    black(&mut out[..p.aa * 4]);
+    black(&mut out[p.ab * 4..]);
+    let len = p.ab - p.aa;
+    // 窓は [n-8, n+7]。行の外は端の値で延ばす(boxcar と同じ)
+    const H: usize = CHROMA_LPF / 2;
+    let need = len + CHROMA_LPF;
+    if p.color {
+        buf.i.resize(need, 0.0);
+        buf.q.resize(need, 0.0);
+        // 位相の基準を合わせ、8サンプルごとに同じ係数が並ぶようにする
+        let first = p.aa as isize - H as isize;
+        let (mut ck, mut sk) = ([0.0f32; 8], [0.0f32; 8]);
+        for k in 0..8 {
+            let ph = (first + k as isize - p.ba as isize).rem_euclid(8) as usize;
+            ck[k] = COS8[ph];
+            sk[k] = SIN8[ph];
+        }
+        // 8サンプルずつまとめて。行の外に掛かる分と半端は1つずつ
+        let mut done = 0;
+        if first >= 0 && first as usize + need <= w {
+            let src = &raw[first as usize * 2..(first as usize + need) * 2];
+            for ((i, q), c) in buf.i.chunks_exact_mut(8).zip(buf.q.chunks_exact_mut(8))
+                .zip(src.chunks_exact(16))
+            {
+                for k in 0..8 {
+                    let c = c[k * 2 + 1] as f32;
+                    i[k] = c * ck[k];
+                    q[k] = c * sk[k];
+                }
+            }
+            done = need / 8 * 8;
+        }
+        for k in done..need {
+            let n = (first + k as isize).clamp(0, w as isize - 1) as usize;
+            let c = raw[n * 2 + 1] as f32;
+            buf.i[k] = c * ck[k & 7];
+            buf.q[k] = c * sk[k & 7];
+        }
+        // ★**同じ配列へ上書きしない。** 読み書きが重なる形だと、CPU がまとめて計算する
+        //   コードにならなかった(1フィールド 0.6ms のうちほとんどがここだった)
+        buf.tmp.resize(need, 0.0);
+        for x in [&mut buf.i, &mut buf.q] {
+            for d in [1usize, 2, 4, 8] {
+                for ((o, a), b) in buf.tmp.iter_mut().zip(x.iter()).zip(&x[d..]) {
+                    *o = a + b;
+                }
+                std::mem::swap(x, &mut buf.tmp);
+            }
+        }
+    }
+    let k = 2.0 / CHROMA_LPF as f32;
+    // u = -2·平均(c·cosψ)、v = 2·平均(c·sinψ)、ψ = 固定の位相 - 行の位相
+    let (ui, uq) = (-k * p.cp * p.ugain, -k * p.sp * p.ugain);
+    let (vi, vq) = (-k * p.sp * p.vgain, k * p.cp * p.vgain);
+    if !p.color {
+        buf.i.clear();
+        buf.i.resize(need, 0.0);
+        buf.q.clear();
+        buf.q.resize(need, 0.0);
+    }
+    // 8画素ずつ。形を固定した配列の上で計算し、4バイトを1語で書く(alpha はそのまま)
+    const B: usize = 8;
+    let block = |o: &mut [u8], y: &[u8], i: &[f32], q: &[f32]| {
+        let (mut r, mut g, mut b) = ([0.0f32; B], [0.0f32; B], [0.0f32; B]);
+        for k in 0..B {
+            let yy = (y[k * 2] as f32 - p.porch) * p.ygain + p.yofs;
+            let b_y = i[k] * ui + q[k] * uq;
+            let r_y = i[k] * vi + q[k] * vq;
+            r[k] = yy + r_y;
+            g[k] = yy - 0.5094 * r_y - 0.1942 * b_y;
+            b[k] = yy + b_y;
+        }
+        let px = |v: f32| (v * 255.0 + 0.5).clamp(0.0, 255.0) as i32 as u32;
+        for k in 0..B {
+            let o = &mut o[k * 4..k * 4 + 4];
+            let a = u32::from_le_bytes([o[0], o[1], o[2], o[3]]) & 0xFF00_0000;
+            let v = a | px(r[k]) | (px(g[k]) << 8) | (px(b[k]) << 16);
+            o.copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    let (ys, dst) = (&raw[p.aa * 2..p.ab * 2], &mut out[p.aa * 4..p.ab * 4]);
+    let whole = len / B * B;
+    for (((o, y), i), q) in dst.chunks_exact_mut(B * 4).zip(ys.chunks_exact(B * 2))
+        .zip(buf.i.chunks_exact(B)).zip(buf.q.chunks_exact(B))
+    {
+        block(o, y, i, q);
+    }
+    if whole < len {
+        // 半端は8画素の作業場所へ写して同じ計算を通す
+        let rest = len - whole;
+        let (mut o, mut y) = ([0u8; B * 4], [0u8; B * 2]);
+        o[..rest * 4].copy_from_slice(&dst[whole * 4..]);
+        y[..rest * 2].copy_from_slice(&ys[whole * 2..]);
+        block(&mut o, &y, &buf.i[whole..whole + B], &buf.q[whole..whole + B]);
+        dst[whole * 4..].copy_from_slice(&o[..rest * 4]);
+    }
+    if let Some(t) = gamma {
+        for o in out[p.aa * 4..p.ab * 4].chunks_exact_mut(4) {
+            for v in &mut o[..3] {
+                *v = t[*v as usize];
+            }
+        }
+    }
+}
+
 /// ガンマは256エントリの表にしておく。画素ごとに powf を3回呼ぶと
 /// 28.6 MSa/s では到底間に合わない(1.0 のときは表自体を使わない)。
 fn gamma_lut(adj: Adjust) -> Option<[u8; 256]> {
@@ -654,8 +806,13 @@ pub fn decode_field(
     //
     // ここから先は生の8bitではなく、並べ直した浮動小数の面を読む。8bitへ
     // 戻すと丸め誤差(±0.5コード)が乗るため。S端子はコンポジットの経路と
-    // 別なので並べ直さない(面は素通しの写し)。
-    let (cur, tbc_rms) = tbc_plane(raw, w, h, filled, ba, bb, comb_step, !svideo);
+    // 別なので並べ直さない(面も作らない)。
+    let (cur, tbc_rms) = if svideo {
+        // S端子は生の8bitをそのまま読む(svideo_row)ので、面を作らない
+        (Vec::new(), 0.0)
+    } else {
+        tbc_plane(raw, w, h, filled, ba, bb, comb_step, true)
+    };
     // 2フレーム前(p4)は動き検出にしか使わないので並べ直さない。行ごとのずれは
     // 動き検出の側で line_shift が吸収し、速度ぶんの残り(右端で最大 0.07サンプル
     // ≒ 境界で 1.8コード)は動きと数えない下限(MOTION_CORE_IRE)より小さい。
@@ -663,7 +820,7 @@ pub fn decode_field(
     let q2 = match hist.as_ref() {
         // S端子ではコムを使わないので作らない(使うのは use3d の行だけ)
         Some(hh) if !svideo && hh.p2.len() == raw.len() && hh.p4.len() == raw.len() =>
-            Some(tbc_plane(hh.p2, w, h, filled, ba, bb, comb_step, !svideo).0),
+            Some(tbc_plane(hh.p2, w, h, filled, ba, bb, comb_step, true).0),
         _ => None,
     };
     // 並べ直した行のバースト位相を測り直す(復調の位相基準はこちら)
@@ -683,12 +840,15 @@ pub fn decode_field(
 
     // --- 3. レベル校正。同期チップ(-40 IRE)とバックポーチ(0 IRE)から求める ---
     //     絵の内容に依存しないのがこの校正の利点。
-    let (tip, porch) = levels(|y, n| cur[y * w + n], w, h, filled, sps,
-                              |y| mag[y] > BURST_MIN)
-        .unwrap_or((0.0, 0.0));
+    let ok = |y: usize| mag[y] > BURST_MIN;
+    let (tip, porch) = if svideo {
+        levels(|y, n| raw[(y * w + n) * 2] as f32, w, h, filled, sps, ok)
+    } else {
+        levels(|y, n| cur[y * w + n], w, h, filled, sps, ok)
+    }
+    .unwrap_or((0.0, 0.0));
     let code_per_ire = ((porch - tip) / 40.0).max(0.05);
     let inv_100ire = 1.0 / (code_per_ire * 100.0);
-    let (pa, pb) = win(PORCH_US, sps, w);
 
     // --- 3b. 1フレーム前との副搬送波位相のズレ ε を測る ---
     //
@@ -811,6 +971,7 @@ pub fn decode_field(
             let mut amix = vec![1.0f32; w];
             let mut c2buf = vec![0.0f32; w];
             let mut vdet = vec![f32::INFINITY; w];
+            let mut sv = SvideoBuf::default();
             let mut locked = 0u32;
             let mut lines_3d = 0u32;
             let (mut moving, mut n3) = (0u32, 0u32);
@@ -838,20 +999,23 @@ pub fn decode_field(
                         (c0 * h.cos() + s0 * h.sin(), s0 * h.cos() - c0 * h.sin())
                     }
                 };
+                if svideo {
+                    let o0 = (y - y0) * w * 4;
+                    let cgain = inv_100ire_c * adj.contrast * adj.saturation;
+                    svideo_row(&raw[y * w * 2..(y + 1) * w * 2], &mut fb[o0..o0 + w * 4], &mut sv,
+                               &SvideoRow {
+                                   ba, aa: aa.min(w), ab: ab.min(w), cp, sp,
+                                   color: chroma_ok,
+                                   porch,
+                                   ygain: inv_100ire * adj.contrast,
+                                   yofs: adj.brightness * 0.01,
+                                   ugain: cgain / 0.493,
+                                   vgain: cgain / 0.877,
+                               }, gamma_lut.as_ref());
+                    continue;
+                }
                 let px = |i: usize, j: usize| cur[i * w + j];
-                // S端子では C(赤ch)がそのままクロマ。ミッドレベルクランプなので
-                // バックポーチを0点にする
-                let c_porch = if svideo {
-                    let mut s = 0.0f32;
-                    for n in pa..pb {
-                        s += raw[(y * w + n) * 2 + 1] as f32;
-                    }
-                    s / (pb - pa).max(1) as f32
-                } else {
-                    0.0
-                };
                 // この行で3次元が使えるか。履歴が3回以上書かれている行だけ。
-                // **S端子ではコムを一切使わない**(Y と C が最初から別々に来ている)
                 // ★**2フィールド前が180°反転していない行ではフレームコムを使わない。**
                 //
                 //   プログレッシブ(240p)の NTSC は1フィールド 262行なら 262×227.5 が整数で、
@@ -860,7 +1024,7 @@ pub fn decode_field(
                 //   (実機 2026-10-10、ジェネレータの「プログレッシブNTSC」。位相ズレ 179.6°)。
                 //   以前は ε が外れた行で位相補正を掛けないだけで、3次元は使い続けていた。
                 //   ε が測れて補正の範囲に入っている行だけを3次元にする。
-                let use3d = !svideo && frame_ok[y] && hist.as_ref().map_or(false, |hh| {
+                let use3d = frame_ok[y] && hist.as_ref().map_or(false, |hh| {
                     hh.hist_n.get(y).copied().unwrap_or(0) >= 3
                         && q2.is_some()
                 });
@@ -917,14 +1081,6 @@ pub fn decode_field(
                 // 半ラインずれるため。隣接ラインは副搬送波が180°反転しているので、
                 // 差で輝度が打ち消える。
                 for n in 0..w {
-                    // --- S端子: C(赤ch)がそのままクロマ。コムは一切要らない ---
-                    if svideo {
-                        let c = raw[(y * w + n) * 2 + 1] as f32 - c_porch;
-                        let (cos_psi, sin_psi) = psi(n);
-                        u[n] = -2.0 * c * cos_psi;
-                        v[n] = 2.0 * c * sin_psi;
-                        continue;
-                    }
                     let mut acc = 0.0f32;
                     let mut cnt = 0.0f32;
                     if let Some(i) = up {
@@ -1004,14 +1160,7 @@ pub fn decode_field(
                 //   - 垂直detailの無い縦線は C_comb = 0 なので Ĉ = 0 → Y = x
                 //   - fsc成分の無い横棒は 復調+LPF で u,v ≈ 0 → Ĉ ≈ 0 → Y = x
                 // つまり**「色として取り出した分だけ」を引く**ので、余計な広がりが出ない。
-                // ★S端子では **何も引かない**。Y が最初から独立に来ているので、
-                //   コムもノッチも再変調も要らず、輝度は送出されたまま素通しになる。
-                //   (クロスカラーもドットクロールも原理的に発生しない)
-                if svideo {
-                    for n in 0..w {
-                        yl[n] = px(y, n);
-                    }
-                } else {
+                {
                     // ★**静止部分ではフレームコムのクロマ c3 をそのまま引く。**
                     //
                     //   再変調の Ĉ は帯域制限(CHROMA_LPF)したクロマなので、クロマが急に
@@ -2328,6 +2477,91 @@ mod tests {
                               Some(History { p2: &p2m, p4: &p4m, hist_n: &hn }), Adjust::default());
         assert!(im.motion_frac > 0.8, "動きを検出できていない: {:.1}%",
                 100.0 * im.motion_frac);
+    }
+
+    /// S端子の1行の時間を測る(常時は走らせない)
+    #[test]
+    #[ignore]
+    fn svideo_row_timing() {
+        let w = 1820usize;
+        let raw: Vec<u8> = (0..w * 2).map(|i| (i * 7919 >> 3) as u8).collect();
+        let mut out = vec![255u8; w * 4];
+        let mut buf = SvideoBuf::default();
+        let p = SvideoRow { ba: 150, aa: 285, ab: 1743, cp: 0.6, sp: 0.8, color: true, porch: 60.0,
+                            ygain: 0.006, yofs: 0.0, ugain: 0.009, vgain: 0.007 };
+        let t = std::time::Instant::now();
+        for _ in 0..20_000 {
+            svideo_row(std::hint::black_box(&raw), &mut out, &mut buf, &p, None);
+        }
+        let us = t.elapsed().as_secs_f64() * 1e6 / 20_000.0;
+        println!("S端子の1行 {us:.2} us(263行で {:.3} ms)", us * 0.263);
+    }
+
+    /// S端子の速い経路が、定義どおりの素直な計算と同じ絵になる(丸めの差は1まで)
+    #[test]
+    fn svideo_row_matches_plain_formula() {
+        let w = 1820usize;
+        let mut rng = 0x2545_F491u32;
+        let mut rnd = || { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; rng };
+        let mut buf = SvideoBuf::default();
+        let mut worst = 0i32;
+        for case in 0..24 {
+            let raw: Vec<u8> = (0..w * 2).map(|_| (rnd() >> 9) as u8).collect();
+            let ph = (rnd() % 628) as f32 * 0.01;
+            // 行の端まで使う場合(窓が行の外へ出る)も通す
+            let (aa, ab) = if case % 4 == 3 { (3, w - 2) } else { (285, 1743) };
+            let p = SvideoRow {
+                ba: 150 + case, aa, ab, cp: ph.cos(), sp: ph.sin(), color: case % 5 != 4,
+                porch: 60.0, ygain: 0.006, yofs: 0.01, ugain: 0.009, vgain: 0.007,
+            };
+            let lut = gamma_lut(Adjust { gamma: 1.4, ..Adjust::default() });
+            let gamma = (case % 2 == 1).then(|| lut.as_ref().unwrap());
+            let mut got = vec![7u8; w * 4];
+            svideo_row(&raw, &mut got, &mut buf, &p, gamma);
+            let c = |n: usize| raw[n * 2 + 1] as f32;
+            let at = |i: isize| -> (f32, f32) {
+                // 行の外は端の画素の値が続くとみなす(位相は進む)
+                let n = i.clamp(0, w as isize - 1) as usize;
+                let th = 2.0 * std::f32::consts::PI * (i as f32 - p.ba as f32) / 8.0 - ph;
+                (c(n) * th.cos(), c(n) * th.sin())
+            };
+            for n in 0..w {
+                let o = &got[n * 4..n * 4 + 4];
+                assert_eq!(o[3], 7, "alpha を書き換えた");
+                if n < aa || n >= ab {
+                    assert_eq!(&o[..3], &[0, 0, 0]);
+                    continue;
+                }
+                let (mut u, mut v) = (0.0f32, 0.0f32);
+                if p.color {
+                    for j in 0..16isize {
+                        let (a, b) = at(n as isize - 8 + j);
+                        u -= 2.0 * a / 16.0;
+                        v += 2.0 * b / 16.0;
+                    }
+                }
+                let yy = (raw[n * 2] as f32 - p.porch) * p.ygain + p.yofs;
+                let (b_y, r_y) = (u * p.ugain, v * p.vgain);
+                for (k, x) in [yy + r_y, yy - 0.5094 * r_y - 0.1942 * b_y, yy + b_y]
+                    .into_iter().enumerate()
+                {
+                    let e = to8(x);
+                    // ガンマの表は暗い所で傾きが急なので、表の前後1段の幅で比べる
+                    let ok = match gamma {
+                        Some(t) => {
+                            let (lo, hi) = (t[e.saturating_sub(1) as usize], t[e.saturating_add(1) as usize]);
+                            (lo..=hi).contains(&o[k])
+                        }
+                        None => {
+                            worst = worst.max((e as i32 - o[k] as i32).abs());
+                            e.abs_diff(o[k]) <= 1
+                        }
+                    };
+                    assert!(ok, "case {case} n {n} ch {k}: {} != {e}", o[k]);
+                }
+            }
+        }
+        assert!(worst <= 1);
     }
 
     /// 実寸(1820×526、1フィールド263行)での所要時間を測る。
