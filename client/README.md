@@ -114,7 +114,7 @@ PRのため)。ただし**タグからのリリースだけは署名必須**で�
 成果物:
 
     RetroCastX_macos-<version>.zip          「RetroCast X.app」universal(arm64+x86_64)、署名済み
-    RetroCastX_windows-<version>.zip        RetroCastX.exe + README-first.txt
+    RetroCastX_windows-<version>.zip        RetroCastX.exe + README-first.html
     RetroCastX_windows-setup-<version>.exe  同じ中身のインストーラ(Inno Setup、未署名)
 
 macOSの `.app` は `packaging/macos/bundle.sh` が組み立てる。**CIのYAMLにロジックを
@@ -196,7 +196,7 @@ touch "/path/to/RetroCast X.app" && killall Dock
 未対応(必要になったら):
 
 - **Windowsの署名**: 証明書が無いので未署名。SmartScreenの警告は同梱の
-  README-first.txt で案内している
+  README-first.html で案内している
 - **ゲートウェア/Python側のCI**: このワークフローはViewerだけを見る
 
 ## iOS / Android(試作)

@@ -455,7 +455,7 @@ jobs:
         run: cargo build --release --locked -p retrocastx-viewer -p retrocastx-devsim
 
       # 署名はしない(証明書が無い)。SmartScreen の警告の回避方法は同梱の
-      # README-first.txt に書いてある。受信バッファーの設定も同じファイル。
+      # README-first.html に書いてある。受信バッファーの設定も同じファイル。
       - name: Package zip
         id: package
         shell: pwsh
@@ -468,7 +468,7 @@ jobs:
           # ダミーデバイス。ランチャーの「デバイスシミュレータを起動」が同じフォルダから探す
           # (名前は探す側と揃える)。インストーラもこのフォルダを丸ごと入れる
           Copy-Item target\release\retrocastx-devsim.exe "$stage\retrocastx-devsim.exe"
-          Copy-Item packaging\windows\README-first.txt $stage
+          Copy-Item packaging\windows\README-first.html $stage
           $zipName = "RetroCastX_windows-$version.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath "..\dist\$zipName" -Force
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
