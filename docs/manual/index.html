@@ -41,6 +41,12 @@ code,kbd,pre{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-si
 code{background:var(--code-bg);padding:.1em .35em;border-radius:4px}
 pre{background:var(--code-bg);padding:12px 14px;border-radius:8px;overflow-x:auto;line-height:1.5}
 pre code{background:none;padding:0}
+/* コマンド行の「コピー」(ボタンは末尾のスクリプトが付ける) */
+.cmd{position:relative}
+.cmd pre{padding-right:104px;white-space:pre-wrap;overflow-wrap:anywhere}
+.cmd button{position:absolute;top:8px;right:8px;font:inherit;font-size:13px;line-height:1.4;padding:3px 10px;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:6px;cursor:pointer}
+.cmd button:hover,.cmd button:focus-visible{border-color:var(--accent);color:var(--accent-ink)}
 kbd{display:inline-block;min-width:1.6em;text-align:center;padding:0 .4em;border:1px solid var(--line);
   border-bottom-width:2px;border-radius:5px;background:var(--surface);line-height:1.5}
 
@@ -136,6 +142,8 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 /* 印刷(PDF) */
 @page{size:A4;margin:16mm 15mm 18mm}
 @media print{
+  .cmd button{display:none}
+  .cmd pre{padding-right:14px}
   :root{--bg:#fff;--surface:#fff;--ink:#000;--muted:#444;--line:#bbb;--accent:#e06a00;--accent-ink:#b35200;
     --accent-bg:#fff1e3;--teal:#0f8a85;--teal-bg:#e8f6f5;--code-bg:#f3f3f3;--warn:#c0391f;--warn-bg:#fdeeea;--todo-bg:#f7f2fc}
   html{color-scheme:light}
@@ -884,6 +892,32 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   const n = document.querySelectorAll('.todo').length;
   if (n) document.getElementById('todo-count').textContent = '執筆中の箇所: ' + n;
 })();
+
+// <pre> のコマンドに「コピー」を付ける。クリップボードに書けない環境では、
+// 選択した状態にして手でコピーできるようにする
+document.querySelectorAll('main pre').forEach(pre => {
+  const box = document.createElement('div');
+  box.className = 'cmd';
+  pre.replaceWith(box);
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = 'コピー';
+  b.setAttribute('aria-live', 'polite');
+  b.addEventListener('click', async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(pre.textContent.trim()); ok = true; } catch (e) {
+      const r = document.createRange();
+      r.selectNodeContents(pre);
+      const s = getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      ok = document.execCommand('copy');
+    }
+    b.textContent = ok ? 'コピーしました' : '選択しました';
+    setTimeout(() => { b.textContent = 'コピー'; }, 2000);
+  });
+  box.append(pre, b);
+});
 </script>
 </body>
 </html>
