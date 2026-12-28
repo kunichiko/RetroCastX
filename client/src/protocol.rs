@@ -67,7 +67,7 @@ pub const CAP_DRGB: u16 = 1 << 5;
 /// ANNOUNCE caps bit6: ジャンボフレームで送れる(gw-v1.13.0 以降)。SUBSCRIBE の
 /// max_payload が `JUMBO_PAYLOAD` 以上なら、映像をその大きさで切って送る
 pub const CAP_JUMBO: u16 = 1 << 6;
-/// ANNOUNCE caps bit7: SUBSCRIBE の `SUB_FLAG_BUNDLE` で頼むと、複数の LINE を1つの
+/// ANNOUNCE caps bit7(gw-v1.17.0 以降): SUBSCRIBE の `SUB_FLAG_BUNDLE` で頼むと、複数の LINE を1つの
 /// UDP に連結して送る。受けたら `split` で分ける
 pub const CAP_BUNDLE: u16 = 1 << 7;
 /// ジャンボフレームで頼む UDP ペイロードの上限(MTU 9000 − IP 20 − UDP 8)

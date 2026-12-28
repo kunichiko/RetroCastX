@@ -213,7 +213,7 @@ CAP_DRGB = 1 << 5
 # caps bit6: ジャンボフレームで送れる。SUBSCRIBE の max_payload がボードのジャンボの
 # 大きさ(8972)以上なら、映像をその大きさで切る(gw-v1.13.0 以降)
 CAP_JUMBO = 1 << 6
-# caps bit7: SUBSCRIBE の flags bit2 で頼むと、複数の LINE を1つの UDP に連結して送る
+# caps bit7(gw-v1.17.0 以降): SUBSCRIBE の flags bit2 で頼むと、複数の LINE を1つの UDP に連結して送る
 CAP_BUNDLE = 1 << 7
 
 BYTES_PER_PX = {PIXFMT_RGB888: 3, PIXFMT_RGB555: 2, PIXFMT_RGB565: 2,
