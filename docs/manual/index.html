@@ -747,7 +747,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
       <li><b>1行おきに送る(擬似インターレース)</b>: 瞬間的な通信量(ピーク)を半分にします。1280×1024 のような速い信号向けです。</li>
     </ul>
   </li>
-  <li>「ジャンボフレームで受ける」を使うと、パケットの数を減らせます。PC の NIC の MTU を 9000 にする必要があります(届かなければ自動で元に戻ります)。</li>
+  <li>「ジャンボフレームで受ける」を使うと、パケットの数を減らせます。PC の NIC の MTU を 9000 にする必要があります(届いていなければ警告が出ます。直せないときはチェックを外してください)。</li>
   <li>音だけ途切れるときは、「音声」の buffer を大きくします。</li>
 </ul>
 <figure class="shot-page"><img src="img/page-net.jpg" alt="パネルの「通信」ページ" loading="lazy"><figcaption>「通信」ページ。「いまの通信」にビットレートとロストが出ます</figcaption></figure>

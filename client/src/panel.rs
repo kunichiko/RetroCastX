@@ -1150,8 +1150,8 @@ impl Session {
     /// ★**帯域は同じでもパケット数が半分以下になる。** 受け手の OS は1パケットごとに
     ///   処理するので、毎秒のパケット数が多いと NIC が落とし始める PC がある
     ///   (Windows 機で毎秒5〜6万から)。1ラインを1パケットに収めて数を減らす。
-    ///   受け手の NIC と経路(ハブ)が対応していないと届かないので既定はオフで、
-    ///   届かなければ受信スレッドが自動で標準に戻す(`receiver::jumbo_watch`)
+    ///   受け手の NIC と経路(ハブ)が対応していないと届かないので既定はオフ。
+    ///   届いていなければ警告を出すだけで、設定は勝手に変えない(`receiver::jumbo_watch`)
     fn jumbo_ui(&mut self, ui: &mut egui::Ui) {
         use std::sync::atomic::Ordering::Relaxed;
         // ★**モバイルには出さない。** スマホ・タブレットの Wi-Fi はジャンボフレームを
@@ -1165,31 +1165,31 @@ impl Session {
                 "1ラインを1パケット(最大 9000 バイト)で受けて、毎秒のパケット数を\n\
                  減らします。受けきれずに落とす PC で効きます。\n\
                  この PC の NIC の MTU(ジャンボパケット)を 9000 にし、間のハブも\n\
-                 ジャンボフレームに対応している必要があります。届かなければ\n\
-                 自動で標準に戻します。")
+                 ジャンボフレームに対応している必要があります。届いていなければ\n\
+                 警告を出します。")
             .changed()
         {
             self.jumbo = on;
-            self.jumbo_fell_back = false;
             // 入れたら NIC を調べ直す
             self.jumbo_nic = None;
             self.jumbo_nic_msg = None;
             self.shared.jumbo_want.store(on, Relaxed);
-            // 入れ直したら、前に失敗していても試し直す
-            self.shared.jumbo_failed.store(false, Relaxed);
+            self.shared.jumbo_undelivered.store(false, Relaxed);
             self.shared.jumbo_max_seen.store(0, Relaxed);
             // 延長を待たずにボードへ伝える
             self.shared.jumbo_renew_now.store(true, Relaxed);
             self.mark_settings_dirty();
         }
         let small = |t: String| egui::RichText::new(t).size(11.0);
-        if self.jumbo_fell_back {
+        let undelivered = self.jumbo && self.shared.jumbo_undelivered.load(Relaxed);
+        if undelivered {
             ui.colored_label(theme::AMBER, small(
-                "届かなかったのでオフにしました。この PC の NIC の MTU と、\n\
-                 ハブがジャンボフレームに対応しているかを確かめてください".into()));
+                "ジャンボフレームが届いていません。この PC の NIC の MTU と、\n\
+                 ハブがジャンボフレームに対応しているかを確かめてください。\n\
+                 直せないときは、このチェックを外してください".into()));
         }
         // Windows では、オフでも NIC を見る(有効なら「元に戻す」を出すため)
-        if cfg!(windows) || self.jumbo || self.jumbo_fell_back {
+        if cfg!(windows) || self.jumbo {
             self.jumbo_nic_ui(ui);
         }
         if !self.jumbo {
@@ -1215,7 +1215,7 @@ impl Session {
     /// ★**受信バッファーと同じく、押したら直る**ようにする(`netcheck::run_elevated`。
     ///   UAC が出て、その1コマンドだけ管理者で走る)。NIC が一瞬切れるので、少し
     ///   待ってから調べ直し、足りていればジャンボを試し直す。
-    /// ★調べるのは、チェックを入れたとき・届かずにオフにしたときだけ(レジストリを
+    /// ★調べるのは、チェックを入れたときだけ(レジストリを
     ///   毎フレーム読まない)。Windows 以外は調べられないので案内だけ出す
     fn jumbo_nic_ui(&mut self, ui: &mut egui::Ui) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -1227,7 +1227,7 @@ impl Session {
             if let Some(r) = r {
                 self.jumbo_fix_done = None;
                 match r {
-                    // すぐ調べ直す。つなぎ直した直後の取りこぼしでジャンボを諦めない
+                    // すぐ調べ直す。つなぎ直した直後の取りこぼしで警告しない
                     Ok(()) => {
                         self.jumbo_nic_recheck_at = Some(now);
                         *self.shared.jumbo_hold_until.lock().unwrap() =
@@ -1282,9 +1282,8 @@ impl Session {
                     // ★**直せたらジャンボで受け始める**(チェックも入れる)。直したのは
                     //   ジャンボで受けるためなので、もう一度チェックを入れさせない
                     self.jumbo = true;
-                    self.jumbo_fell_back = false;
                     self.shared.jumbo_want.store(true, Relaxed);
-                    self.shared.jumbo_failed.store(false, Relaxed);
+                    self.shared.jumbo_undelivered.store(false, Relaxed);
                     self.shared.jumbo_max_seen.store(0, Relaxed);
                     self.shared.jumbo_renew_now.store(true, Relaxed);
                     self.mark_settings_dirty();
@@ -1302,7 +1301,7 @@ impl Session {
         let j = self.jumbo_nic.clone().unwrap_or(netcheck::Jumbo::Unknown);
         // ★**オフのときは「元に戻す」だけを出す。** 有効にしたまま使わなくなった人が、
         //   OS に残る設定を Viewer から戻せるように(入れたのが Viewer なので)
-        if !self.jumbo && !self.jumbo_fell_back {
+        if !self.jumbo {
             if let netcheck::Jumbo::Known { adapter, value, .. } = &j {
                 if j.ok() {
                     ui.label(small(format!(
@@ -1351,9 +1350,6 @@ impl Session {
                         .clicked()
                     {
                         self.jumbo_nic_msg = None;
-                        // 直しているあいだ「届かなかったのでオフにしました」を出したままに
-                        // しない(直したら有効にしてチェックも入れる)
-                        self.jumbo_fell_back = false;
                         self.start_jumbo_fix(cmd.clone(), true);
                     }
                     if ui.small_button("コマンドをコピー").clicked() {
@@ -1366,7 +1362,7 @@ impl Session {
                     "この PC の NIC はジャンボパケットに対応していません".into()));
             }
             // Windows 以外は NIC を調べられないので、MTU の変え方だけ案内する
-            _ if !cfg!(windows) && self.jumbo_fell_back => {
+            _ if !cfg!(windows) && self.shared.jumbo_undelivered.load(Relaxed) => {
                 ui.label(small(MTU_HINT.into()).color(MUTED));
             }
             _ => {}
@@ -1398,25 +1394,23 @@ impl Session {
                 Err(e) => Err(e),
             };
             shared.paused.store(false, Relaxed);
-            // 届かずにオフにしていたなら、ここで試し直すかは UI が調べ直してから決める
             shared.reconnect.store(true, Relaxed);
             *done.lock().unwrap() = Some(r);
         });
     }
 
-    /// 受信スレッドがジャンボを諦めていたら、設定のチェックも外す(毎フレーム呼ぶ)。
+    /// ジャンボが届いていないと分かったら、一度だけ通知を出す(毎フレーム呼ぶ)。
     ///
-    /// ★**入ったままだと使っているように見える。** 通信ページを開いていなくても
-    ///   外し、保存もする(次に起動したときにまた試して落とさない)。外したことは
-    ///   通信ページに知らせ、入れ直せばもう一度試す
-    pub(crate) fn jumbo_sync(&mut self) {
+    /// ★**設定は変えない。** 通信ページを開いていないと、映像が乱れた理由が分からない
+    ///   ので知らせるだけ。届いていない間は通信ページにも出し続ける
+    pub(crate) fn jumbo_notice(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
-        if self.jumbo && self.shared.jumbo_failed.load(Relaxed) {
-            self.jumbo = false;
-            self.jumbo_fell_back = true;
-            self.shared.jumbo_want.store(false, Relaxed);
-            self.mark_settings_dirty();
+        let bad = self.jumbo && self.shared.jumbo_undelivered.load(Relaxed);
+        if bad && !self.jumbo_warned {
+            self.toasts.notice("ジャンボフレームが届いていません。PC の NIC の MTU とハブの対応を\n\
+                                確かめるか、「ジャンボフレームで受ける」をオフにしてください");
         }
+        self.jumbo_warned = bad;
     }
 
     /// ホームの「通信」の行の要約
