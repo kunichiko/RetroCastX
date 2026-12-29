@@ -184,7 +184,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <div class="hero-text">
     <p class="eyebrow">User Manual</p>
     <h1>RetroCast <span class="x">X</span><small>ユーザーマニュアル</small></h1>
-    <p class="meta">Viewer 1.5.1 / ゲートウェア v1.17.0 / 基板 v1.0<br>最終更新 2026-12-29</p>
+    <p class="meta">Viewer 1.5.2 / ゲートウェア v1.17.0 / 基板 v1.0<br>最終更新 2026-12-29</p>
   </div>
 </header>
 
@@ -292,7 +292,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p><a class="url" href="https://github.com/kunichiko/RetroCastX/releases">https://github.com/kunichiko/RetroCastX/releases</a></p>
 
 <h3 id="install-mac">macOS</h3>
-<p><code>RetroCastX_macos-&lt;バージョン&gt;.zip</code> を展開し、「RetroCast X.app」をアプリケーションフォルダへ移します。macOS 11 以降が対象です。Apple シリコン用と Intel 用の両方が入っています(Intel の Mac ではまだ動かして確かめていません)。</p>
+<p><code>RetroCastX_macos-&lt;バージョン&gt;.zip</code> を展開し、「RetroCast X.app」をアプリケーションフォルダへ移します。macOS 11 以降が対象です。Apple シリコン用と Intel 用の両方が入っています(Intel の Mac では Viewer 1.5.2 以降を使ってください。1.3.0〜1.5.1 は起動できません)。</p>
 <p>初めて起動すると、ローカルネットワークへのアクセスを許可するか聞かれます。ボードを見つけるのに必要なので、許可してください。あとから変えるときは、システム設定の「プライバシーとセキュリティ」→「ローカルネットワーク」で RetroCast X を入れます。</p>
 
 <h3 id="install-win">Windows</h3>
@@ -575,7 +575,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li><b>ほかの作業</b>: ウィンドウを最小化しても、ほかのウィンドウの裏に回しても録画は続きます。録画中は低遅延全画面に切り替えられません。</li>
   <li><b>ファイルの大きさ</b>: 映像の内容で変わります。Mac で X68000 の画面を 1440×1080 で録画したときは、1分あたり約 140〜180MB でした。</li>
 </ul>
-<p>「抜け」と出たときは、PC / Mac の処理が追いつかず、その数のコマを記録できていません。動画の大きさを小さくしてみてください。</p>
+<p>「抜け」と出たときは、PC / Mac の処理が追いつかず、その数のコマを記録できていません。動画の大きさを小さくしてみてください。Intel の MacBook Pro(2019 年、16 インチ)では、1440×1080 は抜けなく録画でき、2880×2160 では抜けが出ました。</p>
 <div class="warn">Windows では、録画の途中で Viewer が強制終了したり PC の電源が切れたりすると、その回のファイルは再生できません。必ず「録画を停止」を押すか、Viewer を普通に終了してください。</div>
 <div class="note">Windows の N エディションでは、録画に Microsoft の「メディア機能パック」が必要です。Windows での録画は試験用の信号で確かめた段階で、実機の映像ではまだ確かめていません。</div>
 <div class="note">動画編集ソフトや動画サイトで 60fps などに変換されると、同じコマが重なって動きが滑らかでなくなることがあります。</div>
