@@ -58,11 +58,24 @@ fn with_ratio(e: [f32; 4], act: Option<[f32; 2]>, c: f32) -> [f32; 4] {
             let w2 = (aw / share).max(ah / share * c);
             (w2, w2 / c)
         }
-        // 絵が測れなければ幅を保つ
-        None => (w, w / c),
+        // 絵が測れなければ、どちらの軸も縮めない。縮めると、収まっていた絵が切れうる
+        None => { let w2 = w.max(h * c); (w2, w2 / c) }
     };
     let (x, y) = ((e[0] + e[1]) * 0.5, (e[2] + e[3]) * 0.5);
     [x - w2 * 0.5, x + w2 * 0.5, y - h2 * 0.5, y + h2 * 0.5]
+}
+
+/// 比を合わせるときに使う、絵の [幅, 高さ](周期に対する割合)。信用できなければ None。
+///
+/// ★**下限は `autofit_ready` の半分より低く取る。** X68000 の 512 ドットの画面は
+///   ラインの 42% しかなく、半分で切ると測れていないことになる。そのとき幅を保って
+///   高さを縮めていたので、1:1 に合わせると上下が管面の外に出た(2026-12-29)
+fn ratio_act(p: &render::Params) -> Option<[f32; 2]> {
+    if p.htotal == 0 || p.vtotal <= 0.0 {
+        return None;
+    }
+    let act = [p.act_w as f32 / p.htotal as f32, p.act_h as f32 / p.vtotal];
+    act.iter().all(|v| (0.33..0.98).contains(v)).then_some(act)
 }
 
 /// 1ドットが横に何サンプル・縦に何ラインか。絵の変わり目の並びから測る。
@@ -365,8 +378,7 @@ impl Session {
         let act = if self.mon_key == MON_KEY_NTSC {
             Some([MON_NTSC[0], MON_NTSC[2]])
         } else {
-            geometry::autofit_ready(&p)
-                .then(|| [p.act_w as f32 / p.htotal as f32, p.act_h as f32 / p.vtotal])
+            ratio_act(&p)
         };
         self.set_guide_edges(with_ratio(g, act, c));
     }
@@ -1051,6 +1063,32 @@ mod tests {
         }
         let back = with_ratio(b, act, 0.8);
         assert!(a.iter().zip(back).all(|(x, y)| (x - y).abs() < 1e-5));
+    }
+
+    /// ★**100% に合わせた絵が、比を変えても管面の外へ出ないこと。** 絵の幅がラインの
+    ///   半分に満たない画面(X68000 の 512 ドット)と、絵が測れないときも同じ
+    #[test]
+    fn changing_the_ratio_never_cuts_a_fitted_picture() {
+        let p = render::Params { htotal: 1232, act_x: 365, act_w: 512, act_y: 82, act_h: 1024,
+                                 ..params([1.0, 0.0, 1.0, 0.0], 0) };
+        assert!(!geometry::autofit_ready(&p), "幅が半分に満たない例であること");
+        let act = ratio_act(&p).expect("この広さなら実測を使う");
+        let m = geometry::fit_mon_fill(&p, 1.0).unwrap();
+        let fit = render::Params { h_size: m[0], h_pos: m[1], v_size: m[2], v_pos: m[3], ..p }
+            .effective_window();
+        let now = (fit[1] - fit[0]) / (fit[3] - fit[2]);
+        for act in [Some(act), None] {
+            // 1:0.75 → 1:1 と、その逆
+            for (k, grows) in [(1.0 / 0.75, 0), (0.75, 2)] {
+                let w = with_ratio(fit, act, now * k);
+                assert!(((w[1] - w[0]) / (w[3] - w[2]) - now * k).abs() < 1e-4);
+                let keep = 2 - grows;
+                assert!((w[keep] - fit[keep]).abs() < 1e-5 && (w[keep + 1] - fit[keep + 1]).abs() < 1e-5);
+                assert!(w[grows] < fit[grows] && w[grows + 1] > fit[grows + 1]);
+            }
+        }
+        // 暗い場面の小さな塊は使わない
+        assert!(ratio_act(&render::Params { act_w: 200, act_h: 300, ..p }).is_none());
     }
 
     /// 1ドットの大きさを画素から当てる。位相がずれていても、端が少しなまっていても
