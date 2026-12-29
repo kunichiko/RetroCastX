@@ -102,8 +102,16 @@ impl Writer {
                 Codec::Hevc => AVVideoCodecTypeHEVC,
                 Codec::ProRes4444 => AVVideoCodecTypeAppleProRes4444,
             }.unwrap();
+            // ★Intel の HEVC エンコーダは品質の指定を受け付けず、入力を作るところで例外を
+            //   投げてアプリごと落ちる(MacBookPro16,1 / macOS 26.7.4 で確認)。Intel では
+            //   ビットレートで指定する。1画素あたり 0.25bit(1440x1080 の 60Hz で約 23Mbps)
             let quality = NSNumber::new_f64(0.85);
-            let comp = dict(&[(AVVideoQualityKey, &quality)]);
+            let rate = NSNumber::new_u32((w as f64 * h as f64 * 60.0 * 0.25) as u32);
+            let comp = if cfg!(target_arch = "x86_64") {
+                dict(&[(AVVideoAverageBitRateKey, &rate)])
+            } else {
+                dict(&[(AVVideoQualityKey, &quality)])
+            };
             let mut items: Vec<(Option<&NSString>, &AnyObject)> = vec![
                 (AVVideoCodecKey, kind), (AVVideoWidthKey, &nw), (AVVideoHeightKey, &nh),
                 (AVVideoColorPropertiesKey, &color),
