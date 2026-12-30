@@ -868,7 +868,9 @@ impl Session {
                     let mut done = false;
                     let mut cancel = false;
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0));
+                        crate::soft_keyboard::ascii(ui, |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0))
+                        });
                         done = ui.add_enabled(!name.trim().is_empty(), egui::Button::new("決める")).clicked();
                         cancel = ui.button("やめる").clicked();
                     });
@@ -1001,7 +1003,9 @@ impl Session {
         let mut create = false;
         let mut cancel = false;
         ui.horizontal(|ui| {
-            let edit = ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0).hint_text("名前"));
+            let edit = crate::soft_keyboard::ascii(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0).hint_text("名前"))
+            });
             // ホームの「＋ 追加」から来たときは、欄がページの下の方で見えないことがある
             if std::mem::take(&mut self.prof_ui.new_name_show) {
                 edit.request_focus();
@@ -1827,7 +1831,7 @@ impl Session {
                 });
                 ui.horizontal(|ui| {
                     theme::label_col(ui, "H位置");
-                    ch |= ui.add(mon_slider(&mut self.mon[1], -0.5..=0.5))
+                    ch |= crate::soft_keyboard::ascii(ui, |ui| ui.add(mon_slider(&mut self.mon[1], -0.5..=0.5)))
                         .on_hover_text("右へ動かすと絵が右へ動く。\n\
                                         信号は左右非対称(バックポーチが長い)なので、\n\
                                         0だと絵が右に寄る(負の値で左へ戻す)")
@@ -1841,7 +1845,7 @@ impl Session {
                 });
                 ui.horizontal(|ui| {
                     theme::label_col(ui, "V位置");
-                    ch |= ui.add(mon_slider(&mut self.mon[3], -0.5..=0.5))
+                    ch |= crate::soft_keyboard::ascii(ui, |ui| ui.add(mon_slider(&mut self.mon[3], -0.5..=0.5)))
                         .on_hover_text("右へ動かすと絵が下へ動く")
                         .changed();
                 });

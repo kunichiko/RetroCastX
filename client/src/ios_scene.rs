@@ -79,6 +79,9 @@ pub fn set_window(cc: &eframe::CreationContext<'_>) {
     let Ok(handle) = cc.window_handle() else { return };
     let RawWindowHandle::UiKit(h) = handle.as_raw() else { return };
     let view = unsafe { Retained::retain(h.ui_view.as_ptr() as *mut AnyObject) };
+    if let Some(view) = view.clone() {
+        crate::soft_keyboard::install(&cc.egui_ctx, view);
+    }
     VIEW.with(|v| *v.borrow_mut() = view);
     try_attach();
 }
