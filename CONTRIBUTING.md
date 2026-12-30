@@ -127,6 +127,10 @@ PR には CI で署名チェックが走ります。
 タグは注釈付き(`git tag -a`)で打ち、注釈に版の要約を書く
 (リリースノートに使われる)。基板のタグは発注した製造データのコミットに打つ。
 
+iOS 版は、Viewer のタグで App Store Connect へ上がるところまでが自動です。App Store に
+出すには、審査への提出が別に要ります
+([docs/mobile.md](docs/mobile.md) の「iOS の新しい版を App Store に出す手順」)。
+
 **版上げの PR には、ユーザーマニュアルの表紙の更新も入れる。**
 [docs/manual/index.html](docs/manual/index.html) の表紙にある、上げる領域の版と
 「最終更新」の日付を、版上げと同じ PR で直す(`main` に直接コミットするときは

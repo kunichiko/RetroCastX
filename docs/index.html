@@ -12,10 +12,16 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple
 .wrap{max-width:640px;margin:0 auto}
 .eyebrow{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent-ink);font-weight:600;margin:0 0 4px}
 h1{font-size:24px;margin:0 0 20px;border-bottom:2px solid var(--accent);padding-bottom:12px}
-a.card{display:block;text-decoration:none;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:12px 0}
+.card{display:block;text-decoration:none;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:12px 0}
 a.card:hover{border-color:var(--accent)}
-a.card b{font-size:16px}
-a.card span{display:block;color:var(--muted);font-size:13px;margin-top:4px}
+.card b{font-size:16px}
+.card span{display:block;color:var(--muted);font-size:13px;margin-top:4px}
+/* App Store の公式バッジ。Apple の規定: 高さ 40px 以上、周囲に高さの 1/4 以上の余白、
+   1ページに1個、色や形を変えない。画像は Apple のサーバーから表示する */
+.appstore{margin:12px 0 0;padding:4px 0}
+.appstore a{display:inline-block;line-height:0}
+.appstore img{height:48px;width:auto;max-width:none;border:0;border-radius:0}
+.legal{color:var(--muted);font-size:12px;margin:24px 0 0}
 </style>
 </head>
 <body>
@@ -23,11 +29,13 @@ a.card span{display:block;color:var(--muted);font-size:13px;margin-top:4px}
 <p class="eyebrow">RetroCastX · Colorlight i5 + TVP7002</p>
 <h1>RetroCastX ドキュメント</h1>
 <a class="card" href="./manual/"><b>ユーザーマニュアル</b><span>つなぎ方、Viewer の使い方、困ったとき。1ページにまとめてあるのでページ内検索で探せる。印刷して PDF にもできる。(執筆中)</span></a>
+<div class="card"><b>iPhone / iPad 版 Viewer</b><span>無料。iOS / iPadOS 16.0 以降。ボードが無くても、デモで画面と操作を試せる。</span><p class="appstore"><a href="https://apps.apple.com/jp/app/retrocast-x/id6832254926"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/download-on-the-app-store/black/ja-jp" alt="App Store からダウンロード" height="48"></a></p></div>
 <a class="card" href="./sodimm-pinmap.html"><b>SO-DIMM 200P ピン対応表</b><span>SO-DIMMピン ↔ FPGAボール ↔ ext基板ヘッダ ↔ 当基板割当。左=奇数/右=偶数。</span></a>
 <a class="card" href="./decoupling-placement.html"><b>パスコン配置先一覧</b><span>コンデンサ84個を「どの部品のどのピンの直近に置くか」で引く。優先度つき・検索/絞り込み可・印刷可。</span></a>
 <a class="card" href="./tvp7002-bringup.html"><b>TVP7002 最小動作確認チェックリスト</b><span>手配線での bring-up 手順(電源+リセット+I2C → 映像取り込み)。印刷可。</span></a>
 <a class="card" href="./flash/"><b>ゲートウェア書き込み (WebUSB)</b><span>Chrome / Edge から基板の FPGA フラッシュを書き換える。オンボード CH347F 経由なので追加ソフト不要 (Windows のみ Zadig が要る)。</span></a>
 <a class="card" href="./privacy/"><b>プライバシーポリシー</b><span>iPhone / iPad 版 Viewer のプライバシーポリシー (Privacy Policy)。</span></a>
+<p class="legal">Apple、Apple のロゴ、iPhone、iPad、iPadOS は、米国およびその他の国や地域で登録された Apple Inc. の商標です。App Store は、米国およびその他の国や地域で登録された Apple Inc. のサービスマークです。IOS は、Cisco の米国およびその他の国における商標または登録商標であり、ライセンスに基づき使用されています。</p>
 </div>
 </body>
 </html>

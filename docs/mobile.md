@@ -1,7 +1,10 @@
 # iOS / Android 版 Viewer
 
-Viewer(`client/`)を iPhone / iPad / Android でも動かすための検討と、2026-11-08
-時点の状態。ビルド手順は [client/README.md](../client/README.md) の「iOS / Android」。
+Viewer(`client/`)を iPhone / iPad / Android でも動かすための検討と、いまの状態。
+**iOS 版は 2026-12-31 に [App Store](https://apps.apple.com/jp/app/retrocast-x/id6832254926)
+で公開した**(1.5.1、無料、iOS / iPadOS 16.0 以降)。実測の節は、それぞれに書いた日付の
+時点のもの。使い方は[ユーザーマニュアル](https://kunichiko.github.io/RetroCastX/manual/#install-ios)、
+ビルド手順は [client/README.md](../client/README.md) の「iOS / Android」。
 
 ## 0. 結論の要約
 
@@ -12,9 +15,9 @@ Viewer(`client/`)を iPhone / iPad / Android でも動かすための検討と�
   (Pixel 10)で実ボードの映像を Wi-Fi 越しに受けられた(4.1)
 - **いちばん大きい壁はネットワークと処理能力。** Pixel 10 の Wi-Fi(11ac)で
   コンポジット(約450Mbps)は 7〜9% 取りこぼし、時間が経つと CPU も追いつかなく
-  なった。iOS はブロードキャストに Apple の許可が要り、申請中(4.2)
-- 配布(App Store / Google Play)には、署名・審査・ストア用の形式という別の手間がある。
-  今回は手元でビルドして入れるところまで
+  なった。iOS はブロードキャストに Apple の許可が要る(取得済み。4.2)
+- **配布**: iOS は App Store で公開した(4.5)。Android は試作で、APK を GitHub の
+  Releases に添付している。Google Play には出していない
 
 ## 1. 構成
 
@@ -228,7 +231,7 @@ Android はブロードキャストの送信に制限が無い(INTERNET 権限�
 
 - **iOS**: Apple Developer Program(macOS 版の署名に使っているものと同じ)。
   実機に入れるには開発用のプロビジョニングプロファイル、配るには TestFlight か
-  App Store の審査。ID は全 OS 共通で、配布版 `jp.ohnaka.RetroCastX`、手元の
+  App Store の審査が要る。1.5.1 が最初の審査で、2026-12-29 に提出し、12-31 に公開された。ID は全 OS 共通で、配布版 `jp.ohnaka.RetroCastX`、手元の
   開発版 `jp.ohnaka.RetroCastX.dev`(MimicX と同じ使い分け。`APP_IDENTITY=prod`
   を付けたときだけ配布版になる)
 - **Android**: いまの成果物は APK(デバッグ鍵で署名)。**Google Play への提出は
@@ -236,7 +239,8 @@ Android はブロードキャストの送信に制限が無い(INTERNET 権限�
   レベルの引き上げ要件(毎年)にも追従が要る
 - **CI**(`.github/workflows/viewer-release.yml` の `ios` / `android` ジョブ):
   - PR と main では、両方とも未署名(Android は使い捨ての鍵)で組み立てだけ
-  - タグ `vX.Y.Z` では、iOS を App Store Connect へ上げ(TestFlight で配れる)、
+  - タグ `vX.Y.Z` では、iOS を App Store Connect へ上げ(TestFlight で配れる。
+    App Store に出すには、別に審査へ提出する。下記)、
     Android の APK を GitHub Release に添付する
   - 手動実行で `upload_testflight` を付けると、タグを打たずに iOS を上げられる
   - iOS は Xcode のプロジェクトを持たないので、`bundle.sh` が App Store に要るもの
@@ -261,6 +265,23 @@ Android はブロードキャストの送信に制限が無い(INTERNET 権限�
 
 マルチキャストの許可はプロファイル経由で署名に入る。App ID の capability を
 変えたら、3 のプロファイルを作り直して Secret を差し替える。
+
+#### iOS の新しい版を App Store に出す手順
+
+タグを打っても、**App Store の版は自動では更新されない。** App Store Connect での操作が要る。
+
+1. タグ `vX.Y.Z` の CI で、`ios` ジョブが成功しているのを確かめる
+2. App Store Connect で新しいバージョンを作り、CI が上げたビルドを選ぶ
+3. 「このバージョンの最新情報」を書く。掲載文や画像を変えたら、
+   `client/packaging/ios/store/` の控えも直す
+4. 審査メモに**実機の動画の URL が入っているか確かめる。** Apple は、専用ハードウェアが
+   要るアプリに、実機で接続して操作する動画(画面収録ではないもの)を求めている
+   ([審査準備ガイド](https://developer.apple.com/help/app-review/before-submitting-for-review/complete-review/))。
+   画面や操作が大きく変わったら撮り直す
+5. 「審査へ提出」を押す。1.5.1 は、承認後に自動で公開される設定にした
+
+公開中の版は審査の分だけ GitHub の Releases より遅れる。デスクトップだけの修正なら、
+iOS は出さなくてよい。
 
 #### Android の APK を Release に添付するための準備(一度だけ)
 

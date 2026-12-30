@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RetroCast X ユーザーマニュアル</title>
-<meta name="description" content="RetroCast X(レトロPC・ゲーム機の映像を LAN で PC/Mac に映すキャプチャ機器)の使い方。">
+<meta name="description" content="RetroCast X(レトロPC・ゲーム機の映像を LAN で PC/Mac や iPhone/iPad に映すキャプチャ機器)の使い方。">
 <!--
   書き方のメモ(表示されない)
 
@@ -114,6 +114,11 @@ figure img{max-width:100%;height:auto;border-radius:8px;border:1px solid var(--l
 figcaption{font-size:13px;color:var(--muted);margin-top:6px}
 /* C109 本の線画は白地で描いてあるので、黒地の上では白い台紙に載せる */
 figure img.diagram{background:#fff;padding:14px 18px;border-color:transparent}
+/* App Store の公式バッジ。Apple の規定: 高さ 40px 以上、周囲に高さの 1/4 以上の余白、
+   1ページに1個、色や形を変えない。画像は Apple のサーバーから表示する */
+.appstore{margin:16px 0;padding:12px 0}
+.appstore a{display:inline-block;line-height:0}
+.appstore img{height:48px;width:auto;max-width:none;border:0;border-radius:0}
 figure.shot-page img{max-width:min(100%,365px)}
 figure.ph{border:1px dashed var(--line);border-radius:8px;padding:40px 16px;color:var(--muted);background:var(--surface)}
 figure.ph figcaption::before{content:"(図を用意する)";display:block;font-size:12px}
@@ -184,7 +189,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <div class="hero-text">
     <p class="eyebrow">User Manual</p>
     <h1>RetroCast <span class="x">X</span><small>ユーザーマニュアル</small></h1>
-    <p class="meta">Viewer 1.5.2 / ゲートウェア v1.17.0 / 基板 v1.0<br>最終更新 2026-12-29</p>
+    <p class="meta">Viewer 1.5.2 / ゲートウェア v1.17.0 / 基板 v1.0<br>最終更新 2026-12-31</p>
   </div>
 </header>
 
@@ -203,9 +208,9 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h2 id="intro">はじめに</h2>
 
 <h3 id="what">RetroCast X とは</h3>
-<p>RetroCast X は、レトロPC やゲーム機の映像を LAN ケーブルで PC / Mac に送り、Viewer アプリで映す機器です。本体は取り込んだ映像を加工せずに送り、フレームの再構成や拡大・表示は PC / Mac 側の Viewer で行います。</p>
+<p>RetroCast X は、レトロPC やゲーム機の映像を LAN で PC / Mac に送り、Viewer アプリで映す機器です。Viewer は iPhone / iPad にも対応しています。本体は取り込んだ映像を加工せずに送り、フレームの再構成や拡大・表示は Viewer で行います。</p>
 <figure><img class="diagram" src="img/signal-path.svg" alt="レトロ機 → 映像 → RetroCast X → LAN → PC(Viewer)"><figcaption>レトロ機から PC のモニタまでの信号の流れ</figcaption></figure>
-<div class="note">このマニュアルでいう「ゲートウェア」は、本体の FPGA に書き込むファームウェアのことです。修正内容によっては、Viewer(PC / Mac のアプリ)だけでなく、本体側の更新が必要な場合があります(<a href="#firmware">ゲートウェアを更新する</a>)。</div>
+<div class="note">このマニュアルでいう「ゲートウェア」は、本体の FPGA に書き込むファームウェアのことです。修正内容によっては、Viewer(PC / Mac や iPhone / iPad のアプリ)だけでなく、本体側の更新が必要な場合があります(<a href="#firmware">ゲートウェアを更新する</a>)。</div>
 
 <h3 id="features">できること</h3>
 <ul>
@@ -233,7 +238,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <ul>
   <li>USB の電源(PC の USB 端子や USB 充電器)と、本体側が USB-C のケーブル。0.7A ほど使うので、USB 3.x の端子か、1A 以上を出せる USB 充電器をおすすめします</li>
   <li>LAN ケーブル(ギガビット対応のもの)</li>
-  <li>Viewer を入れる PC / Mac(有線 LAN があるもの)</li>
+  <li>Viewer を入れる PC / Mac(有線 LAN があるもの)。iPhone / iPad でも使えます(<a href="#install-ios">iPhone / iPad</a>)</li>
   <li>映したい機種と、本体につなぐケーブル(<a href="#connection-table">接続早見表</a>)</li>
 </ul>
 <p>映像の通信量は数百 Mbps になることがあるので、PC / Mac とは有線のギガビット LAN でつなぎます。</p>
@@ -288,7 +293,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <!-- ============================================================ -->
 <h2 id="install">Viewer を入れる</h2>
-<p>Viewer は GitHub の Releases から入手します。</p>
+<p>iPhone / iPad 版は App Store から(<a href="#install-ios">iPhone / iPad</a>)、それ以外は GitHub の Releases から入手します。どちらも無料です。</p>
 <p><a class="url" href="https://github.com/kunichiko/RetroCastX/releases">https://github.com/kunichiko/RetroCastX/releases</a></p>
 
 <h3 id="install-mac">macOS</h3>
@@ -332,13 +337,31 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 </ul>
 <div class="note">Linux 版では、録画とキー転送は使えません。スリープの抑止も未対応なので、見ている間に画面が消えるときは OS の設定を変えてください。低遅延全画面の遅延は、まだ測っていません。</div>
 
+<h3 id="install-ios">iPhone / iPad</h3>
+<p>App Store で「RetroCast X」を入手します。iOS / iPadOS 16.0 以降が対象で、画面の表示は日本語だけです。</p>
+<p class="appstore"><a href="https://apps.apple.com/jp/app/retrocast-x/id6832254926"><img src="https://toolbox.marketingtools.apple.com/api/v2/badges/download-on-the-app-store/black/ja-jp" alt="App Store からダウンロード" height="48"></a></p>
+<p><a class="url" href="https://apps.apple.com/jp/app/retrocast-x/id6832254926">https://apps.apple.com/jp/app/retrocast-x/id6832254926</a></p>
+<p>初めて起動すると、ローカルネットワークへのアクセスを許可するか聞かれます。ボードを見つけるのに必要なので、許可してください。あとから変えるときは、「設定」の「プライバシーとセキュリティ」→「ローカルネットワーク」で RetroCast X をオンにします。</p>
+<p>ボードが無くても、一覧の「デモ」を押すと、アプリの中で作った試験用の映像と音で操作を試せます。</p>
+<ul>
+  <li><b>つなぎ方</b>: 本体の LAN ケーブルをルータにつなぎ、iPhone / iPad を同じネットワークにつなぎます。Wi-Fi では帯域が足りず、映像が欠けたり、自動で間引かれたりすることがあります。</li>
+  <li><b>有線でつなぐ</b>: USB-C の iPhone / iPad では、USB の有線 LAN アダプタ(ギガビット対応のもの)が使えます。iPhone 15 Pro では、有線でコンポジットの映像を約 60fps で表示できました。iPad ではまだ確かめていません。</li>
+  <li><b>使えない機能</b>: 低遅延全画面、録画、配信(OBS)用の別窓、複数のボードの同時表示、「管面の調整」ウインドウ、タイミングチャート、機種の設定のファイルへの書き出し、ジャンボフレーム、MimicX へのキー転送。</li>
+</ul>
+<p>操作のしかたは<a href="#viewer-mobile">iPhone / iPad での操作</a>にあります。</p>
+<div class="note">App Store の版は審査を通ってから公開されるので、GitHub の Releases より遅れることがあります。</div>
+
+<h3 id="install-android">Android(試作)</h3>
+<p>Releases に APK(<code>RetroCastX_android-&lt;バージョン&gt;.apk</code>)があります。Google Play では配布していません。64bit(arm64)の Android 8.0 以降向けです。</p>
+<p>まだ試作の段階です。Pixel 10 で試したときは、有線 LAN でもパケットの取りこぼしが出ました。操作のしかたと使えない機能は、iPhone / iPad 版とほぼ同じです。</p>
+
 <!-- ============================================================ -->
 <h2 id="quickstart">つないで映す</h2>
 
 <h3 id="connect-network">LAN につなぐ</h3>
 <p>本体と PC / Mac を LAN ケーブルで直接つなぐか、同じハブ・ルータにつなぎます。</p>
 <p>IP アドレスの設定は要りません。本体は出荷時、リンクローカルアドレス(169.254.x.x)を自動で設定します。Viewer はブロードキャストでボードを探し、ボードは問い合わせてきた PC に応答するので、PC 側のアドレスを合わせる必要はありません。ただし Windows のファイアウォール(<a href="#win-firewall">ファイアウォール</a>)と VPN には気をつけてください。</p>
-<p>Wi-Fi では帯域が足りないことが多いので、PC / Mac は有線でつないでください。</p>
+<p>Wi-Fi では帯域が足りないことが多いので、PC / Mac は有線でつないでください。iPhone / iPad は、本体をつないだルータの Wi-Fi か、USB の有線 LAN アダプタでつなぎます(<a href="#install-ios">iPhone / iPad</a>)。</p>
 <div class="warn">VPN につないでいると、Viewer がボードを見つけられないことがあります。見つからないときは VPN を切って試してください。</div>
 
 <h3 id="connect-source">機種をつなぐ</h3>
@@ -349,7 +372,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <ul>
   <li>一覧には、ボードの名前、前に選んでいた入力と IP アドレス、MAC アドレスとゲートウェアのバージョンが出ます。</li>
   <li>右端の表示は「開く ›」(開ける)、「表示中」(この PC で開いている)、「他の Viewer が使用中」(別の PC などが開いている)のどれかです。1枚のボードは、同時に1つの Viewer でしか見られません。</li>
-  <li>前回開いていたボードは、次に起動したとき自動で開き直します。</li>
+  <li>前回開いていたボードは、次に起動したとき自動で開き直します(iPhone / iPad では、いつも一覧から始まります)。</li>
 </ul>
 <p>ボードが見つからないあいだは「ボードの電源と LAN ケーブルを確かめてください。」と出ます。見つからないときは<a href="#trouble-no-board">困ったとき</a>を見てください。</p>
 <figure><img src="img/launcher.jpg" alt="ランチャー。見つかったボード devsim が一覧に出ている" loading="lazy" style="max-width:min(100%,440px)"><figcaption>ランチャー(ダミーデバイスを表示しているところ)</figcaption></figure>
@@ -487,6 +510,18 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <tr><td>診断</td><td>解像度・周波数などの数値、受信の統計、タイミングチャート、表示遅延の計測</td></tr>
 </table></div>
 
+<h3 id="viewer-mobile">iPhone / iPad での操作</h3>
+<p>キーボードの代わりに、画面のボタンとタップで操作します。Android 版もほぼ同じです。</p>
+<figure><img src="img/viewer-iphone.jpg" alt="iPhone 版の画面。左は映像と「切断」「設定」のボタン、右は設定のパネル" width="900" height="956" loading="lazy" style="max-width:min(100%,560px)"><figcaption>iPhone 版の画面。左が映像、右がパネル(ホーム)。映像はデモの試験信号です</figcaption></figure>
+<ul>
+  <li><b>ボードを開く</b>: 一覧のボードをタップします。同時に開けるのは1台だけです。別のボードを見るときは、映像の左上の「‹ 切断」で一覧に戻ります。</li>
+  <li><b>パネルを出す</b>: 映像をタップするか、右上の「設定」を押します。</li>
+  <li><b>パネルを閉じる</b>: 「映像に戻る」を押すか、画面の左端から右へスワイプします(Android では「戻る」の操作)。</li>
+  <li><b>スキャン、枠、大きさ</b>: ホームの「スキャン」「ベゼル」「90%」「100%」を使います。キーの <kbd>S</kbd> / <kbd>B</kbd> / <kbd>F</kbd> にあたります。</li>
+  <li><b>管面の調整</b>: 「映像」のスライダー(H幅・H位置・V幅・V位置)で合わせます。</li>
+  <li><b>ボードが見つからないとき</b>: 一覧の下の「ボードのIP」に、ボードの IP アドレスを入れます。</li>
+</ul>
+
 <h3 id="viewer-fit">画面の大きさを合わせる</h3>
 <p><kbd>F</kbd> を押すたびに、映像を管面の 90% と 100% に交互に合わせます。「映像」の「90%で合わせる」「100%で合わせる」からも選べます。同じボタンは「管面の調整」ウインドウにもあります。RGB は実測した映像の範囲を、コンポジット / S端子は規格の範囲を 100% とします。</p>
 <p>管面(H幅・H位置・V幅・V位置)と PLL・位相は、<b>機種 × 周波数帯</b>ごとに覚えます。31kHz の X68000 で合わせた値が、31kHz の別機種に使われることはありません。</p>
@@ -595,7 +630,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 
 <h3 id="viewer-multi">複数のボードを使う</h3>
 <p>RetroCast X を何台もハブにつないでおけば、ケーブルを差し替えずに、PC の側で見たいボードを選んで映せます。</p>
-<figure><img class="diagram" src="img/fig01-lan-merit.svg" alt="3台の RetroCast X と PC・ノート PC をギガビットのハブでつないだ図" loading="lazy"><figcaption>ハブに複数の RetroCast X と複数の PC をつないでおけば、配線を入れ替える必要がない。図のスマホ(iOS / Android)版 Viewer はまだ試作で、配布していません</figcaption></figure>
+<figure><img class="diagram" src="img/fig01-lan-merit.svg" alt="3台の RetroCast X と PC・ノート PC をギガビットのハブでつないだ図" loading="lazy"><figcaption>ハブに複数の RetroCast X と複数の PC をつないでおけば、配線を入れ替える必要がない。図のスマホ版 Viewer は、iPhone / iPad 版を App Store で配布しています。Android 版は試作です</figcaption></figure>
 <p><kbd>⌘</kbd>+<kbd>N</kbd>(Windows / Linux は <kbd>Ctrl</kbd>+<kbd>N</kbd>)か、ウィンドウの「ボード一覧」でランチャーを出し、別のボードを別のウィンドウで開きます。</p>
 <h4 id="board-name">ボードに名前を付ける</h4>
 <p>台数が増えたら、ボードに名前を付けておくと見分けやすくなります。「ボード」→「接続」の「個体設定(名前 / IP)」で設定します。</p>
@@ -747,7 +782,8 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
   <li>本体の状態 LED と、LAN 端子の緑の LED(リンク)が点いているか見てください。緑が消えていれば、ケーブルか相手の機器を確かめます。</li>
   <li>VPN を切ってみてください。</li>
   <li>Windows では、ファイアウォールで Viewer を許可しているか確かめてください(<a href="#win-firewall">ファイアウォール</a>)。直結で見つかってルータ経由で見つからないなら、まずこれです。</li>
-  <li>macOS では、ローカルネットワークの許可を確かめてください(<a href="#install-mac">macOS</a>)。</li>
+  <li>macOS と iPhone / iPad では、ローカルネットワークの許可を確かめてください(<a href="#install-mac">macOS</a>、<a href="#install-ios">iPhone / iPad</a>)。</li>
+  <li>iPhone / iPad では、本体をつないだルータの Wi-Fi につながっているか確かめてください。モバイル通信では見つかりません。ゲスト用の Wi-Fi でも見つからないことがあります。</li>
   <li>ランチャーに「他の Viewer が使用中」と出るときは、別の PC などがそのボードを開いています。そちらを閉じてください。</li>
 </ul>
 
@@ -762,7 +798,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h3 id="trouble-dropout">映像が欠ける / 音が途切れる</h3>
 <ul>
   <li>Windows なら、NIC の受信バッファーを広げてください(<a href="#win-nic-buffer">NIC の受信バッファーを広げる</a>)。使える環境なら、<a href="#win-jumbo-bundle">ジャンボフレームとまとめ送り</a>も設定してください。</li>
-  <li>Wi-Fi ではなく有線 LAN でつないでください。</li>
+  <li>Wi-Fi ではなく有線 LAN でつないでください。iPhone / iPad では、USB の有線 LAN アダプタを使います。</li>
   <li>数十秒から数分おきに映像が大きく乱れるときは、ボードと PC の LAN ケーブルを差し直してください。直らなければ、別のケーブルやハブのポートで試します。</li>
   <li>「通信」の「いまの通信」で「ロスト」が増えて琥珀色になっているときは、通信量を減らします。通信量は「伝送形式 × 間引き × 1行おき」で決まります。
     <ul>
@@ -797,7 +833,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <p>次のことを書いていただけると、原因を探しやすくなります。</p>
 <ul>
   <li>つないだ機種と画面モード、使った入力と、Viewer で選んだ機種</li>
-  <li>PC / Mac の OS、Viewer のバージョン、ゲートウェアのバージョン(ランチャーの一覧に出ます)</li>
+  <li>PC / Mac や iPhone / iPad の機種と OS、Viewer のバージョン、ゲートウェアのバージョン(ランチャーの一覧に出ます)</li>
   <li>「診断」の「映像」に出る数値(解像度、周波数など)。「タイミングチャートを開く…」で出る図は PNG で保存して添付できます</li>
   <li>うまく映らない様子のスクリーンショットや写真</li>
 </ul>
@@ -837,6 +873,7 @@ nav.toc summary{cursor:pointer;font-weight:600;color:var(--muted);margin-bottom:
 <h2 id="license">ライセンスと商標</h2>
 <p>ソフトウェア(Viewer・ゲートウェア)は Apache License 2.0、基板の設計は CERN-OHL-S-2.0、このマニュアルを含むドキュメントは CC BY-SA 4.0 です。</p>
 <p>「RetroCast X」「RetroCastX」の名称・ロゴ・アイコンと、表紙などに使っているきゃみーちゃんのイラスト(画面の例に写っているものを含む)は、これらのライセンスの許諾範囲に含まれません。</p>
+<p>Apple、Apple のロゴ、iPhone、iPad、iPadOS、Mac、macOS は、米国およびその他の国や地域で登録された Apple Inc. の商標です。App Store は、米国およびその他の国や地域で登録された Apple Inc. のサービスマークです。IOS は、Cisco の米国およびその他の国における商標または登録商標であり、ライセンスに基づき使用されています。App Store のバッジは Apple の著作物で、このマニュアルのライセンスの対象外です。</p>
 
 <footer>
   <p>RetroCast X ユーザーマニュアル ・ <a href="https://github.com/kunichiko/RetroCastX">github.com/kunichiko/RetroCastX</a></p>
