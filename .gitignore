@@ -82,3 +82,4 @@ hardware/rgb21-breakout/*-backups/
 *.kicad_prl
 hardware/rgb21-breakout-marushin/board-a/rgb21_breakout_marushin_a-backups
 hardware/rgb21-breakout-marushin/rgb21_breakout_marushin-backups
+hardware/rgb21-breakout-marushin/board-b/rgb21_breakout_marushin_b-backups
