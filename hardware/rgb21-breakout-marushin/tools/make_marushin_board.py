@@ -25,7 +25,7 @@ ${KIPRJMOD}/../rgb21_breakout_marushin.pretty を相対参照)を置く。
 (奥行き26mmとタブ高さは写真推測、実測は内幅45.6mmのみ)。
 R(15)/G(19)は奇数列=基板Aからヘッダ経由で
 基板BのDIN8/7へ、B(20)は偶数列=基板B内でDIN6へ直結。
-  J4: 1=R, 2=G, 3=GND (2.54mmピッチ1列3端子、信号方向はA->B)
+  J4: 1=R, 2=GND, 3=G (2.54mmピッチ1列3端子、信号方向はA->B)
 FGは旧ヘッダ位置(33.0,10.54)、タイラップはタブ内、どちらも基板A。
 ヘッダはくにちこ指定で左下へ移動しDIN列左下(x=22.5,y=16.8/19.34/21.88)。
 FGはピン21(B.Cu)からJ3へ同面B.Cuで直接接続(ビア・F.Cu経由なし)。他の偶数ピンは未接続パッドのみ。
@@ -58,7 +58,7 @@ PAD_W, PAD_L, EDGE_GAP = 2.0, 6.0, 0.3
 # 絶対座標へ写す(x方向 45/50.5、y方向 30/30.25 の非一様縮小、仮置き)。
 # ヘッダ/DIN/FG/タイラップは絶対相対座標(右ケーブルタブ基準)
 HDR_X = 22.5           # くにちこ指定でさらに左下へ(旧25.0/15.5〜、DIN列左下)
-HDR_Y = [16.8, 19.34, 21.88]   # J4 1=R, 2=G, 3=GND (垂直一列、カードパッド回避)
+HDR_Y = [16.8, 19.34, 21.88]   # J4 1=R, 2=GND, 3=G (垂直一列、カードパッド回避)
 DIN_X = 29.5                   # DIN1-8共通x(ケーブルに垂直な一列)
 DIN_Y = [13.8, 16.6, 19.4, 22.2]  # 1-4(A B.Cu=コネクター同面)/5-8(B F.Cu=同面)ピッチ2.8
 FG_POS = (33.0, 10.54)         # ヘッダ移動で空いた旧ヘッダ位置(シールド)
@@ -265,13 +265,13 @@ def card_edge(org, pins, side):
 
 def header_fp(org, label):
     body = ""
-    nets = ["R", "G", "GND"]
+    nets = ["R", "GND", "G"]
     for i, (hy, net) in enumerate(zip(HDR_Y, nets), 1):
         body += (f'		(pad "{i}" thru_hole circle (at 0 {hy - HDR_Y[0]:.3f}) '
                  f'(size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask")'
                  f'{net_ref(net)} (uuid "{u()}"))\n')
         pads_abs.append((org[0] + HDR_X, org[1] + hy, net, f"{label}.{i}"))
-    body += (f'		(fp_text user "R G GND" (at -2.6 2.54 90) '
+    body += (f'		(fp_text user "R GND G" (at -2.6 2.54 90) '
              f'(layer "F.SilkS") (uuid "{u()}") '
              f'(effects (font (size 0.8 0.8) (thickness 0.12))))\n')
     return body
@@ -366,8 +366,8 @@ def main():
             return f"\t\t(at {x:.3f} {m.group(2)}{m.group(3) or ''})"
         return re.sub(r"\t\t\(at ([\d.]+) ([\d.]+)( \d+)?\)", repl, text)
 
-    fg_body = (f'\t\t(pad "1" thru_hole circle (at 0 0) (size 3.5 3.5) '
-               f'(drill 1.8) (layers "*.Cu" "*.Mask"){net_ref("FG")} '
+    fg_body = (f'\t\t(pad "1" thru_hole circle (at 0 0) (size 2.0 2.0) '
+               f'(drill 1.0) (layers "*.Cu" "*.Mask"){net_ref("FG")} '
                f'(uuid "{u()}"))\n')
     pads_abs.append((A[0] + FG_POS[0], A[1] + FG_POS[1], "FG", "J3"))
     # pad角度90必須: 無いと穴が縦向きのまま爪を切断する
@@ -389,7 +389,7 @@ def main():
                   "cable tie slots in cable tab", "board_only exclude_from_pos_files exclude_from_bom",
                   tie_body, rot=90, absolute=True),
         footprint("PinHeader_1x3", "J4A", A, HDR_X, HDR_Y[0],
-                  "link A->B: R,G,GND", "through_hole",
+                  "link A->B: R,GND,G", "through_hole",
                   header_fp(A, "J4A"), absolute=True),
     ]
     fps_b = [shift_b(t) for t in [
@@ -400,7 +400,7 @@ def main():
                   "mini-DIN8 5-8 F.Cu same side as connector, vertical row", "smd",
                   din_fp(B, [5, 6, 7, 8], "F"), absolute=True),
         footprint("PinHeader_1x3", "J4B", B, HDR_X, HDR_Y[0],
-                  "link A->B: R,G,GND", "through_hole",
+                  "link A->B: R,GND,G", "through_hole",
                   header_fp(B, "J4B"), absolute=True),
     ]]
 
@@ -494,14 +494,14 @@ def make_preview():
             cx, cy = org[0] + HDR_X, org[1] + hy
             d.ellipse([X(cx) - 6, Y(cy) - 6, X(cx) + 6, Y(cy) + 6],
                       fill=(255, 200, 0, 170), outline="black")
-            d.text((X(cx) + 8, Y(cy) - 5), ["R", "G", "GND"][i], fill="black")
+            d.text((X(cx) + 8, Y(cy) - 5), ["R", "GND", "G"][i], fill="black")
     fx, fy = A[0] + FG_POS[0], A[1] + FG_POS[1]
     d.ellipse([X(fx) - 8, Y(fy) - 8, X(fx) + 8, Y(fy) + 8],
               outline="black", width=2)
     d.text((X(fx) - 4, Y(fy) + 10), "FG", fill="black")
     d.text((12, 8), "Marushin narrow triangle 45x26mm (shell inner 45.6 measured, depth ~26 est.)",
            fill="black")
-    d.text((12, 315), "red=F.Cu  blue=B.Cu  J4(1x3): R/G/GND  A->B", fill="black")
+    d.text((12, 315), "red=F.Cu  blue=B.Cu  J4(1x3): R/GND/G  A->B", fill="black")
     img.save(ROOT / "preview.png")
     img.save(ROOT / "preview-din-front.png")  # キャッシュ回避用の別名
     img.save(ROOT / "preview-header-left-fg.png")
