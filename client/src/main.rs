@@ -89,6 +89,7 @@ mod record_os;
 #[cfg(any(target_os = "macos", windows))]
 mod record_ui;
 mod settings;
+mod soft_keyboard;
 mod theme;
 mod timing;
 mod toast;
@@ -7010,7 +7011,14 @@ impl Session {
                                lo: f32, hi: f32, dec: usize, tip: &str, ch: &mut bool| {
                     ui.horizontal(|ui| {
                         theme::label_col(ui, label);
-                        *ch |= ui.add(egui::Slider::new(v, lo..=hi).fixed_decimals(dec))
+                        let slider = egui::Slider::new(v, lo..=hi).fixed_decimals(dec);
+                        // 数字パッドにはマイナスが無い
+                        let r = if lo < 0.0 {
+                            soft_keyboard::ascii(ui, |ui| ui.add(slider))
+                        } else {
+                            ui.add(slider)
+                        };
+                        *ch |= r
                             .on_hover_text(tip)
                             .changed();
                     });
@@ -7889,11 +7897,11 @@ impl Session {
         ui.horizontal(|ui| {
             theme::label_col(ui, "名前");
             let buf = self.ident_name_edit.get_or_insert_with(|| board_name.clone());
-            let resp = ui.add(
+            let resp = soft_keyboard::ascii(ui, |ui| ui.add(
                 egui::TextEdit::singleline(buf)
                     .desired_width(theme::SLIDER_W + 40.0)
                     .hint_text("英数字と - _ . で16文字まで"),
-            );
+            ));
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 try_name = true;
             }
@@ -8869,6 +8877,8 @@ impl eframe::App for App {
         // 渡す前に身振りを決める
         if MOBILE {
             self.touch.filter(&mut raw_input.events, raw_input.time.unwrap_or_default());
+            #[cfg(target_os = "ios")]
+            soft_keyboard::fix_events(&mut raw_input.events);
             // 慣性で滑っている間は、指が離れていても描き続けて進める
             if self.touch.flinging() {
                 ctx.request_repaint();

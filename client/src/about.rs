@@ -188,9 +188,9 @@ impl About {
              名前を押すとライセンスの本文を表示します。", pkgs.len()))
             .size(12.0).color(MUTED)).wrap());
         ui.add_space(6.0);
-        ui.add(egui::TextEdit::singleline(&mut self.filter)
+        crate::soft_keyboard::ascii(ui, |ui| ui.add(egui::TextEdit::singleline(&mut self.filter)
             .hint_text("名前で絞り込む")
-            .desired_width(f32::INFINITY));
+            .desired_width(f32::INFINITY)));
         ui.add_space(6.0);
         let q = self.filter.trim().to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
