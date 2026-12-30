@@ -85,13 +85,13 @@
 	)
 	(footprint "rgb21_breakout_marushin:PinHeader_1x3"
 		(layer "F.Cu")
-		(uuid "4c275ed4-f702-421c-821b-d569628b1fce")
-		(at 122.5 116.8)
+		(uuid "978601bd-aba3-45d6-80e5-10ced5cf9200")
+		(at 129.600591 109.54 120)
 		(descr "link A->B: R,GND,G")
 		(property "Reference" "J4B"
-			(at 0 -2.5 0)
+			(at -0.866025 -3 120)
 			(layer "F.SilkS")
-			(uuid "5ccd8382-8f5e-4137-aed6-3bb5b355dcc7")
+			(uuid "2118b401-047d-4a39-9ab5-0c0dd4093589")
 			(effects
 				(font
 					(size 1 1)
@@ -100,9 +100,9 @@
 			)
 		)
 		(property "Value" "PinHeader_1x3"
-			(at 0 2.5 0)
+			(at 0 2.5 120)
 			(layer "F.Fab")
-			(uuid "2b292496-d5ca-4035-ac83-011362eee087")
+			(uuid "6a4bc7d5-bb77-495b-81e0-0aec365c596f")
 			(effects
 				(font
 					(size 1 1)
@@ -111,10 +111,10 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 0 0 0)
+			(at 0 0 120)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "1034412c-27f0-4da6-9be8-8ee68df458f9")
+			(uuid "ef7bc96a-c335-47c8-a2a2-828fc9c24078")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -123,10 +123,10 @@
 			)
 		)
 		(property "Description" ""
-			(at 0 0 0)
+			(at 0 0 120)
 			(layer "F.Fab")
 			(hide yes)
-			(uuid "75925f98-4a1f-41ac-a7be-ec73eec52691")
+			(uuid "fb17ce73-5efe-469d-826b-5eb98d794016")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -137,9 +137,9 @@
 		(attr through_hole)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_text user "R GND G"
-			(at -2.6 2.54 90)
+			(at -2.6 2.54 30)
 			(layer "F.SilkS")
-			(uuid "54427e4f-f2a8-4515-81b0-561924530b83")
+			(uuid "509f9602-cc10-4d64-96b1-6e8c994f1f86")
 			(effects
 				(font
 					(size 0.8 0.8)
@@ -148,31 +148,64 @@
 			)
 		)
 		(pad "1" thru_hole circle
-			(at 0 0)
+			(at 0 0 120)
 			(size 1.7 1.7)
 			(drill 1)
 			(layers "*.Cu" "*.Mask")
 			(remove_unused_layers no)
 			(net "R")
-			(uuid "e95203ed-58d9-46c5-a384-0f8032d7058a")
+			(teardrops
+				(best_length_ratio 0.5)
+				(max_length 1)
+				(best_width_ratio 1)
+				(max_width 2)
+				(curved_edges no)
+				(filter_ratio 0.9)
+				(enabled yes)
+				(allow_two_segments yes)
+				(prefer_zone_connections yes)
+			)
+			(uuid "1ea35eda-03d5-4d2c-8f13-ad5d796b6094")
 		)
 		(pad "2" thru_hole circle
-			(at 0 2.54)
+			(at 0 2.54 120)
 			(size 1.7 1.7)
 			(drill 1)
 			(layers "*.Cu" "*.Mask")
 			(remove_unused_layers no)
 			(net "GND")
-			(uuid "f8991791-c35d-4285-9c18-af4e20d44fb4")
+			(teardrops
+				(best_length_ratio 0.5)
+				(max_length 1)
+				(best_width_ratio 1)
+				(max_width 2)
+				(curved_edges no)
+				(filter_ratio 0.9)
+				(enabled yes)
+				(allow_two_segments yes)
+				(prefer_zone_connections yes)
+			)
+			(uuid "9fb3968c-7047-4a84-81db-d18e4fb8ce0b")
 		)
 		(pad "3" thru_hole circle
-			(at 0 5.08)
+			(at 0 5.08 120)
 			(size 1.7 1.7)
 			(drill 1)
 			(layers "*.Cu" "*.Mask")
 			(remove_unused_layers no)
 			(net "G")
-			(uuid "540e3196-60df-4d86-a382-fc4b2d4dce35")
+			(teardrops
+				(best_length_ratio 0.5)
+				(max_length 1)
+				(best_width_ratio 1)
+				(max_width 2)
+				(curved_edges no)
+				(filter_ratio 0.9)
+				(enabled yes)
+				(allow_two_segments yes)
+				(prefer_zone_connections yes)
+			)
+			(uuid "15b13624-86e1-480b-85b5-9672f3ca12b7")
 		)
 		(embedded_fonts no)
 	)
