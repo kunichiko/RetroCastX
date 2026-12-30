@@ -1,7 +1,8 @@
 # RetroCast X(Viewer / クライアントアプリ)
 
 Rust + eframe/egui(wgpuバックエンド)のクロスプラットフォーム・ビューア。
-Mac/Windows/Linux を単一コードベースでカバーする(iOS / Android は試作。下記)。
+Mac/Windows/Linux と iOS / Android を単一コードベースでカバーする。iOS 版は
+[App Store](https://apps.apple.com/jp/app/retrocast-x/id6832254926) で配布している。Android 版は試作(下記)。
 
 ```sh
 cargo run --release                     # SUBSCRIBEをブロードキャストして実機ボードを受信
@@ -85,14 +86,14 @@ cargo run --release -- --no-subscribe
 
 ## 配布(GitHub Actions)
 
-`.github/workflows/viewer-release.yml` が Mac/Windows のビルドと配布をする。
+`.github/workflows/viewer-release.yml` が Mac/Windows/Linux/iOS/Android のビルドと配布をする。
 構成は MimicX-app の `release-build.yml` に倣ってあり、**Secretsの名前も同じ**なので
 同じ証明書とAPIキーをそのまま設定できる。
 
 | きっかけ | すること |
 |---|---|
-| タグ `v1.2.3` を push | Releaseを作り zip を添付。macOSは署名+公証+staple |
-| main へのPR | 両OSで `cargo test` + ビルドのみ(署名も公証もしない) |
+| タグ `v1.2.3` を push | Releaseを作り配布物を添付。macOSは署名+公証+staple。iOSは App Store Connect へ上げる(審査への提出は手作業。[docs/mobile.md](../docs/mobile.md) の 4.5) |
+| main へのPR | `cargo test` + 全OSのビルドのみ(署名も公証もしない) |
 | 手動実行(Actions画面) | プラットフォームを選んでビルド。Releaseは触らない |
 
 **バージョンの正は `client/Cargo.toml`。** タグと食い違っていたら `prepare` で止まる
@@ -106,7 +107,9 @@ cargo run --release -- --no-subscribe
 | `MACOS_CERTIFICATE_BASE64` | Developer ID Application 証明書(.p12)のbase64 |
 | `MACOS_CERTIFICATE_PASSWORD` | その .p12 のパスワード |
 | `KEYCHAIN_PASSWORD` | CI上に作る一時キーチェーンのパスワード(任意の文字列) |
-| `APPSTORE_ISSUER_ID` / `APPSTORE_KEY_ID` / `APPSTORE_PRIVATE_KEY` | 公証(notarytool)用のApp Store Connect APIキー |
+| `APPSTORE_ISSUER_ID` / `APPSTORE_KEY_ID` / `APPSTORE_PRIVATE_KEY` | 公証(notarytool)と iOS のアップロードに使う App Store Connect APIキー |
+
+iOS と Android の署名に使う Secrets は [docs/mobile.md](../docs/mobile.md) の 4.5 にある。
 
 Secretsが無くてもビルドは通り、**未署名**の `...-unsigned.zip` ができる(フォークや
 PRのため)。ただし**タグからのリリースだけは署名必須**で、無ければエラーで止まる。
@@ -116,6 +119,11 @@ PRのため)。ただし**タグからのリリースだけは署名必須**で�
     RetroCastX_macos-<version>.zip          「RetroCast X.app」universal(arm64+x86_64)、署名済み
     RetroCastX_windows-<version>.zip        RetroCastX.exe + README-first.html
     RetroCastX_windows-setup-<version>.exe  同じ中身のインストーラ(Inno Setup、未署名)
+    RetroCastX_linux-x86_64-<version>.tar.gz   Linux(x86-64)
+    RetroCastX_linux-aarch64-<version>.tar.gz  Linux(ARM64)
+    RetroCastX_android-<version>.apk        Android(arm64)
+
+iOS の `.ipa` は Release に添付せず、App Store Connect へ上げる。
 
 macOSの `.app` は `packaging/macos/bundle.sh` が組み立てる。**CIのYAMLにロジックを
 置かず**スクリプトにしてあるので、手元で同じものを作って試せる:
@@ -199,11 +207,17 @@ touch "/path/to/RetroCast X.app" && killall Dock
   README-first.html で案内している
 - **ゲートウェア/Python側のCI**: このワークフローはViewerだけを見る
 
-## iOS / Android(試作)
+## iOS / Android
 
-同じコードを iPhone / iPad / Android 向けにもビルドできる。検討の経緯と、
-まだ確かめていないこと(Wi-Fi の帯域、iOS のブロードキャスト制限など)は
-[docs/mobile.md](../docs/mobile.md)。**まだ配布物は作っていない**(CI にも無い)。
+同じコードを iPhone / iPad / Android 向けにもビルドできる。
+
+- **iOS**: 2026-12-31 から [App Store](https://apps.apple.com/jp/app/retrocast-x/id6832254926) で
+  公開している(最初の版は 1.5.1)。掲載文・審査メモ・画像は
+  [packaging/ios/store/](packaging/ios/store/metadata.md)
+- **Android**: 試作。APK を GitHub の Releases に添付している(Google Play には出していない)
+
+検討の経緯、実測、まだ確かめていないこと、リリースの手順は
+[docs/mobile.md](../docs/mobile.md)。
 
 iOS(Xcode のプロジェクトは使わない。`bundle.sh` が .app を組んで署名する):
 

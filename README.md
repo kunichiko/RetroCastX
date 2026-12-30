@@ -3,8 +3,19 @@
 <img src="client/packaging/AppIcon.png" alt="RetroCastX" width="128" align="right">
 
 レトロPC(X68000 / PC-98 など)のアナログRGB信号を、フレームバッファレスで PC/Mac に伝送・表示するプロジェクト。
+iPhone / iPad でも表示できます。
 
 📖 **[ユーザーマニュアル](https://kunichiko.github.io/RetroCastX/manual/)** — つなぎ方、Viewer の使い方、困ったとき
+
+📥 **Viewer の入手先**(どれも無料)
+
+| OS | 入手先 |
+|---|---|
+| macOS / Windows / Linux | [GitHub の Releases](https://github.com/kunichiko/RetroCastX/releases) |
+| iPhone / iPad(iOS / iPadOS 16.0 以降) | [App Store](https://apps.apple.com/jp/app/retrocast-x/id6832254926) |
+| Android(試作) | [GitHub の Releases](https://github.com/kunichiko/RetroCastX/releases) の APK |
+
+ボードが無くても、iPhone / iPad 版と Android 版は一覧の「デモ」で画面と操作を試せます。
 
 ```
 Retro PC ──アナログRGB──▶ ADC(TVP7002) ──24bit+PCLK──▶ FPGA(ECP5) ──UDP/GbE──▶ PC/Mac(再構成・表示)
@@ -92,7 +103,7 @@ docs/
 gateware/           FPGA側(LiteX / Colorlight i5)※sim検証済み、実機未検証
 hardware/           ADCフロントエンド基板(Atopile、HAT形式)
 host/python/        PC側リファレンス実装(送信シミュレータ・受信・検証)
-client/             ビューアアプリ(Rust + eframe/egui、Mac/Win/Linux)
+client/             ビューアアプリ(Rust + eframe/egui、Mac/Win/Linux/iOS/Android)
 client/devsim/      ダミーデバイス(ボードの代役。持っていない機種の信号で Viewer を試す)
 ```
 

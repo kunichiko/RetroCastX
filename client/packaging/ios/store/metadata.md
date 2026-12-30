@@ -1,6 +1,9 @@
 # App Store の掲載文(iOS 版)
 
-App Store Connect に入れる文。画像は `make-screenshots.py` が `raw/` から作り、
+公開ページ: https://apps.apple.com/jp/app/retrocast-x/id6832254926 (1.5.1 を 2026-12-31 に公開)
+
+App Store Connect に入れる文。新しい版を出す手順は [docs/mobile.md](../../../../docs/mobile.md) の 4.5。
+画像は `make-screenshots.py` が `raw/` から作り、
 `screenshots/` に置く。
 
 ## サブタイトル(30字まで)
@@ -61,6 +64,10 @@ https://github.com/kunichiko/RetroCastX
 
 ## 審査メモ(4000字まで)
 
+最後の動画は、専用ハードウェアが要るアプリに Apple が求めているもの。次の版の審査でも
+使うので、消したり非公開にしたりしない。限定公開なので、URL はここに書かず、
+App Store Connect の審査メモから写す。
+
 Thank you for reviewing RetroCast X.
 
 ABOUT THE APP
@@ -84,3 +91,7 @@ It is used only to find RetroCast X boards on the same network and to receive vi
 OTHER
 - No account, sign-in, purchases, ads, analytics or tracking.
 - The video shown is the output of hardware owned and connected by the user. The app provides no games or other third-party content.
+
+DEMO VIDEO WITH THE REAL HARDWARE
+<動画の URL> (unlisted)
+Filmed with a separate camera, not a screen recording. It shows the app on a physical iPhone finding and connecting to a RetroCast X board, displaying the live output of a vintage computer (Sharp X68000), and switching inputs.
