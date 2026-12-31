@@ -4,7 +4,8 @@
 	(property "Reference" "REF**"
 		(at 0 -2.5 0)
 		(layer "F.SilkS")
-		(uuid "a04b7117-2120-4e17-bc26-e81a075e8b4f")
+		(hide yes)
+		(uuid "89a824a7-fbda-4813-9a27-5ba42a287ab6")
 		(effects
 			(font
 				(size 1 1)
@@ -15,7 +16,7 @@
 	(property "Value" "MiniDin8_WirePads_A"
 		(at 0 2.5 0)
 		(layer "F.Fab")
-		(uuid "dacfd246-4f1c-4ad2-bb21-e2b760209d83")
+		(uuid "f180a17e-d8df-4f1e-bf07-8df2e21d4a5f")
 		(effects
 			(font
 				(size 1 1)
@@ -27,7 +28,7 @@
 		(at 0 0 0)
 		(layer "F.Fab")
 		(hide yes)
-		(uuid "424aec5f-e8b6-40e5-b686-2ed335cb60f1")
+		(uuid "2df342bf-6d10-4d27-9b33-3b5493faea12")
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -39,7 +40,7 @@
 		(at 0 0 0)
 		(layer "F.Fab")
 		(hide yes)
-		(uuid "41fc092a-5d5d-490c-b6a7-a5517f1f4868")
+		(uuid "cfb337db-aa1d-4e44-80ba-1287ca45589e")
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -101,7 +102,6 @@
 		(at 0 0.39)
 		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
-		(net "AUDIO_R")
 		(teardrops
 			(best_length_ratio 0.5)
 			(max_length 1)
@@ -119,7 +119,6 @@
 		(at 0 2.93)
 		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
-		(net "AUDIO_L")
 		(teardrops
 			(best_length_ratio 0.5)
 			(max_length 1)
@@ -137,7 +136,6 @@
 		(at 0 5.47)
 		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
-		(net "CSYNC")
 		(teardrops
 			(best_length_ratio 0.5)
 			(max_length 1)
@@ -155,7 +153,6 @@
 		(at 0 8.01)
 		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
-		(net "GND")
 		(teardrops
 			(best_length_ratio 0.5)
 			(max_length 1)
