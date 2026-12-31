@@ -589,7 +589,7 @@
 	(footprint "rgb21_breakout_marushin:MiniDin8_WirePads_B"
 		(layer "F.Cu")
 		(uuid "98891a4e-de50-42be-b95e-daa10fd8477d")
-		(at 125 112.8)
+		(at 125 113.3)
 		(descr "mini-DIN8 5-8 F.Cu same side as connector, vertical row")
 		(property "Reference" "J2B"
 			(at 0 -2.5 0)
