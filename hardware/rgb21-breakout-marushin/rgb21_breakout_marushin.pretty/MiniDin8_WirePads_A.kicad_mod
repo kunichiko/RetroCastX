@@ -1,0 +1,170 @@
+(footprint "MiniDin8_WirePads_A"
+	(layer "F.Cu")
+	(descr "mini-DIN8 1-4 B.Cu same side as connector, vertical row")
+	(property "Reference" "REF**"
+		(at 0 -2.5 0)
+		(layer "F.SilkS")
+		(hide yes)
+		(uuid "89a824a7-fbda-4813-9a27-5ba42a287ab6")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "MiniDin8_WirePads_A"
+		(at 0 2.5 0)
+		(layer "F.Fab")
+		(uuid "f180a17e-d8df-4f1e-bf07-8df2e21d4a5f")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "2df342bf-6d10-4d27-9b33-3b5493faea12")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "cfb337db-aa1d-4e44-80ba-1287ca45589e")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr smd)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_text user "1"
+		(at -2.7 0.39 0)
+		(layer "B.SilkS")
+		(uuid "471828ad-8ea3-4c94-b7b8-09d7f5f12c3e")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify mirror)
+		)
+	)
+	(fp_text user "2"
+		(at -2.7 2.93 0)
+		(layer "B.SilkS")
+		(uuid "63789951-ddbe-4962-9154-125c4d2da9d2")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify mirror)
+		)
+	)
+	(fp_text user "3"
+		(at -2.7 5.47 0)
+		(layer "B.SilkS")
+		(uuid "7df8e7c0-0103-46e3-83ee-cd92a17dbeaa")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify mirror)
+		)
+	)
+	(fp_text user "4"
+		(at -2.7 8.01 0)
+		(layer "B.SilkS")
+		(uuid "16ce3db6-07b5-451f-974b-10454d782382")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+			(justify mirror)
+		)
+	)
+	(pad "1" smd rect
+		(at 0 0.39)
+		(size 3 1.6)
+		(layers "B.Cu" "B.Mask")
+		(teardrops
+			(best_length_ratio 0.5)
+			(max_length 1)
+			(best_width_ratio 1)
+			(max_width 2)
+			(curved_edges no)
+			(filter_ratio 0.9)
+			(enabled yes)
+			(allow_two_segments yes)
+			(prefer_zone_connections yes)
+		)
+		(uuid "ff73bc7d-69f3-41f4-8b05-43057673e962")
+	)
+	(pad "2" smd rect
+		(at 0 2.93)
+		(size 3 1.6)
+		(layers "B.Cu" "B.Mask")
+		(teardrops
+			(best_length_ratio 0.5)
+			(max_length 1)
+			(best_width_ratio 1)
+			(max_width 2)
+			(curved_edges no)
+			(filter_ratio 0.9)
+			(enabled yes)
+			(allow_two_segments yes)
+			(prefer_zone_connections yes)
+		)
+		(uuid "444fa0c8-924d-439a-a4f1-8523d3eacd1c")
+	)
+	(pad "3" smd rect
+		(at 0 5.47)
+		(size 3 1.6)
+		(layers "B.Cu" "B.Mask")
+		(teardrops
+			(best_length_ratio 0.5)
+			(max_length 1)
+			(best_width_ratio 1)
+			(max_width 2)
+			(curved_edges no)
+			(filter_ratio 0.9)
+			(enabled yes)
+			(allow_two_segments yes)
+			(prefer_zone_connections yes)
+		)
+		(uuid "e4115ae4-e65b-4fbf-80bd-2bfdd8aad1a1")
+	)
+	(pad "4" smd rect
+		(at 0 8.01)
+		(size 3 1.6)
+		(layers "B.Cu" "B.Mask")
+		(teardrops
+			(best_length_ratio 0.5)
+			(max_length 1)
+			(best_width_ratio 1)
+			(max_width 2)
+			(curved_edges no)
+			(filter_ratio 0.9)
+			(enabled yes)
+			(allow_two_segments yes)
+			(prefer_zone_connections yes)
+		)
+		(uuid "7068c8e1-af7a-4837-a319-0a445f4f90c8")
+	)
+	(embedded_fonts no)
+)

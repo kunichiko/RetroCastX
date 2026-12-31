@@ -79,3 +79,7 @@ fp-info-cache
 # 画面の表示状態(ユーザーごと)と、KiCad が保存のたびに作るバックアップ
 hardware/rgb21-breakout/**/*.kicad_prl
 hardware/rgb21-breakout/*-backups/
+*.kicad_prl
+hardware/rgb21-breakout-marushin/board-a/rgb21_breakout_marushin_a-backups
+hardware/rgb21-breakout-marushin/rgb21_breakout_marushin-backups
+hardware/rgb21-breakout-marushin/board-b/rgb21_breakout_marushin_b-backups

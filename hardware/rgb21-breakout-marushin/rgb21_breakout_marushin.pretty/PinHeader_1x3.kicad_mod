@@ -1,0 +1,91 @@
+(footprint "PinHeader_1x3"
+	(layer "F.Cu")
+	(descr "link A->B: R,GND,G")
+	(property "Reference" "REF**"
+		(at 0 -2.5 0)
+		(layer "F.SilkS")
+		(uuid "5ccd8382-8f5e-4137-aed6-3bb5b355dcc7")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "PinHeader_1x3"
+		(at 0 2.5 0)
+		(layer "F.Fab")
+		(uuid "2b292496-d5ca-4035-ac83-011362eee087")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "1034412c-27f0-4da6-9be8-8ee68df458f9")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "75925f98-4a1f-41ac-a7be-ec73eec52691")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr through_hole)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_text user "R GND G"
+		(at -2.6 2.54 90)
+		(layer "F.SilkS")
+		(uuid "54427e4f-f2a8-4515-81b0-561924530b83")
+		(effects
+			(font
+				(size 0.8 0.8)
+				(thickness 0.12)
+			)
+		)
+	)
+	(pad "1" thru_hole circle
+		(at 0 0)
+		(size 1.7 1.7)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(net "R")
+		(uuid "e95203ed-58d9-46c5-a384-0f8032d7058a")
+	)
+	(pad "2" thru_hole circle
+		(at 0 2.54)
+		(size 1.7 1.7)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(net "GND")
+		(uuid "f8991791-c35d-4285-9c18-af4e20d44fb4")
+	)
+	(pad "3" thru_hole circle
+		(at 0 5.08)
+		(size 1.7 1.7)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(net "G")
+		(uuid "540e3196-60df-4d86-a382-fc4b2d4dce35")
+	)
+	(embedded_fonts no)
+)
