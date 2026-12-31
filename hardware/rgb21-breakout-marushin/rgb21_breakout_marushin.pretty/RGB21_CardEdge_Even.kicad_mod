@@ -108,7 +108,7 @@
 		)
 	)
 	(pad "2" smd rect
-		(at -17.0434 2.285999)
+		(at -17.2466 2.285999)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -125,7 +125,7 @@
 		(uuid "c31f3974-5f95-4ba8-a11a-da418612ece8")
 	)
 	(pad "4" smd rect
-		(at -13.2334 2.286)
+		(at -13.4366 2.286)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -142,7 +142,7 @@
 		(uuid "0d66359c-ec59-4a9f-b39c-71cfa9b35ee9")
 	)
 	(pad "6" smd rect
-		(at -9.4234 2.286)
+		(at -9.6266 2.286)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -159,7 +159,7 @@
 		(uuid "d9c9123c-abdf-4a1e-bd1d-50fca34e5890")
 	)
 	(pad "8" smd rect
-		(at -5.6134 2.286)
+		(at -5.8166 2.286)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -176,7 +176,7 @@
 		(uuid "73559754-cbb9-47e4-bc82-80819ef0b331")
 	)
 	(pad "10" smd rect
-		(at -1.803399 2.286)
+		(at -2.0066 2.286)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -193,7 +193,7 @@
 		(uuid "170dec98-b956-4e8b-9b8f-c62a4e322297")
 	)
 	(pad "12" smd rect
-		(at 2.0066 2.285999)
+		(at 1.8034 2.285999)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -210,7 +210,7 @@
 		(uuid "7e09966e-4b3d-43e2-849e-a62876a9878f")
 	)
 	(pad "14" smd rect
-		(at 5.8166 2.286)
+		(at 5.6134 2.286)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -227,7 +227,7 @@
 		(uuid "2b895357-b6ce-405b-8260-d54abc0e1307")
 	)
 	(pad "16" smd rect
-		(at 9.6266 2.286)
+		(at 9.4234 2.286)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -244,7 +244,7 @@
 		(uuid "6fa771ca-9f9f-4182-8323-18ce7f1acc4f")
 	)
 	(pad "18" smd rect
-		(at 13.4366 2.286)
+		(at 13.2334 2.286)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops
@@ -261,7 +261,7 @@
 		(uuid "a3640418-c41a-4199-b67a-f76437b35d25")
 	)
 	(pad "20" smd rect
-		(at 17.246601 2.286)
+		(at 17.0434 2.286)
 		(size 2 4)
 		(layers "F.Cu" "F.Mask")
 		(teardrops

@@ -192,7 +192,7 @@
 			)
 		)
 		(pad "2" smd rect
-			(at -17.0434 2.285999 30)
+			(at -17.2466 2.285999 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(teardrops
@@ -209,7 +209,7 @@
 			(uuid "a36932f1-df32-4a2b-a9d9-5754a56632ee")
 		)
 		(pad "4" smd rect
-			(at -13.2334 2.286 30)
+			(at -13.4366 2.286 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(net "GND")
@@ -227,7 +227,7 @@
 			(uuid "11ed486b-ab42-40f9-a4c7-458bfc9be556")
 		)
 		(pad "6" smd rect
-			(at -9.4234 2.286 30)
+			(at -9.6266 2.286 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(teardrops
@@ -244,7 +244,7 @@
 			(uuid "e07657e2-f818-4c97-8a4b-c42594436743")
 		)
 		(pad "8" smd rect
-			(at -5.6134 2.286 30)
+			(at -5.8166 2.286 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(net "GND")
@@ -262,7 +262,7 @@
 			(uuid "44e01ecc-cbc2-4025-888b-f3606f721286")
 		)
 		(pad "10" smd rect
-			(at -1.803399 2.286001 30)
+			(at -2.0066 2.286001 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(teardrops
@@ -279,7 +279,7 @@
 			(uuid "3590933e-4def-4750-b916-f3a17d706dcf")
 		)
 		(pad "12" smd rect
-			(at 2.0066 2.285999 30)
+			(at 1.8034 2.285999 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(teardrops
@@ -296,7 +296,7 @@
 			(uuid "240cac2a-1149-4384-98eb-843a0f945738")
 		)
 		(pad "14" smd rect
-			(at 5.8166 2.286 30)
+			(at 5.6134 2.286 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(net "GND")
@@ -314,7 +314,7 @@
 			(uuid "d288b489-dfa6-4f1f-ae49-ccd3e9888da1")
 		)
 		(pad "16" smd rect
-			(at 9.6266 2.286 30)
+			(at 9.4234 2.286 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(teardrops
@@ -331,7 +331,7 @@
 			(uuid "4641b397-f317-43ed-97ec-a56345383996")
 		)
 		(pad "18" smd rect
-			(at 13.4366 2.286 30)
+			(at 13.2334 2.286 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(net "GND")
@@ -349,7 +349,7 @@
 			(uuid "c6ad7e1c-1089-422e-802d-5c361bb8b54f")
 		)
 		(pad "20" smd rect
-			(at 17.246601 2.286001 30)
+			(at 17.0434 2.286001 30)
 			(size 2 4)
 			(layers "F.Cu" "F.Mask")
 			(net "B")
