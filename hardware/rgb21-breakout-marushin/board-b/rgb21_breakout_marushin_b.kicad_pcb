@@ -1010,17 +1010,6 @@
 		(layer "Edge.Cuts")
 		(uuid "d2b5aaa5-e904-4267-8d18-fd4ca759b0e4")
 	)
-	(gr_text "B even DIN5-8 F"
-		(at 121.5 125.5 0)
-		(layer "F.SilkS")
-		(uuid "892b1a1a-915c-4a54-9af9-624a2b591589")
-		(effects
-			(font
-				(size 1.2 1.2)
-				(thickness 0.18)
-			)
-		)
-	)
 	(dimension
 		(type orthogonal)
 		(layer "Cmts.User")

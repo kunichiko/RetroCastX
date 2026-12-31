@@ -391,23 +391,11 @@
     "netclass_patterns": [
       {
         "netclass": "Board_0-Default",
-        "pattern": "Board_0-CSYNC"
-      },
-      {
-        "netclass": "Board_0-Default",
-        "pattern": "Board_0-GND"
-      },
-      {
-        "netclass": "Board_0-Default",
         "pattern": "Board_0-FG"
       },
       {
         "netclass": "Board_0-Default",
-        "pattern": "Board_0-R"
-      },
-      {
-        "netclass": "Board_0-Default",
-        "pattern": "Board_0-AUDIO_L"
+        "pattern": "Board_0-CSYNC"
       },
       {
         "netclass": "Board_0-Default",
@@ -415,7 +403,23 @@
       },
       {
         "netclass": "Board_0-Default",
+        "pattern": "Board_0-AUDIO_L"
+      },
+      {
+        "netclass": "Board_0-Default",
+        "pattern": "Board_0-GND"
+      },
+      {
+        "netclass": "Board_0-Default",
         "pattern": "Board_0-AUDIO_R"
+      },
+      {
+        "netclass": "Board_0-Default",
+        "pattern": "Board_0-R"
+      },
+      {
+        "netclass": "Board_1-Default",
+        "pattern": "Board_1-B"
       },
       {
         "netclass": "Board_1-Default",
@@ -427,10 +431,6 @@
       },
       {
         "netclass": "Board_1-Default",
-        "pattern": "Board_1-B"
-      },
-      {
-        "netclass": "Board_1-Default",
         "pattern": "Board_1-R"
       },
       {
@@ -439,7 +439,7 @@
       },
       {
         "netclass": "Board_2-Default",
-        "pattern": "Board_2-GND"
+        "pattern": "Board_2-R"
       },
       {
         "netclass": "Board_2-Default",
@@ -447,7 +447,7 @@
       },
       {
         "netclass": "Board_2-Default",
-        "pattern": "Board_2-AUDIO_L"
+        "pattern": "Board_2-GND"
       },
       {
         "netclass": "Board_2-Default",
@@ -455,7 +455,7 @@
       },
       {
         "netclass": "Board_2-Default",
-        "pattern": "Board_2-R"
+        "pattern": "Board_2-AUDIO_L"
       },
       {
         "netclass": "Board_2-Default",
