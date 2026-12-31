@@ -1976,4 +1976,188 @@
 		)
 	)
 	(embedded_fonts no)
+	(footprint "rgb21_breakout_marushin:CableTie_Slots"
+		(layer "F.Cu")
+		(uuid "94559758-b4ba-41cf-ab8f-eb8b2bc986d2")
+		(at 145 116.1 90)
+		(descr "Two NPTH slots for a cable tie that anchors the mini-DIN 8 cable. Board-only (not in the circuit).")
+		(property "Reference" "H1"
+			(at 0 -2.5 0)
+			(layer "F.SilkS")
+			(hide yes)
+			(uuid "137d99e9-b844-4947-bcac-be2d825a4990")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "CableTie_Slots"
+			(at 0 2.5 0)
+			(layer "F.Fab")
+			(uuid "ed7302d5-a88c-4d0c-a20f-379449ab17fa")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 90)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "aca90d6a-ea36-4c0d-8c9d-27bed6c11d01")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 90)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b354521b-313f-4d6f-a232-563bcad48a4d")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr board_only exclude_from_pos_files exclude_from_bom)
+		(duplicate_pad_numbers_are_jumpers no)
+		(fp_rect
+			(start -3.2 -1.6)
+			(end 3.2 1.6)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "875db4b4-63d3-4375-a8b0-2227cb8c36fe")
+		)
+		(fp_text user "cable"
+			(at 0 0 90)
+			(layer "F.Fab")
+			(uuid "92a95816-6fd8-448d-b200-4f63b37036d4")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.12)
+				)
+			)
+		)
+		(pad "" np_thru_hole oval
+			(at -3.5 0 90)
+			(size 1.3 3.2)
+			(drill oval 1.3 3.2)
+			(layers "*.Cu" "*.Mask")
+			(uuid "60d4b92d-7a58-47ad-afb2-d4ac1b867d1a")
+		)
+		(pad "" np_thru_hole oval
+			(at 3.5 0 90)
+			(size 1.3 3.2)
+			(drill oval 1.3 3.2)
+			(layers "*.Cu" "*.Mask")
+			(uuid "8a563f01-ae30-4f3c-aa7c-92fa898d1fa2")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "rgb21_breakout_marushin:CableTie_Slots"
+		(layer "F.Cu")
+		(uuid "e4dd9a58-df20-48fc-9a3c-44018720ab86")
+		(at 137.1 116.1 90)
+		(descr "Two NPTH slots for a cable tie that anchors the mini-DIN 8 cable. Board-only (not in the circuit).")
+		(property "Reference" "H1"
+			(at 0 -2.5 0)
+			(layer "F.SilkS")
+			(hide yes)
+			(uuid "905a3724-6b11-4369-adaa-b01c462df459")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "CableTie_Slots"
+			(at 0 2.5 0)
+			(layer "F.Fab")
+			(uuid "de711985-982c-428d-9337-766e427b79bb")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 0 90)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "6ece9fa1-5571-4044-9158-21608d047366")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 0 90)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "14da4977-cc53-4986-a9b8-bcad30b174f9")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr board_only exclude_from_pos_files exclude_from_bom)
+		(duplicate_pad_numbers_are_jumpers no)
+		(fp_rect
+			(start -3.2 -1.6)
+			(end 3.2 1.6)
+			(stroke
+				(width 0.1)
+				(type default)
+			)
+			(fill no)
+			(layer "F.Fab")
+			(uuid "068cfa20-d85b-4a76-bc9a-d9cf7820a856")
+		)
+		(fp_text user "cable"
+			(at 0 0 90)
+			(layer "F.Fab")
+			(uuid "a1d6161c-29cf-4c75-b2a2-3eed681673ad")
+			(effects
+				(font
+					(size 0.6 0.6)
+					(thickness 0.12)
+				)
+			)
+		)
+		(pad "" np_thru_hole oval
+			(at -3.5 0 90)
+			(size 1.3 3.2)
+			(drill oval 1.3 3.2)
+			(layers "*.Cu" "*.Mask")
+			(uuid "d2af2a54-5154-4266-92c5-3f6c423f6a27")
+		)
+		(pad "" np_thru_hole oval
+			(at 3.5 0 90)
+			(size 1.3 3.2)
+			(drill oval 1.3 3.2)
+			(layers "*.Cu" "*.Mask")
+			(uuid "e8681b58-5b1c-442f-800e-270c0fef73f9")
+		)
+		(embedded_fonts no)
+	)
 )
