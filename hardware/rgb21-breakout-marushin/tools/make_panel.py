@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rgb21_breakout_marushin.kicad_pcb を面付けする(KiKit を Python から使う)。
+"""A基板とB基板を面付けする(KiKit を Python から使う)。
 
 三角形の基板を 180° 回した2枚1組で、J1 の差し込む辺(斜めの長辺)どうしを向かい
 合わせると、ほぼ平行四辺形にまとまる。この組を縦横に並べ、基板の周りはすべて
@@ -10,13 +10,13 @@
 ★タブを付けない辺(README「面付け」):
   - J1 の端子が挟む斜めの長辺。割った跡が残ると端子が奥まで入らない
   - 右に突き出た2本の脚(幅 1.5mm)。割るときに折れる
-  タブは底辺に2つ、右の縦辺に1つ、左下の短い辺に1つ。
+  タブは底辺、右の縦辺、左下の短い辺に1つずつ。
 
 使い方(KiKit は KiCad 同梱の Python に入れる。README「面付け」):
 
     <KiKit を入れた python> tools/make_panel.py [組の列数] [組の行数]
 
-既定は 1 列 × 2 行 = 4 枚(100 × 100mm に収まる)。出力は layouts/panel/。
+既定は 1 列 × 2 行 = A・B各2枚(100 × 100mm に収まる)。出力は layouts/panel/。
 ★発注に使ったパネルを上書きするので、作り直したら発注データ(production/)も作り直す。
 """
 
@@ -31,7 +31,7 @@ from kikit.panelize import Origin, Panel
 from shapely.geometry import LineString, Polygon, box
 
 HERE = Path(__file__).resolve().parent.parent
-SRC = HERE / "rgb21_breakout_marushin.kicad_pcb"
+SRCS = [HERE / "board-a" / "rgb21_breakout_marushin_a.kicad_pcb", HERE / "board-b" / "rgb21_breakout_marushin_b.kicad_pcb"]
 OUT = HERE / "layouts" / "panel" / "rgb21_breakout_marushin_panel.kicad_pcb"
 
 GAP = 2.0  # 基板の周りの溝の幅(ルーターの径)
@@ -42,22 +42,15 @@ MB_SPACING = 0.8  # ミシン目の穴の中心間隔
 MB_OFFSET = 0.25  # ミシン目の列を基板の内側へずらす量(割った跡が外へ出にくい)
 
 # 元の PCB 上の座標(mm)。外形を変えたらここも直す。
-SOURCE_AREA = ((85.0, 10.0), (155.0, 60.0))  # 基板全体を含む範囲(回転の中心はこの中央)
-HYP = ((95.0, 41.25), (132.24, 19.75))  # J1 の差し込む辺(斜めの長辺)の両端
+SOURCE_AREA = ((95.0, 92.0), (155.0, 130.0))  # 基板全体を含む範囲(回転の中心はこの中央)
+HYP = ((101.4, 119.5), (137.7, 98.6))  # J1 の差し込む辺(斜めの長辺)の両端
 # タブ: (辺上の点, 外向きの方向, 幅)。点は元の PCB の座標。
-_SHORT = (98.56 - 95.0, 47.48 - 41.25)
+_SHORT = (103.8 - 101.4, 123.7 - 119.5)
 _SHORT_N = (-_SHORT[1] / math.hypot(*_SHORT), _SHORT[0] / math.hypot(*_SHORT))
-# 底辺のタブは、下の段の組(180° 回った基板)の底辺と向かい合う範囲に置く。
-# 2枚の底辺が重なる範囲の中心 BOTTOM_MID から左右に BOTTOM_SPREAD ずつ離すと、
-# 回った基板のタブとちょうど同じ位置になり、段の間はこの2本のタブでつながる。
-# BOTTOM_MID = 回転の中心 x + 組のずれ x / 2(GAP や外形を変えたら直す。ずれると「届かない」と出る)
-BOTTOM_MID = 113.12
-BOTTOM_SPREAD = 5.12
 TABS = [
-    ((BOTTOM_MID - BOTTOM_SPREAD, 50.0), (0.0, 1.0), 5.0),  # 底辺
-    ((BOTTOM_MID + BOTTOM_SPREAD, 50.0), (0.0, 1.0), 5.0),  # 底辺
-    ((135.5, 31.5), (1.0, 0.0), 5.0),  # 右の縦辺(J3 の脇)
-    (((95.0 + 98.56) / 2, (41.25 + 47.48) / 2), _SHORT_N, 4.0),  # 左下の短い辺
+    ((130.5, 122.3), (0.0, 1.0), 5.0),  # 底辺(DIN/AUDIO配線を避ける)
+    ((135.6, 108.3), (1.0, 0.0), 4.0),  # 右の縦辺(J3 の脇)
+    (((101.4 + 103.8) / 2, (119.5 + 123.7) / 2), _SHORT_N, 4.0),  # 左下の短い辺
 ]
 
 
@@ -98,22 +91,22 @@ def main():
     panel = Panel(str(OUT))
     placements = []  # (変換, 向きの符号)
     # 組の大きさ(外形の外接矩形)を、元の外形の外接矩形から計算する
-    probe = pcbnew.LoadBoard(str(SRC))
+    probe = pcbnew.LoadBoard(str(SRCS[0]))
     bb = probe.GetBoardEdgesBoundingBox()
     bx0, by0, bx1, by1 = bb.GetX(), bb.GetY(), bb.GetRight(), bb.GetBottom()
     a_box = (bx0 - cx, by0 - cy, bx1 - cx, by1 - cy)  # 1枚目(中心を原点に)
     b_box = (-a_box[2] + pair_dx, -a_box[3] + pair_dy, -a_box[0] + pair_dx, -a_box[1] + pair_dy)
     px0, py0 = min(a_box[0], b_box[0]), min(a_box[1], b_box[1])
     px1, py1 = max(a_box[2], b_box[2]), max(a_box[3], b_box[3])
-    pitch_x, pitch_y = (px1 - px0) + mm(GAP), (py1 - py0) + mm(GAP)
+    pitch_x, pitch_y = (px1 - px0) + mm(GAP), (py1 - py0) + mm(GAP + 4)
 
     n = 0
     for r in range(rows):
         for c in range(cols):
             ox, oy = c * pitch_x - px0, r * pitch_y - py0  # 組の左上を (c,r) の升目に
-            for rotated, (dx, dy) in ((False, (ox, oy)), (True, (ox + pair_dx, oy + pair_dy))):
+            for src, rotated, (dx, dy) in ((SRCS[0], False, (ox, oy)), (SRCS[1], True, (ox + pair_dx, oy + pair_dy))):
                 panel.appendBoard(
-                    str(SRC),
+                    str(src),
                     vec(dx, dy),
                     sourceArea=area,
                     origin=Origin.Center,
@@ -186,7 +179,7 @@ def main():
         print("NG:", p)
 
     panel.addText(
-        f"RGB21 breakout x{n}", toKiCADPoint((mx0 + (mx1 - mx0) / 2, my1 + mm(FRAME / 2))),
+        f"RGB21 Marushin A/B x{n // 2}", toKiCADPoint((mx0 + (mx1 - mx0) / 2, my1 + mm(FRAME / 2))),
         width=mm(1.5), height=mm(1.5), thickness=mm(0.2),
     )
     panel.inheritDesignSettings(probe)
