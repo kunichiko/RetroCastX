@@ -19,7 +19,7 @@ ${KIPRJMOD}/../rgb21_breakout_marushin.pretty を相対参照)を置く。
 基板Aはコネクター奇数列=B.CuなのでDIN1-4もB.Cu(裏面)、
 基板Bはコネクター偶数列=F.CuなのでDIN5-8もF.Cu(表面)。DIN1-8は右のケーブルタブから入るケーブルに
 真正面を向くよう、斜め並びをやめてケーブル方向(水平)に垂直な
-垂直一列(x=29.5一定、ピッチ2.8mm、パッド長辺3.5mmをケーブル方向)に配置。
+垂直一列(x=29.5一定、ピッチ2.8mm、パッド長辺3.0mmをケーブル方向)に配置。
 外形は写真から読んだ狭いシェル(底辺が長く右壁が短い・ケーブル出口に
 段差/切欠き・奥行きは内幅45.6mmの約0.57倍)に合わせ45.0x26.0mmへ縮小
 (奥行き26mmとタブ高さは写真推測、実測は内幅45.6mmのみ)。
@@ -279,13 +279,13 @@ def header_fp(org, label):
 
 def din_fp(org, pins, side):
     """ミニDIN8芯線パッド。右ケーブルに真正面: x一定の垂直一列、
-    パッド長辺3.5mmをケーブル方向(水平)、幅2.0mm、ピッチ2.8mm。
+    パッド長辺3.0mmをケーブル方向(水平)、幅1.6mm、ピッチ2.8mm。
     基板A: 1-4をB.Cu(コネクター同面) / 基板B: 5-8をF.Cu(同面)。原点は相対(DIN_X, DIN_Y[0])。"""
     body = ""
     for pin in pins:
         ly = DIN_Y[(pin - 1) % 4] - DIN_Y[0]
         net = DIN_NET[pin]
-        body += (f'		(pad "{pin}" smd rect (at 0 {ly:.3f}) (size 3.5 2) '
+        body += (f'		(pad "{pin}" smd rect (at 0 {ly:.3f}) (size 3 1.6) '
                  f'(layers "{side}.Cu" "{side}.Mask"){net_ref(net)} '
                  f'(uuid "{u()}"))\n')
         pads_abs.append((org[0] + DIN_X, org[1] + DIN_Y[(pin - 1) % 4],
@@ -478,7 +478,7 @@ def make_preview():
                   fill="white", outline="black")
     for org, pins, col in ((A, [1, 2, 3, 4], (40, 60, 220)),
                            (B, [5, 6, 7, 8], (220, 40, 40))):
-        for pin in pins:  # DIN垂直一列(ケーブル正面)、パッド3.5x2.0
+        for pin in pins:  # DIN垂直一列(ケーブル正面)、パッド3.0x1.6
             cx, cy = org[0] + DIN_X, org[1] + DIN_Y[(pin - 1) % 4]
             d.rectangle([X(cx - 1.75), Y(cy - 1.0), X(cx + 1.75), Y(cy + 1.0)],
                         fill=col + (130,), outline=col)

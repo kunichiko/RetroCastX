@@ -99,7 +99,7 @@
 	)
 	(pad "1" smd rect
 		(at 0 0)
-		(size 3.5 2)
+		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
 		(net "AUDIO_R")
 		(teardrops
@@ -117,7 +117,7 @@
 	)
 	(pad "2" smd rect
 		(at 0 2.8)
-		(size 3.5 2)
+		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
 		(net "AUDIO_L")
 		(teardrops
@@ -135,7 +135,7 @@
 	)
 	(pad "3" smd rect
 		(at 0 5.6)
-		(size 3.5 2)
+		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
 		(net "CSYNC")
 		(teardrops
@@ -153,7 +153,7 @@
 	)
 	(pad "4" smd rect
 		(at 0 8.4)
-		(size 3.5 2)
+		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
 		(net "GND")
 		(teardrops
