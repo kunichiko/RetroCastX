@@ -757,7 +757,7 @@
 			)
 		)
 		(pad "1" smd rect
-			(at -19.1516 2.286 30)
+			(at -19.05 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "AUDIO_L")
@@ -775,7 +775,7 @@
 			(uuid "f45b0d3c-6b44-4bb2-90ab-2dcf875de48c")
 		)
 		(pad "3" smd rect
-			(at -15.3416 2.286 30)
+			(at -15.24 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "GND")
@@ -793,7 +793,7 @@
 			(uuid "6cfeaca3-0320-4b9a-b403-ecebfc492d61")
 		)
 		(pad "5" smd rect
-			(at -11.531599 2.286 30)
+			(at -11.43 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "AUDIO_R")
@@ -811,7 +811,7 @@
 			(uuid "05691cda-eefb-4bbd-b93a-48a853f72a96")
 		)
 		(pad "7" smd rect
-			(at -7.7216 2.285999 30)
+			(at -7.62 2.285999 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "GND")
@@ -829,7 +829,7 @@
 			(uuid "781a05bb-2818-4be7-ab5c-45fdccea400f")
 		)
 		(pad "9" smd rect
-			(at -3.9116 2.286 30)
+			(at -3.81 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "CSYNC")
@@ -847,7 +847,7 @@
 			(uuid "36e4a229-b530-4305-a297-dbfdf73780f0")
 		)
 		(pad "11" smd rect
-			(at -0.1016 2.286 30)
+			(at 0 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(teardrops
@@ -864,7 +864,7 @@
 			(uuid "e218bb4e-3412-4e31-927d-e9dd236084f8")
 		)
 		(pad "13" smd rect
-			(at 3.7084 2.286 30)
+			(at 3.81 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "GND")
@@ -882,7 +882,7 @@
 			(uuid "0a6279b0-fd09-47bb-bb1e-764290874c0e")
 		)
 		(pad "15" smd rect
-			(at 7.518401 2.286 30)
+			(at 7.62 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "R")
@@ -900,7 +900,7 @@
 			(uuid "7ccb69e3-6a85-4c7c-9b68-0ac1e8303ec6")
 		)
 		(pad "17" smd rect
-			(at 11.3284 2.285999 30)
+			(at 11.43 2.285999 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "GND")
@@ -918,7 +918,7 @@
 			(uuid "c5fe64d9-31d7-4b88-bd0f-23ea66b6d3ee")
 		)
 		(pad "19" smd rect
-			(at 15.1384 2.286 30)
+			(at 15.24 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "G")
@@ -936,7 +936,7 @@
 			(uuid "2ad3db98-0c47-407f-8606-a6df85f377f9")
 		)
 		(pad "21" smd rect
-			(at 18.9484 2.286 30)
+			(at 19.05 2.286 30)
 			(size 2 4)
 			(layers "B.Cu" "B.Mask")
 			(net "FG")

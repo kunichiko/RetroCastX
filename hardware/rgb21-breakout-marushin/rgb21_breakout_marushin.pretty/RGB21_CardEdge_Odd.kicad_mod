@@ -110,7 +110,7 @@
 		)
 	)
 	(pad "1" smd rect
-		(at -19.1516 2.286)
+		(at -19.05 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -127,7 +127,7 @@
 		(uuid "d37ba17f-d54a-43ec-acd2-3a6a6ca0bb05")
 	)
 	(pad "3" smd rect
-		(at -15.3416 2.286)
+		(at -15.24 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -144,7 +144,7 @@
 		(uuid "8a575df0-8e4a-4ecf-8368-8ef56e46afd9")
 	)
 	(pad "5" smd rect
-		(at -11.531599 2.286)
+		(at -11.43 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -161,7 +161,7 @@
 		(uuid "e0df00b0-2b0e-462f-9a59-90d7a2d84475")
 	)
 	(pad "7" smd rect
-		(at -7.7216 2.285999)
+		(at -7.62 2.285999)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -178,7 +178,7 @@
 		(uuid "4f93dcbc-de28-4855-a0d7-54571b812a2c")
 	)
 	(pad "9" smd rect
-		(at -3.9116 2.286)
+		(at -3.81 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -195,7 +195,7 @@
 		(uuid "f6b3bba5-779a-4cbc-8333-698eea2808b6")
 	)
 	(pad "11" smd rect
-		(at -0.1016 2.286)
+		(at 0 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -212,7 +212,7 @@
 		(uuid "5bcaa257-e3f6-43a4-b13c-0f5013a1c6da")
 	)
 	(pad "13" smd rect
-		(at 3.7084 2.286)
+		(at 3.81 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -229,7 +229,7 @@
 		(uuid "c6c0e7c1-7f75-4491-8d7f-e45fb8e4d215")
 	)
 	(pad "15" smd rect
-		(at 7.518401 2.286)
+		(at 7.62 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -246,7 +246,7 @@
 		(uuid "cec7b33f-2ce4-4b8b-b83e-ae45fe0a58ad")
 	)
 	(pad "17" smd rect
-		(at 11.3284 2.285999)
+		(at 11.43 2.285999)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -263,7 +263,7 @@
 		(uuid "b568a469-a56a-44c8-bdfc-b2dbef6a9d3d")
 	)
 	(pad "19" smd rect
-		(at 15.1384 2.286)
+		(at 15.24 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
@@ -280,7 +280,7 @@
 		(uuid "4be62e12-56db-41d2-b4c7-ec14cb92655d")
 	)
 	(pad "21" smd rect
-		(at 18.9484 2.286)
+		(at 19.05 2.286)
 		(size 2 4)
 		(layers "B.Cu" "B.Mask")
 		(teardrops
