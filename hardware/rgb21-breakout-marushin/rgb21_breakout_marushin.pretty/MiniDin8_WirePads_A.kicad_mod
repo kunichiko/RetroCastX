@@ -50,7 +50,7 @@
 	(attr smd)
 	(duplicate_pad_numbers_are_jumpers no)
 	(fp_text user "1"
-		(at -2.7 0 0)
+		(at -2.7 0.39 0)
 		(layer "B.SilkS")
 		(uuid "471828ad-8ea3-4c94-b7b8-09d7f5f12c3e")
 		(effects
@@ -62,7 +62,7 @@
 		)
 	)
 	(fp_text user "2"
-		(at -2.7 2.8 0)
+		(at -2.7 2.93 0)
 		(layer "B.SilkS")
 		(uuid "63789951-ddbe-4962-9154-125c4d2da9d2")
 		(effects
@@ -74,7 +74,7 @@
 		)
 	)
 	(fp_text user "3"
-		(at -2.7 5.6 0)
+		(at -2.7 5.47 0)
 		(layer "B.SilkS")
 		(uuid "7df8e7c0-0103-46e3-83ee-cd92a17dbeaa")
 		(effects
@@ -86,7 +86,7 @@
 		)
 	)
 	(fp_text user "4"
-		(at -2.7 8.4 0)
+		(at -2.7 8.01 0)
 		(layer "B.SilkS")
 		(uuid "16ce3db6-07b5-451f-974b-10454d782382")
 		(effects
@@ -98,7 +98,7 @@
 		)
 	)
 	(pad "1" smd rect
-		(at 0 0)
+		(at 0 0.39)
 		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
 		(net "AUDIO_R")
@@ -116,7 +116,7 @@
 		(uuid "ff73bc7d-69f3-41f4-8b05-43057673e962")
 	)
 	(pad "2" smd rect
-		(at 0 2.8)
+		(at 0 2.93)
 		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
 		(net "AUDIO_L")
@@ -134,7 +134,7 @@
 		(uuid "444fa0c8-924d-439a-a4f1-8523d3eacd1c")
 	)
 	(pad "3" smd rect
-		(at 0 5.6)
+		(at 0 5.47)
 		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
 		(net "CSYNC")
@@ -152,7 +152,7 @@
 		(uuid "e4115ae4-e65b-4fbf-80bd-2bfdd8aad1a1")
 	)
 	(pad "4" smd rect
-		(at 0 8.4)
+		(at 0 8.01)
 		(size 3 1.6)
 		(layers "B.Cu" "B.Mask")
 		(net "GND")

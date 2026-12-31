@@ -641,7 +641,7 @@
 		(attr smd)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_text user "5"
-			(at -2.7 0 0)
+			(at -2.7 0.39 0)
 			(layer "F.SilkS")
 			(uuid "04de418e-d368-495a-9eef-5ba6a28b4ef7")
 			(effects
@@ -652,7 +652,7 @@
 			)
 		)
 		(fp_text user "6"
-			(at -2.7 2.8 0)
+			(at -2.7 2.93 0)
 			(layer "F.SilkS")
 			(uuid "99aca6f0-2726-4a34-b650-2ddde960e3fc")
 			(effects
@@ -663,7 +663,7 @@
 			)
 		)
 		(fp_text user "7"
-			(at -2.7 5.6 0)
+			(at -2.7 5.47 0)
 			(layer "F.SilkS")
 			(uuid "1b7955c3-9fc3-4726-9ea1-f679acee5ed9")
 			(effects
@@ -674,7 +674,7 @@
 			)
 		)
 		(fp_text user "8"
-			(at -2.7 8.4 0)
+			(at -2.7 8.01 0)
 			(layer "F.SilkS")
 			(uuid "552fb863-71dd-4c40-86a2-8282f0e5d7c6")
 			(effects
@@ -685,7 +685,7 @@
 			)
 		)
 		(pad "5" smd rect
-			(at 0 0)
+			(at 0 0.39)
 			(size 3 1.6)
 			(layers "F.Cu" "F.Mask")
 			(teardrops
@@ -702,7 +702,7 @@
 			(uuid "1df6a7e0-69a0-4b29-85df-360185885e79")
 		)
 		(pad "6" smd rect
-			(at 0 2.8)
+			(at 0 2.93)
 			(size 3 1.6)
 			(layers "F.Cu" "F.Mask")
 			(net "B")
@@ -720,7 +720,7 @@
 			(uuid "0f4258c8-c7b1-47b9-bd46-e10c1a9d3c13")
 		)
 		(pad "7" smd rect
-			(at 0 5.6)
+			(at 0 5.47)
 			(size 3 1.6)
 			(layers "F.Cu" "F.Mask")
 			(net "G")
@@ -738,7 +738,7 @@
 			(uuid "c7c92d15-bfa1-4b1e-b202-93f3b5d19293")
 		)
 		(pad "8" smd rect
-			(at 0 8.4)
+			(at 0 8.01)
 			(size 3 1.6)
 			(layers "F.Cu" "F.Mask")
 			(net "R")
